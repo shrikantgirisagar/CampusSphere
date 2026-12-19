@@ -26,8 +26,7 @@ const syllabusSchema = new mongoose.Schema(
     yearLevel: {
       type: Number,
       required: true,
-      min: 1,
-      index: true
+      min: 1
     },
     academicYearId: {
       type: mongoose.Schema.Types.ObjectId,

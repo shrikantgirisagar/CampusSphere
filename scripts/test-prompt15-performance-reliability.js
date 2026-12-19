@@ -12,7 +12,9 @@
  * 8. Database Persistence & Referential Verification (authoritative MongoDB persistence)
  */
 
-require("dotenv").config();
+process.env.NODE_ENV = "test";
+process.env.CAMPUSSPHERE_SKIP_STARTUP = "1";
+process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/Prompt15_bootstrap_test";
 const http = require("http");
 const crypto = require("crypto");
 const mongoose = require("mongoose");
@@ -113,6 +115,7 @@ async function runPerformanceAndReliabilityAudit() {
 
   // 1. Initialize isolated in-memory test database
   const mongoUri = await setupTestDb("Prompt15_test");
+  process.env.CAMPUSSPHERE_SKIP_STARTUP = "1";
   console.log("✓ Connected to isolated in-memory MongoDB at:", mongoUri);
 
   // 2. Initialize local test server

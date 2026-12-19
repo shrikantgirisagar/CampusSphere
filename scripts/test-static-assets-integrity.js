@@ -82,6 +82,8 @@ async function runStaticAssetIntegrityTests() {
   // 3. HTTP Server Verification: Files outside public/ return 404 or 403
   console.log("\n--- Section 3: HTTP Server Isolation & 404 for Non-Public Files ---");
   process.env.NODE_ENV = "test";
+  process.env.CAMPUSSPHERE_SKIP_STARTUP = "1";
+  process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/StaticAssets_Unit_test";
   process.env.SESSION_SECRET = "test_super_secret_session_key_32chars_long_xyz";
   const app = require("../server.js");
 

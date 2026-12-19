@@ -2,7 +2,8 @@
 // Dedicated automated test suite for API & Application Hardening (Prompt 8)
 // Tests: Rate Limiting, CORS, Security Headers, Request Limits, Error Handling & Abuse Protection
 
-require("dotenv").config();
+process.env.NODE_ENV = "test";
+process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/ApiHardening_bootstrap_test";
 const http = require("http");
 const mongoose = require("mongoose");
 const crypto = require("crypto");

@@ -1,12 +1,16 @@
 // scripts/test-courses-syllabus.js
 // Automated verification suite for Courses & Syllabus Management (Admin + Student + Faculty + Security + Responsiveness)
 
-require("dotenv").config();
+process.env.NODE_ENV = "test";
+process.env.CAMPUSSPHERE_SKIP_STARTUP = "1";
+process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/CoursesSyllabus_bootstrap_test";
+const os = require("os");
 const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const mongoose = require("mongoose");
 const crypto = require("crypto");
+const { setupTestDb, stopTestDb } = require("./lib/test-db");
 
 const TEST_PORT = 3099;
 const BASE_URL = `http://localhost:${TEST_PORT}`;
@@ -120,21 +124,25 @@ async function main() {
   console.log("CAMPUSSPHERE COURSES & SYLLABUS AUTOMATED VERIFICATION SUITE");
   console.log("==================================================================\n");
 
-  const mongoUri = process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/CampusSphere";
-  await mongoose.connect(mongoUri, { dbName: "CampusSphere" });
-  console.log("✓ Connected to MongoDB");
+  const tmpUploadDir = fs.mkdtempSync(path.join(os.tmpdir(), "campussphere-syllabus-test-"));
+  process.env.UPLOAD_DIR = tmpUploadDir;
+  process.env.SESSION_SECRET = "courses_syllabus_isolated_test_secret_32chars";
+  const mongoUri = await setupTestDb("CoursesSyllabus_test");
+  console.log("✓ Connected to isolated in-memory MongoDB:", mongoUri);
 
   const User = require("../models/User");
   const Syllabus = require("../models/Syllabus");
 
-  // Start test server
+  // Start isolated test server (zero .env DB / zero repo uploads mutation)
   process.env.PORT = String(TEST_PORT);
   process.env.NODE_ENV = "test";
-  serverProcess = require("../server.js");
-  await new Promise(res => setTimeout(res, 1200));
+  process.env.CAMPUSSPHERE_SKIP_STARTUP = "1";
+  const app = require("../server.js");
+  serverProcess = http.createServer(app);
+  await new Promise(res => serverProcess.listen(TEST_PORT, "127.0.0.1", res));
   console.log(`✓ Test server running at ${BASE_URL}\n`);
 
-  await Syllabus.syncIndexes();
+  await Syllabus.init();
 
   // Create test accounts: Admin, Student, Faculty
   const timestamp = Date.now();
@@ -421,9 +429,11 @@ async function main() {
 
 main()
   .then(async () => {
-    if (mongoose.connection.readyState !== 0) {
-      await mongoose.disconnect();
+    if (serverProcess && typeof serverProcess.close === "function") {
+      await new Promise(resolve => serverProcess.close(resolve));
     }
+    await stopTestDb();
+    try { if (process.env.UPLOAD_DIR) fs.rmSync(process.env.UPLOAD_DIR, { recursive: true, force: true }); } catch (_) {}
     console.log("\n==================================================================");
     console.log(`FINAL RESULT: ${passedCount} PASSED, ${failedCount} FAILED.`);
     console.log("==================================================================");
@@ -431,8 +441,10 @@ main()
   })
   .catch(async (err) => {
     console.error("Test execution fatal error:", err);
-    if (mongoose.connection.readyState !== 0) {
-      await mongoose.disconnect();
+    if (serverProcess && typeof serverProcess.close === "function") {
+      await new Promise(resolve => serverProcess.close(resolve));
     }
+    await stopTestDb();
+    try { if (process.env.UPLOAD_DIR) fs.rmSync(process.env.UPLOAD_DIR, { recursive: true, force: true }); } catch (_) {}
     process.exit(1);
   });

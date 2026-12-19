@@ -1,4 +1,7 @@
-require("dotenv").config();
+const NO_RUNTIME_SIDE_EFFECTS = process.env.CAMPUSSPHERE_SKIP_STARTUP === "1";
+if (!NO_RUNTIME_SIDE_EFFECTS) {
+  require("dotenv").config();
+}
 const dns = require("dns");
 try { dns.setDefaultResultOrder("ipv4first"); } catch (_) {}
 
@@ -13,6 +16,8 @@ const mongoose = require("mongoose");
 
 // Mongoose Models
 const User = require("./models/User");
+const { ACTIVE_STATUS_FILTER, getEffectiveAccountStatus } = User;
+const GRADUATED_ARCHIVE_ACCESS = String(process.env.GRADUATED_ARCHIVE_ACCESS || "read_only").trim().toLowerCase() === "disabled" ? "disabled" : "read_only";
 const Notice = require("./models/Notice");
 const Attendance = require("./models/Attendance");
 const Mark = require("./models/Mark");
@@ -23,14 +28,33 @@ const AcademicStore = require("./models/AcademicStore");
 const Syllabus = require("./models/Syllabus");
 const PushSubscription = require("./models/PushSubscription");
 const AcademicYear = require("./models/AcademicYear");
+const StudentLifecycleLedger = require("./models/StudentLifecycleLedger");
+const StudentAdvancementRequest = require("./models/StudentAdvancementRequest");
+const ProgressionBatch = require("./models/ProgressionBatch");
 const academicYearService = require("./services/academicYearService");
+const placementService = require("./services/placementService");
+const progressionService = require("./services/progressionService");
 const { COURSE_YEAR_LEVELS } = require("./models/Syllabus");
 const multer = require("multer");
-const pushService = require("./services/pushNotificationService");
+const pushService = NO_RUNTIME_SIDE_EFFECTS
+  ? {
+      initWebPush: () => {},
+      getVapidPublicKey: () => "",
+      saveSubscription: async () => null,
+      removeSubscription: async () => false,
+      notifyAttendance: async () => {},
+      notifyMarks: async () => {},
+      notifyAssignment: async () => {},
+      notifyNote: async () => {},
+      notifyNotice: async () => {}
+    }
+  : require("./services/pushNotificationService");
 const fileSyncService = require("./services/fileSyncService");
 
 // Initialize Web Push VAPID configuration
-pushService.initWebPush();
+if (!NO_RUNTIME_SIDE_EFFECTS) {
+  pushService.initWebPush();
+}
 
 // Uploads and Syllabus Storage Configuration
 // NOTE: Multi-instance or containerized production environments should configure
@@ -47,9 +71,11 @@ const SYLLABUS_YEAR_DIRS = {
 const ATTACHMENT_BASE_DIR = path.join(UPLOAD_BASE_DIR, "attachments");
 
 // Guarantee all storage directories exist on boot
-for (const dir of [...Object.values(SYLLABUS_YEAR_DIRS), ATTACHMENT_BASE_DIR]) {
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
+if (!NO_RUNTIME_SIDE_EFFECTS) {
+  for (const dir of [...Object.values(SYLLABUS_YEAR_DIRS), ATTACHMENT_BASE_DIR]) {
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
   }
 }
 
@@ -207,6 +233,7 @@ function saveAttachmentFromBuffer(buffer, originalFileName = "attachment.pdf") {
 
 function prepareAttachmentDataUrl(dataUrl, originalName) {
   if (!dataUrl || typeof dataUrl !== "string" || !dataUrl.startsWith("data:")) return null;
+  if (dataUrl.length > 14 * 1024 * 1024) return null; // Cap encoded data URL length before Buffer decode
   const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
   if (!match) return null;
   const mimeType = match[1].toLowerCase();
@@ -219,6 +246,57 @@ function prepareAttachmentDataUrl(dataUrl, originalName) {
   } catch (_) {
     return null;
   }
+}
+
+function validateIncomingAttachmentField(rawFileData, rawFileName) {
+  const cleanName = rawFileName && typeof rawFileName === "string" ? stripHtmlTags(rawFileName).trim() : "";
+  const rawData = typeof rawFileData === "string" ? rawFileData.trim() : "";
+
+  if (!rawData) {
+    if (cleanName) {
+      return {
+        valid: false,
+        status: 400,
+        code: "INVALID_ATTACHMENT",
+        message: "Attachment upload rejected: File name was provided without valid file data. Supported types: PDF, PNG, JPEG, and WEBP (max 10 MB)."
+      };
+    }
+    return { valid: true, fileName: "", fileData: "", prepared: null };
+  }
+
+  if (rawData.startsWith("/api/academic/attachments/")) {
+    const baseName = rawData.slice("/api/academic/attachments/".length).split("?")[0];
+    if (!baseName || !/^[A-Za-z0-9_.-]+$/.test(baseName) || baseName.includes("..")) {
+      return { valid: false, status: 400, code: "INVALID_ATTACHMENT", message: "Invalid attachment reference." };
+    }
+    return { valid: true, fileName: cleanName || baseName, fileData: `/api/academic/attachments/${baseName}`, prepared: null };
+  }
+
+  if (!rawData.startsWith("data:")) {
+    return {
+      valid: false,
+      status: 400,
+      code: "INVALID_ATTACHMENT",
+      message: "Unsupported attachment format. Only valid PDF, PNG, JPEG, and WEBP files (max 10 MB) are accepted."
+    };
+  }
+
+  const prepared = prepareAttachmentDataUrl(rawData, cleanName || "attachment");
+  if (!prepared) {
+    return {
+      valid: false,
+      status: 400,
+      code: "INVALID_ATTACHMENT",
+      message: "Unsupported or corrupted attachment file. Only valid PDF, PNG, JPEG, and WEBP files (max 10 MB) are accepted."
+    };
+  }
+
+  return {
+    valid: true,
+    fileName: cleanName || prepared.originalName,
+    fileData: prepared.url,
+    prepared
+  };
 }
 
 function processAttachmentDataUrl(dataUrl, originalName) {
@@ -361,16 +439,18 @@ function createRateLimiter({
     entries: () => memoryHits.entries()
   };
 
-  const cleanupTimer = setInterval(() => {
-    if (store) return; // External store manages its own TTL / eviction
-    const now = Date.now();
-    for (const [ip, record] of memoryHits.entries()) {
-      if (now - record.startTime > windowMs) {
-        memoryHits.delete(ip);
-      }
-    }
-  }, Math.min(windowMs, 60000));
-  if (cleanupTimer.unref) cleanupTimer.unref();
+  const cleanupTimer = NO_RUNTIME_SIDE_EFFECTS
+    ? null
+    : setInterval(() => {
+        if (store) return; // External store manages its own TTL / eviction
+        const now = Date.now();
+        for (const [ip, record] of memoryHits.entries()) {
+          if (now - record.startTime > windowMs) {
+            memoryHits.delete(ip);
+          }
+        }
+      }, Math.min(windowMs, 60000));
+  if (cleanupTimer && cleanupTimer.unref) cleanupTimer.unref();
 
   return function rateLimiter(req, res, next) {
     if (bypassInTest && process.env.NODE_ENV === "test" && !req.headers["x-test-rate-limit"]) {
@@ -591,9 +671,17 @@ function sanitizeUser(user, options = {}) {
     }
   }
 
+  doc.status = getEffectiveAccountStatus(doc);
+  doc.exitAcademicYear = doc.exitAcademicYear || "";
+
   if (options.redactSensitive) {
     delete doc.email;
     delete doc.facultyAllocations;
+    delete doc.statusReason;
+    delete doc.statusHistory;
+    delete doc.statusChangedBy;
+    delete doc.statusChangedAt;
+    delete doc.registrationSource;
   }
 
   if (doc.role === "student") {
@@ -601,10 +689,20 @@ function sanitizeUser(user, options = {}) {
     // Zero cross-fallback or fabrication between admissionYear and academicYear.
     doc.admissionYear = doc.admissionYear || "";
     doc.academicYear = doc.academicYear || "";
+    const normOp = placementService.normalizeOfficialPlacement(doc);
+    if (options.redactSensitive) {
+      normOp.updatedBy = "";
+    }
+    doc.officialPlacement = normOp;
+    doc.placementState = doc.placementState || "legacy_verification_required";
   }
 
   if (doc.role === "faculty") {
     doc.facultyAllocations = Array.isArray(doc.facultyAllocations) ? doc.facultyAllocations : [];
+  }
+
+  if (doc.role === "admin" && !options.redactSensitive) {
+    doc.isHeadAdmin = placementService.isDesignatedHeadAdmin(doc);
   }
 
   return doc;
@@ -886,7 +984,7 @@ function validateStartupConfig(env = process.env, options = { silent: false }) {
   return { valid: true, errors: [], warnings, summary };
 }
 
-const startupValidation = validateStartupConfig(process.env, { silent: process.env.NODE_ENV === "test" });
+const startupValidation = validateStartupConfig(process.env, { silent: process.env.NODE_ENV === "test" || NO_RUNTIME_SIDE_EFFECTS });
 if (!startupValidation.valid) {
   console.error(`[FATAL] ${startupValidation.errors[0] || "Startup configuration validation failed."}`);
   process.exit(1);
@@ -1006,6 +1104,41 @@ async function authenticateRequest(req, res, next) {
       return res.status(401).json({ success: false, message: "Authentication token has been revoked. Please log in again." });
     }
 
+    // Lifecycle status gate for active session tokens
+    const effectiveStatus = getEffectiveAccountStatus(dbUser);
+    if (effectiveStatus === "graduated") {
+      if (GRADUATED_ARCHIVE_ACCESS === "disabled") {
+        if (req.path === "/auth/login" || req.path === "/login") {
+          req.user = null;
+          return next();
+        }
+        return res.status(401).json({
+          success: false,
+          code: "ACCOUNT_INACTIVE",
+          message: "Portal access for graduated accounts is currently disabled."
+        });
+      }
+    } else if (effectiveStatus !== "active") {
+      if (req.path === "/auth/login" || req.path === "/login") {
+        req.user = null;
+        return next();
+      }
+      const isPendingFac = dbUser.role === "faculty" && effectiveStatus === "pending";
+      const isRejectedFac = dbUser.role === "faculty" && effectiveStatus === "rejected";
+      return res.status(401).json({
+        success: false,
+        code: isPendingFac
+          ? "FACULTY_PENDING_APPROVAL"
+          : (isRejectedFac ? "FACULTY_REGISTRATION_REJECTED" : "ACCOUNT_INACTIVE"),
+        status: effectiveStatus,
+        message: isPendingFac
+          ? "Your faculty account is pending administrator approval. Please wait for approval before accessing the portal."
+          : (isRejectedFac
+            ? "Your faculty registration has been rejected by an administrator. Access is denied."
+            : "Your account is currently inactive or disabled. Please contact the administrator.")
+      });
+    }
+
     // Sliding refresh: if token has < 6 hours remaining, send new token in response header
     if (result.expiresAt && (result.expiresAt - Date.now()) < 6 * 60 * 60 * 1000) {
       try {
@@ -1015,13 +1148,14 @@ async function authenticateRequest(req, res, next) {
     }
 
     req.user = sanitizeUser(dbUser);
+    req.user.status = effectiveStatus;
     next();
   } catch {
     return res.status(401).json({ success: false, message: "Authentication validation error." });
   }
 }
 
-function requireAuth(roles = []) {
+function requireAuth(roles = [], options = {}) {
   return (req, res, next) => {
     if (!req.user) {
       return res.status(401).json({ success: false, message: "Authentication required to access this resource." });
@@ -1029,35 +1163,229 @@ function requireAuth(roles = []) {
     if (Array.isArray(roles) && roles.length > 0 && !roles.includes(req.user.role)) {
       return res.status(403).json({ success: false, message: `Access forbidden: Requires ${roles.join(" or ")} role.` });
     }
+    if (req.user.role === "student" && getEffectiveAccountStatus(req.user) === "graduated") {
+      if (GRADUATED_ARCHIVE_ACCESS === "disabled") {
+        return res.status(403).json({
+          success: false,
+          code: "ACCOUNT_GRADUATED",
+          message: "Portal access for graduated accounts is currently disabled."
+        });
+      }
+      const isReadMethod = req.method === "GET" || req.method === "HEAD";
+      if (options.requireActive === true || (!isReadMethod && options.allowGraduatedWrite !== true)) {
+        return res.status(403).json({
+          success: false,
+          code: "ARCHIVE_READ_ONLY",
+          message: "Graduated student accounts have read-only historical archive access and cannot perform active or write operations."
+        });
+      }
+    }
     next();
   };
 }
 
-// Global Mongoose Connection Event Listeners (Single Reconnect Strategy)
+// Global Mongoose Connection Event Listeners (Single Reconnect & Recovery Strategy)
+let isDatabaseInitialized = false;
+let databaseInitStatus = "pending"; // "pending" | "initializing" | "ready" | "failed"
+let databaseInitError = null;
+let databaseIndexReady = false;
+let databaseIndexStatus = "unverified"; // "pending" | "unverified" | "verified" | "failed"
+let databaseIndexErrors = [];
+let databaseIndexWarnings = [];
+let isShuttingDown = false;
+let initInFlightPromise = null;
+let shutdownPromise = null;
+
+function ensureDatabaseInitialized(options = {}) {
+  const skipRuntime = NO_RUNTIME_SIDE_EFFECTS && process.env.CAMPUSSPHERE_SKIP_STARTUP === "1";
+  if ((skipRuntime && !options.explicit) || isShuttingDown) return Promise.resolve();
+  if (initInFlightPromise) return initInFlightPromise;
+  initInFlightPromise = initDatabase().finally(() => {
+    initInFlightPromise = null;
+  });
+  return initInFlightPromise;
+}
+
 mongoose.connection.on("connected", () => {
   console.log("[MongoDB] Connection established successfully.");
+  const skipRuntime = NO_RUNTIME_SIDE_EFFECTS && process.env.CAMPUSSPHERE_SKIP_STARTUP === "1";
+  if (!skipRuntime && !isShuttingDown && (databaseInitStatus === "failed" || !isDatabaseInitialized || !databaseIndexReady)) {
+    ensureDatabaseInitialized().catch(() => {});
+  }
+});
+mongoose.connection.on("reconnected", () => {
+  console.log("[MongoDB] Connection re-established.");
+  const skipRuntime = NO_RUNTIME_SIDE_EFFECTS && process.env.CAMPUSSPHERE_SKIP_STARTUP === "1";
+  if (!skipRuntime && !isShuttingDown) {
+    ensureDatabaseInitialized().catch(() => {});
+  }
 });
 mongoose.connection.on("error", (err) => {
   console.error("[MongoDB] Connection error:", err.message);
 });
 mongoose.connection.on("disconnected", () => {
   console.warn("[MongoDB] Connection lost. Built-in driver reconnecting...");
+  if (!isShuttingDown) {
+    isDatabaseInitialized = false;
+    databaseIndexReady = false;
+    databaseIndexStatus = "unverified";
+    databaseInitStatus = "failed";
+    databaseInitError = "MongoDB connection lost.";
+  }
 });
 
-// Track database initialization and critical index readiness honestly
-let isDatabaseInitialized = false;
-let databaseInitStatus = "pending"; // "pending" | "initializing" | "ready" | "failed"
-let databaseInitError = null;
-let databaseIndexReady = false;
-let databaseIndexErrors = [];
+const CRITICAL_INDEX_MODELS = [
+  { name: "Attendance", model: Attendance },
+  { name: "AcademicYear", model: AcademicYear },
+  { name: "Timetable", model: Timetable },
+  { name: "Mark", model: Mark },
+  { name: "StudentAdvancementRequest", model: StudentAdvancementRequest },
+  { name: "ProgressionBatch", model: ProgressionBatch },
+  { name: "User", model: User },
+  { name: "Syllabus", model: Syllabus },
+  { name: "StudentLifecycleLedger", model: StudentLifecycleLedger },
+  { name: "PushSubscription", model: PushSubscription },
+  { name: "AcademicStore", model: AcademicStore }
+];
+
+function canonicalIndexKeyString(keyObj) {
+  if (!keyObj || typeof keyObj !== "object") return "";
+  return JSON.stringify(Object.entries(keyObj).map(([k, v]) => [k, v]));
+}
+
+function getExpectedCriticalIndexes(Model) {
+  const expected = [];
+  const seenKeys = new Set();
+
+  if (Model.schema && typeof Model.schema.eachPath === "function") {
+    Model.schema.eachPath((pathname, schemaType) => {
+      if (schemaType && schemaType.options && schemaType.options.unique) {
+        const keySpec = { [pathname]: 1 };
+        const sig = `${canonicalIndexKeyString(keySpec)}|1`;
+        if (!seenKeys.has(sig)) {
+          seenKeys.add(sig);
+          expected.push({ key: keySpec, unique: true, partialFilterExpression: null });
+        }
+      }
+    });
+  }
+
+  if (Model.schema && typeof Model.schema.indexes === "function") {
+    for (const [keySpec, opts] of Model.schema.indexes()) {
+      const unique = Boolean(opts && opts.unique);
+      const partial = opts && opts.partialFilterExpression ? opts.partialFilterExpression : null;
+      const sig = `${canonicalIndexKeyString(keySpec)}|${unique ? "1" : "0"}|${partial ? JSON.stringify(partial) : ""}`;
+      if (!seenKeys.has(sig)) {
+        seenKeys.add(sig);
+        expected.push({ key: keySpec, unique, partialFilterExpression: partial });
+      }
+    }
+  }
+  return expected;
+}
+
+/**
+ * Strictly read-only startup index verification (PRA-2-B).
+ * Never calls syncIndexes(), createIndexes(), or dropIndex().
+ */
+async function verifyDatabaseIndexesReadOnly() {
+  const errors = [];
+  const warnings = [];
+  let hasMissingOrUnverified = false;
+  let hasFatalFailure = false;
+
+  if (mongoose.connection.readyState !== 1) {
+    return {
+      ready: false,
+      status: "unverified",
+      errors: ["MongoDB connection is not open; index readiness unverified."],
+      warnings: []
+    };
+  }
+
+  for (const target of CRITICAL_INDEX_MODELS) {
+    try {
+      const liveIndexes = await target.model.collection.listIndexes().toArray();
+      const expected = getExpectedCriticalIndexes(target.model);
+
+      for (const exp of expected) {
+        if (!exp.unique && !exp.partialFilterExpression) continue;
+        const expKeySig = canonicalIndexKeyString(exp.key);
+        const match = liveIndexes.find(live => {
+          if (canonicalIndexKeyString(live.key) !== expKeySig) return false;
+          if (exp.unique && !live.unique) return false;
+          if (exp.partialFilterExpression && !live.partialFilterExpression) return false;
+          return true;
+        });
+        if (!match) {
+          hasMissingOrUnverified = true;
+          errors.push(`${target.name} missing required index on ${expKeySig}${exp.unique ? " (unique)" : ""}`);
+        }
+      }
+
+      const expectedKeySigs = new Set([
+        canonicalIndexKeyString({ _id: 1 }),
+        ...expected.map(e => canonicalIndexKeyString(e.key))
+      ]);
+      for (const live of liveIndexes) {
+        const liveSig = canonicalIndexKeyString(live.key);
+        if (!expectedKeySigs.has(liveSig)) {
+          const uniqueLabel = live.unique ? ", unique" : "";
+          warnings.push(`${target.name} contains out-of-schema index '${live.name}' (${liveSig}${uniqueLabel}) — preserved without automatic drop.`);
+        }
+      }
+    } catch (idxErr) {
+      const msg = idxErr && (idxErr.code === 26 || idxErr.codeName === "NamespaceNotFound" || /ns does not exist/i.test(idxErr.message || ""))
+        ? `${target.name} collection does not exist yet; required indexes unverified.`
+        : `${target.name} index inspection failed: ${idxErr.message || String(idxErr)}`;
+      if (idxErr && (idxErr.code === 26 || idxErr.codeName === "NamespaceNotFound" || /ns does not exist/i.test(idxErr.message || ""))) {
+        hasMissingOrUnverified = true;
+      } else {
+        hasFatalFailure = true;
+      }
+      errors.push(msg);
+    }
+  }
+
+  // Read-only duplicate username collision audit (never mutates indexes)
+  try {
+    const collisions = await User.aggregate([
+      {
+        $group: {
+          _id: { $toLower: "$username" },
+          count: { $sum: 1 },
+          variants: { $push: "$username" }
+        }
+      },
+      { $match: { count: { $gt: 1 } } }
+    ]);
+    if (collisions.length > 0) {
+      hasFatalFailure = true;
+      const collisionList = collisions
+        .map(c => `"${c._id}" (found: ${c.variants.join(", ")})`)
+        .join("; ");
+      errors.push(`Case-insensitive username collisions detected: ${collisionList}`);
+    }
+  } catch (aggErr) {
+    hasFatalFailure = true;
+    errors.push(`User collision inspection failed: ${aggErr.message || String(aggErr)}`);
+  }
+
+  const ready = errors.length === 0;
+  const status = ready ? "verified" : (hasFatalFailure ? "failed" : (hasMissingOrUnverified ? "unverified" : "failed"));
+  return { ready, status, errors, warnings };
+}
 
 // Connect to MongoDB & Seed Initial Accounts
 async function initDatabase() {
+  if (isShuttingDown) return;
   isDatabaseInitialized = false;
   databaseInitStatus = "initializing";
   databaseInitError = null;
   databaseIndexReady = false;
+  databaseIndexStatus = "pending";
   databaseIndexErrors = [];
+  databaseIndexWarnings = [];
 
   try {
     let targetDbName = "CampusSphere";
@@ -1066,36 +1394,39 @@ async function initDatabase() {
       if (parsedPath) targetDbName = parsedPath;
     } catch (_) {}
 
+    const isProdEnv = process.env.NODE_ENV === "production";
+    const disableAutoIndex = isProdEnv || process.env.CAMPUSSPHERE_DISABLE_AUTO_INDEX === "1";
+
     if (mongoose.connection.readyState === 0) {
       await mongoose.connect(MONGODB_URI, {
         dbName: targetDbName,
-        serverSelectionTimeoutMS: 5000
+        serverSelectionTimeoutMS: 5000,
+        autoIndex: !disableAutoIndex
       });
       console.log("Connected to MongoDB successfully.");
     } else if (mongoose.connection.readyState === 2) {
       await new Promise(resolve => mongoose.connection.once("open", resolve));
     }
 
-    // Explicitly synchronize critical model indexes and capture any index failure honestly
-    const criticalIndexTargets = [
-      { name: "Attendance", sync: () => Attendance.syncIndexes() },
-      { name: "AcademicYear", sync: () => AcademicYear.syncIndexes() },
-      { name: "Timetable", sync: () => Timetable.syncIndexes() },
-      { name: "Mark", sync: () => Mark.syncIndexes() }
-    ];
-    for (const target of criticalIndexTargets) {
-      try {
-        await target.sync();
-      } catch (idxErr) {
-        const msg = `${target.name} index sync failed: ${idxErr.message || String(idxErr)}`;
-        console.error(`[INIT INDEX ERROR] ${msg}`);
-        databaseIndexErrors.push(msg);
+    // In non-production isolated environments with autoIndex enabled, wait for Mongoose's
+    // non-destructive createIndexes() before read-only verification. Never call syncIndexes()!
+    if (!disableAutoIndex && process.env.CAMPUSSPHERE_VERIFY_INDEXES_ONLY !== "1") {
+      for (const target of CRITICAL_INDEX_MODELS) {
+        try {
+          if (typeof target.model.init === "function") {
+            await target.model.init();
+          }
+        } catch (initErr) {
+          const msg = `${target.name} non-destructive index init failed: ${initErr.message || String(initErr)}`;
+          console.error(`[INIT INDEX ERROR] ${msg}`);
+          databaseIndexErrors.push(msg);
+        }
       }
     }
 
     // Seed default admin or migrate local json if user count is zero
     const userCount = await User.countDocuments();
-    if (userCount === 0) {
+    if (userCount === 0 && !isProdEnv) {
       console.log("No users found in MongoDB. Checking local database.json for migration...");
       if (fs.existsSync(DB_FILE)) {
         try {
@@ -1134,44 +1465,16 @@ async function initDatabase() {
       console.warn("[WARNING] Failed usernameLower backfill check:", backfillErr.message);
     }
 
-    // Case-insensitive username collision detection before syncing unique index
-    try {
-      const collisions = await User.aggregate([
-        {
-          $group: {
-            _id: { $toLower: "$username" },
-            count: { $sum: 1 },
-            variants: { $push: "$username" }
-          }
-        },
-        {
-          $match: {
-            count: { $gt: 1 }
-          }
-        }
-      ]);
-
-      if (collisions.length > 0) {
-        const collisionList = collisions
-          .map(c => `"${c._id}" (found: ${c.variants.join(", ")})`)
-          .join("; ");
-        const collisionMsg = `Case-insensitive username collisions detected: ${collisionList}`;
-        console.error(`[COLLISION] ${collisionMsg}`);
-        if (process.env.NODE_ENV === "production") {
-          console.error("[FATAL] Server cannot start in production with conflicting username variations. Please resolve collisions or run 'node scripts/migrate-usernamelower.js' before starting.");
-          process.exit(1);
-        } else {
-          console.warn("[WARNING] Running with colliding username variations in non-production. User unique index sync blocked.");
-          databaseIndexErrors.push(`User index sync skipped: ${collisionMsg}`);
-        }
-      } else {
-        await User.syncIndexes();
-      }
-    } catch (indexSyncErr) {
-      const msg = `User index sync failed: ${indexSyncErr.message || String(indexSyncErr)}`;
-      console.error(`[INIT INDEX ERROR] ${msg}`);
-      databaseIndexErrors.push(msg);
+    // Read-only index & collision verification (never calls syncIndexes or drops any index)
+    const idxReport = await verifyDatabaseIndexesReadOnly();
+    databaseIndexWarnings = idxReport.warnings;
+    if (idxReport.warnings.length > 0) {
+      idxReport.warnings.forEach(w => console.warn(`[INDEX REVIEW NOTICE] ${w}`));
     }
+    if (idxReport.errors.length > 0) {
+      databaseIndexErrors.push(...idxReport.errors);
+    }
+    databaseIndexStatus = idxReport.errors.length > 0 && idxReport.status === "verified" ? "failed" : idxReport.status;
 
     // AcademicStore size threshold check (8 MB startup warning)
     try {
@@ -1236,22 +1539,23 @@ async function initDatabase() {
     try {
       await getCachedUserCounts(true);
     } catch (_) {}
-    try {
-      await fileSyncService.syncFromMongoToFiles();
-    } catch (fsErr) {
-      console.warn("[FileSync] Initial sync warning:", fsErr.message);
+    if (!isProdEnv && process.env.NODE_ENV !== "test") {
+      try {
+        await fileSyncService.syncFromMongoToFiles();
+      } catch (fsErr) {
+        console.warn("[FileSync] Initial sync warning:", fsErr.message);
+      }
     }
 
-    databaseIndexReady = mongoose.connection.readyState === 1 && databaseIndexErrors.length === 0;
+    databaseIndexReady = mongoose.connection.readyState === 1 && databaseIndexErrors.length === 0 && databaseIndexStatus === "verified";
     if (!databaseIndexReady) {
       databaseInitStatus = "failed";
       isDatabaseInitialized = false;
-      databaseInitError = databaseIndexErrors.join("; ") || "Required database index synchronization failed.";
-      console.error("[INIT] Startup initialization failed index readiness:", databaseInitError);
-      if (process.env.NODE_ENV === "production") {
-        console.error("[FATAL] Exiting due to critical index synchronization failure in production.");
-        process.exit(1);
+      if (databaseIndexStatus === "pending" || databaseIndexStatus === "verified") {
+        databaseIndexStatus = "unverified";
       }
+      databaseInitError = databaseIndexErrors.join("; ") || "Required database indexes are unverified.";
+      console.error("[INIT] Startup initialization failed index readiness (server stays up in 503 unready state without dropping/modifying indexes):", databaseInitError);
     } else {
       databaseInitStatus = "ready";
       isDatabaseInitialized = true;
@@ -1261,17 +1565,20 @@ async function initDatabase() {
     isDatabaseInitialized = false;
     databaseInitStatus = "failed";
     databaseIndexReady = false;
+    databaseIndexStatus = "failed";
     databaseInitError = error.message || String(error);
     console.error("MongoDB Initialization Error:", error.message);
     if (process.env.NODE_ENV === "production") {
-      console.error("[FATAL] Exiting due to MongoDB initialization failure in production environment.");
-      process.exit(1);
+      console.error("[FATAL] MongoDB initialization failed in production environment; readiness probes will fail closed (503) until recovery.");
+    } else {
+      console.log("Note: Please make sure MongoDB is running locally or set MONGODB_URI in your .env file.");
     }
-    console.log("Note: Please make sure MongoDB is running locally or set MONGODB_URI in your .env file.");
   }
 }
 
-initDatabase();
+if (!NO_RUNTIME_SIDE_EFFECTS) {
+  ensureDatabaseInitialized();
+}
 
 // --- API Endpoints ---
 
@@ -1292,27 +1599,51 @@ app.use("/api", (req, res, next) => {
 // Authenticate all /api requests (attaches req.user if a valid token is provided)
 app.use("/api", authenticateRequest);
 
+function getReadinessSnapshot() {
+  if (isShuttingDown) {
+    return { ready: false, status: "failed", httpStatus: 503 };
+  }
+  const readyState = mongoose.connection.readyState;
+  const isConnected = readyState === 1;
+  const effectiveReady =
+    isConnected &&
+    databaseInitStatus === "ready" &&
+    isDatabaseInitialized &&
+    databaseIndexReady;
+
+  if (effectiveReady) {
+    return { ready: true, status: "ready", httpStatus: 200 };
+  }
+
+  const isInitializing =
+    databaseInitStatus !== "failed" &&
+    readyState !== 0 &&
+    readyState !== 3 &&
+    (readyState === 2 || databaseInitStatus === "initializing" || databaseInitStatus === "pending");
+
+  return {
+    ready: false,
+    status: isInitializing ? "initializing" : "failed",
+    httpStatus: 503
+  };
+}
+
 app.get("/api/status", (req, res) => {
-  const isConnected = mongoose.connection.readyState === 1;
-  const effectiveReady = isConnected && databaseInitStatus === "ready" && isDatabaseInitialized && databaseIndexReady;
-  const publicStatus = effectiveReady
-    ? "ready"
-    : (databaseInitStatus === "failed" ? "failed" : "initializing");
-  res.json({
-    success: true,
-    message: "CampusSphere backend is running.",
-    status: publicStatus,
-    ready: effectiveReady
+  const snap = getReadinessSnapshot();
+  res.status(snap.httpStatus).json({
+    success: snap.ready,
+    message: snap.ready ? "CampusSphere backend is running." : "CampusSphere backend is not ready.",
+    status: snap.status,
+    ready: snap.ready
   });
 });
 
 app.get("/api/health", (req, res) => {
-  const isConnected = mongoose.connection.readyState === 1;
-  const effectiveReady = isConnected && databaseInitStatus === "ready" && isDatabaseInitialized && databaseIndexReady;
-  res.json({
-    success: true,
-    status: effectiveReady ? "ready" : (databaseInitStatus === "failed" ? "failed" : "initializing"),
-    ready: effectiveReady
+  const snap = getReadinessSnapshot();
+  res.status(snap.httpStatus).json({
+    success: snap.ready,
+    status: snap.status,
+    ready: snap.ready
   });
 });
 
@@ -1320,7 +1651,7 @@ app.get("/api/health", (req, res) => {
 app.get("/api/admin/diagnostics/database", requireAuth(["admin"]), (req, res) => {
   const states = ["disconnected", "connected", "connecting", "disconnecting"];
   const dbState = states[mongoose.connection.readyState] || "unknown";
-  const effectiveReady = dbState === "connected" && databaseInitStatus === "ready" && isDatabaseInitialized && databaseIndexReady;
+  const snap = getReadinessSnapshot();
   res.json({
     success: true,
     database: "MongoDB",
@@ -1328,9 +1659,11 @@ app.get("/api/admin/diagnostics/database", requireAuth(["admin"]), (req, res) =>
     initStatus: databaseInitStatus,
     initialized: isDatabaseInitialized,
     indexReady: databaseIndexReady,
-    ready: effectiveReady,
+    indexStatus: databaseIndexStatus,
+    ready: snap.ready,
     initError: databaseInitError,
-    indexErrors: databaseIndexErrors
+    indexErrors: databaseIndexErrors,
+    indexWarnings: databaseIndexWarnings
   });
 });
 
@@ -1349,12 +1682,27 @@ async function getCachedUserCounts(forceRefresh = false) {
     return userCountsCache.data;
   }
   try {
-    const [students, faculty, total] = await Promise.all([
+    const [activeStudents, activeFaculty, activeAdmins, activeTotal, totalStudents, totalFaculty, totalAll] = await Promise.all([
+      User.countDocuments({ role: "student", ...ACTIVE_STATUS_FILTER }),
+      User.countDocuments({ role: "faculty", ...ACTIVE_STATUS_FILTER }),
+      User.countDocuments({ role: "admin", ...ACTIVE_STATUS_FILTER }),
+      User.countDocuments({ ...ACTIVE_STATUS_FILTER }),
       User.countDocuments({ role: "student" }),
       User.countDocuments({ role: "faculty" }),
       User.countDocuments({})
     ]);
-    userCountsCache.data = { students, faculty, total };
+    userCountsCache.data = {
+      students: activeStudents,
+      faculty: activeFaculty,
+      total: activeTotal,
+      activeStudents,
+      activeFaculty,
+      activeAdmins,
+      activeTotal,
+      totalStudents,
+      totalFaculty,
+      totalAll
+    };
     userCountsCache.expiresAt = now + 30000; // 30s TTL cache for ultra-fast <1ms responses
     return userCountsCache.data;
   } catch (err) {
@@ -1371,7 +1719,14 @@ app.get(["/api/stats/counts", "/api/users/counts"], async (req, res) => {
       success: true,
       students: counts.students,
       faculty: counts.faculty,
-      total: counts.total
+      total: counts.total,
+      activeStudents: counts.activeStudents,
+      activeFaculty: counts.activeFaculty,
+      activeAdmins: counts.activeAdmins,
+      activeTotal: counts.activeTotal,
+      totalStudents: counts.totalStudents,
+      totalFaculty: counts.totalFaculty,
+      totalAll: counts.totalAll
     });
   } catch (error) {
     console.error("Stats count query error:", error);
@@ -1383,9 +1738,12 @@ app.get(["/api/students/count", "/api/users/count"], async (req, res) => {
   res.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
   try {
     const role = req.query.role || "student";
+    const includeInactive = req.query.includeInactive === "true";
     const counts = await getCachedUserCounts(req.query.fresh === "1");
-    const count = role === "all" ? counts.total : (role === "faculty" ? counts.faculty : counts.students);
-    res.json({ success: true, count, role });
+    const count = includeInactive
+      ? (role === "all" ? counts.totalAll : (role === "faculty" ? counts.totalFaculty : counts.totalStudents))
+      : (role === "all" ? counts.total : (role === "faculty" ? counts.faculty : counts.students));
+    res.json({ success: true, count, role, activeOnly: !includeInactive });
   } catch (error) {
     console.error("Student count query error:", error);
     res.status(500).json({ success: false, message: "Unable to retrieve student count." });
@@ -1396,7 +1754,16 @@ app.get("/api/users/public", async (req, res) => {
   try {
     if (req.user) {
       if (req.user.role === "admin") {
-        const users = await User.find({}).select("-passwordHash -__v").limit(500).lean();
+        const statusParam = typeof req.query.status === "string" ? stripHtmlTags(req.query.status).trim().toLowerCase() : "";
+        let adminQuery = {};
+        if (statusParam === "active") {
+          adminQuery = { ...ACTIVE_STATUS_FILTER };
+        } else if (statusParam === "archived" || statusParam === "inactive_all") {
+          adminQuery = { status: { $exists: true, $nin: ["active", "", null] } };
+        } else if (statusParam && statusParam !== "all" && User.ALL_ACCOUNT_STATUSES.includes(statusParam)) {
+          adminQuery = { status: statusParam };
+        }
+        const users = await User.find(adminQuery).select("-passwordHash -__v").limit(500).lean();
         return res.json({
           success: true,
           users: users.map(u => sanitizeUser(u))
@@ -1404,11 +1771,11 @@ app.get("/api/users/public", async (req, res) => {
       }
 
       if (req.user.role === "faculty") {
-        // Faculty receives students (with email redacted for student privacy) and their own faculty profile concurrently
+        // Faculty receives ONLY active students and active faculty peers (non-active excluded from operational rosters)
         const [students, facultySelf, otherFaculty] = await Promise.all([
-          User.find({ role: "student" }).select("-passwordHash -__v").limit(500).lean(),
+          User.find({ role: "student", ...ACTIVE_STATUS_FILTER }).select("-passwordHash -__v").limit(500).lean(),
           User.findOne({ id: req.user.id, role: "faculty" }).select("-passwordHash -__v").lean(),
-          User.find({ role: "faculty", id: { $ne: req.user.id } }).select("-passwordHash -__v").limit(100).lean()
+          User.find({ role: "faculty", id: { $ne: req.user.id }, ...ACTIVE_STATUS_FILTER }).select("-passwordHash -__v").limit(100).lean()
         ]);
 
         const safeStudents = students.map(s => sanitizeUser(s, { redactSensitive: true }));
@@ -1497,7 +1864,16 @@ app.post("/api/users/migrate", rateLimitExpensive, requireAuth(["admin"]), async
       return res.status(400).json({ success: false, message: "Invalid migration data." });
     }
 
-    const totalIncoming = ["student", "faculty", "admin"].reduce((sum, r) => sum + (Array.isArray(incoming[r]) ? incoming[r].length : 0), 0);
+    // PRA-2-A: Administrator accounts cannot be created or overwritten via legacy migration payloads.
+    if (Array.isArray(incoming.admin) && incoming.admin.length > 0) {
+      return res.status(403).json({
+        success: false,
+        code: "ADMIN_MIGRATION_PROHIBITED",
+        message: "Forbidden: Administrator accounts cannot be created or overwritten via user migration."
+      });
+    }
+
+    const totalIncoming = ["student", "faculty"].reduce((sum, r) => sum + (Array.isArray(incoming[r]) ? incoming[r].length : 0), 0);
     if (totalIncoming > 1000) {
       return res.status(400).json({ success: false, message: "Migration batch exceeds maximum allowed limit of 1000 users." });
     }
@@ -1505,46 +1881,90 @@ app.post("/api/users/migrate", rateLimitExpensive, requireAuth(["admin"]), async
     let added = 0;
     let updated = 0;
 
-    for (const role of ["student", "faculty", "admin"]) {
+    for (const role of ["student", "faculty"]) {
       const list = Array.isArray(incoming[role]) ? incoming[role] : [];
       for (const item of list) {
         if (!item || typeof item !== "object") continue;
+        if (item.role !== undefined && String(item.role).trim().toLowerCase() === "admin") {
+          return res.status(403).json({
+            success: false,
+            code: "ROLE_ESCALATION_PROHIBITED",
+            message: "Forbidden: Client-supplied administrator role escalation is prohibited."
+          });
+        }
         const username = normalizeUsername(item.username);
-        if (!username) continue;
+        if (!username || !/^[A-Za-z0-9_.-]{4,30}$/.test(username)) {
+          return res.status(400).json({
+            success: false,
+            code: "INVALID_USERNAME",
+            message: "Migration rejected: Username must be 4–30 letters, numbers, dot, dash or underscore."
+          });
+        }
+
+        const cleanName = item.name !== undefined ? stripHtmlTags(String(item.name || "")).trim() : "";
+        if (item.name !== undefined && (!cleanName || containsDangerousHtml(String(item.name)) || cleanName.length > 100)) {
+          return res.status(400).json({ success: false, message: "Migration rejected: Invalid full name." });
+        }
+
+        let normalizedEmail;
+        if (item.email !== undefined) {
+          normalizedEmail = normalizeEmail(item.email);
+          if (normalizedEmail && !isValidEmailAddress(normalizedEmail)) {
+            return res.status(400).json({ success: false, message: "Migration rejected: Invalid email address." });
+          }
+        }
+
+        if (item.profilePic !== undefined) {
+          const picStr = String(item.profilePic || "").trim();
+          if (picStr && (!isValidImageUrl(picStr) || /^data:image\/svg\+xml/i.test(picStr) || picStr.length > 512 * 1024)) {
+            return res.status(400).json({ success: false, message: "Migration rejected: Invalid or oversized profile image." });
+          }
+        }
 
         // Check if user exists under ANY role to prevent duplicate key crashes or role hijacking
         const existing = await User.findOne({ username: new RegExp(`^${escapeRegex(username)}$`, "i") });
         if (existing) {
-          // If existing user has a different role, preserve the existing role and skip to avoid collision
-          if (existing.role !== role) {
+          // Never modify administrators or cross-role accounts via migration
+          if (existing.role !== role || existing.role === "admin") {
             console.warn(`Migration skip: Username '${username}' is already registered with role '${existing.role}'.`);
             continue;
           }
 
-          if (item.email !== undefined) existing.email = normalizeEmail(item.email);
-          if (item.name) existing.name = String(item.name).trim();
-          if (item.subject !== undefined) existing.subject = String(item.subject).trim();
-          if (Array.isArray(item.subjects)) existing.subjects = item.subjects.map(s => String(s).trim()).filter(Boolean);
+          if (normalizedEmail !== undefined) existing.email = normalizedEmail;
+          if (cleanName) existing.name = cleanName;
+          if (item.subject !== undefined) existing.subject = stripHtmlTags(String(item.subject)).trim();
+          if (Array.isArray(item.subjects)) existing.subjects = item.subjects.map(s => stripHtmlTags(String(s)).trim()).filter(Boolean);
           else if (item.subject && (!existing.subjects || !existing.subjects.length)) existing.subjects = [existing.subject];
-          if (item.department !== undefined) existing.department = String(item.department).trim();
-          if (item.profilePic !== undefined) existing.profilePic = String(item.profilePic);
+          if (item.department !== undefined) existing.department = stripHtmlTags(String(item.department)).trim();
+          if (item.profilePic !== undefined) existing.profilePic = String(item.profilePic || "").trim();
+          if (!existing.status || String(existing.status).trim() === "") {
+            existing.status = "active";
+          }
+          // Preserve existing credentials; only initialize locked accounts if a strong password or valid scrypt hash is explicitly given
           if (!existing.passwordHash) {
-            if (item.passwordHash) existing.passwordHash = item.passwordHash;
-            else if (item.password) existing.passwordHash = await hashPassword(item.password);
+            if (typeof item.passwordHash === "string" && /^scrypt\$\d+\$\d+\$\d+\$[^$]+\$[^$]+$/.test(item.passwordHash)) {
+              existing.passwordHash = item.passwordHash;
+            } else if (typeof item.password === "string" && item.password.length > 0) {
+              const pwdErr = validatePasswordStrength(item.password);
+              if (pwdErr) {
+                return res.status(400).json({ success: false, message: `Migration rejected: ${pwdErr}` });
+              }
+              existing.passwordHash = await hashPassword(item.password);
+            }
           }
           if (role === "faculty") {
-            if (item.subjectDivisions !== undefined && typeof item.subjectDivisions === "object") {
+            if (item.subjectDivisions !== undefined && typeof item.subjectDivisions === "object" && !Array.isArray(item.subjectDivisions)) {
               existing.subjectDivisions = item.subjectDivisions;
               existing.markModified("subjectDivisions");
             }
           }
           if (role === "student") {
-            if (item.division !== undefined) existing.division = String(item.division).trim();
-            if (item.semester !== undefined) existing.semester = String(item.semester).trim();
-            if (item.courseYear !== undefined) existing.courseYear = String(item.courseYear).trim();
-            if (item.course !== undefined) existing.course = String(item.course).trim();
-            if (item.languageChoice !== undefined) existing.languageChoice = String(item.languageChoice).trim();
-            if (item.mathChoice !== undefined) existing.mathChoice = String(item.mathChoice).trim();
+            if (item.division !== undefined) existing.division = stripHtmlTags(String(item.division)).trim();
+            if (item.semester !== undefined) existing.semester = stripHtmlTags(String(item.semester)).trim();
+            if (item.courseYear !== undefined) existing.courseYear = stripHtmlTags(String(item.courseYear)).trim();
+            if (item.course !== undefined) existing.course = stripHtmlTags(String(item.course)).trim();
+            if (item.languageChoice !== undefined) existing.languageChoice = stripHtmlTags(String(item.languageChoice)).trim();
+            if (item.mathChoice !== undefined) existing.mathChoice = stripHtmlTags(String(item.mathChoice)).trim();
           }
           await existing.save();
           updated++;
@@ -1552,28 +1972,53 @@ app.post("/api/users/migrate", rateLimitExpensive, requireAuth(["admin"]), async
         }
 
         const facultySubs = Array.isArray(item.subjects) && item.subjects.length
-          ? item.subjects.map(s => String(s).trim()).filter(Boolean)
-          : (item.subject ? [String(item.subject).trim()] : []);
+          ? item.subjects.map(s => stripHtmlTags(String(s)).trim()).filter(Boolean)
+          : (item.subject ? [stripHtmlTags(String(item.subject)).trim()] : []);
+        const migratedStatus = item.status !== undefined && String(item.status).trim()
+          ? String(item.status).trim().toLowerCase()
+          : "active";
+        if (!User.isValidStatusForRole(role, migratedStatus)) {
+          console.warn(`Migration skip: Invalid lifecycle status '${migratedStatus}' for role '${role}' (${username}).`);
+          continue;
+        }
+
+        // PRA-2-A: Never assign default/fallback passwords. Uncredentialed migrated accounts receive a non-login !LOCKED marker.
+        let initialPasswordHash;
+        if (typeof item.passwordHash === "string" && /^scrypt\$\d+\$\d+\$\d+\$[^$]+\$[^$]+$/.test(item.passwordHash)) {
+          initialPasswordHash = item.passwordHash;
+        } else if (typeof item.password === "string" && item.password.length > 0) {
+          const pwdErr = validatePasswordStrength(item.password);
+          if (pwdErr) {
+            return res.status(400).json({ success: false, message: `Migration rejected: ${pwdErr}` });
+          }
+          initialPasswordHash = await hashPassword(item.password);
+        } else {
+          initialPasswordHash = `!LOCKED_${crypto.randomBytes(24).toString("hex")}`;
+        }
+
         const newUser = {
-          id: item.id || createId(role),
+          id: createId(role),
           role,
-          name: String(item.name || username).trim(),
+          status: migratedStatus,
+          name: cleanName || username,
           username,
-          email: normalizeEmail(item.email),
-          subject: role === "faculty" ? (facultySubs[0] || String(item.subject || "")) : "",
+          email: normalizedEmail || "",
+          subject: role === "faculty" ? (facultySubs[0] || stripHtmlTags(String(item.subject || "")).trim()) : "",
           subjects: role === "faculty" ? facultySubs : [],
-          subjectDivisions: role === "faculty" && item.subjectDivisions && typeof item.subjectDivisions === "object" ? item.subjectDivisions : {},
-          department: role === "faculty" ? String(item.department || "Department of Computer Science & Applications") : "",
-          profilePic: String(item.profilePic || ""),
-          passwordHash: item.passwordHash ? item.passwordHash : (item.password ? await hashPassword(item.password) : await hashPassword("student@123"))
+          subjectDivisions: role === "faculty" && item.subjectDivisions && typeof item.subjectDivisions === "object" && !Array.isArray(item.subjectDivisions)
+            ? item.subjectDivisions
+            : {},
+          department: role === "faculty" ? stripHtmlTags(String(item.department || "Department of Computer Science & Applications")).trim() : "",
+          profilePic: item.profilePic ? String(item.profilePic).trim() : "",
+          passwordHash: initialPasswordHash
         };
         if (role === "student") {
-          newUser.division = String(item.division || "Div A").trim();
-          newUser.semester = String(item.semester || "1st Semester").trim();
-          newUser.courseYear = String(item.courseYear || "1st Year").trim();
-          newUser.course = String(item.course || "Bachelor of Computer Applications (BCA)").trim();
-          newUser.languageChoice = String(item.languageChoice || "Kannada").trim();
-          newUser.mathChoice = String(item.mathChoice || "Mathematics").trim();
+          newUser.division = stripHtmlTags(String(item.division || "Div A")).trim();
+          newUser.semester = stripHtmlTags(String(item.semester || "1st Semester")).trim();
+          newUser.courseYear = stripHtmlTags(String(item.courseYear || "1st Year")).trim();
+          newUser.course = stripHtmlTags(String(item.course || "Bachelor of Computer Applications (BCA)")).trim();
+          newUser.languageChoice = stripHtmlTags(String(item.languageChoice || "Kannada")).trim();
+          newUser.mathChoice = stripHtmlTags(String(item.mathChoice || "Mathematics")).trim();
         }
         await User.create(newUser);
         added++;
@@ -1581,7 +2026,7 @@ app.post("/api/users/migrate", rateLimitExpensive, requireAuth(["admin"]), async
     }
 
     if (added > 0 || updated > 0) invalidateUserCountsCache();
-    const allUsers = await User.find({});
+    const allUsers = await User.find({}).select("-passwordHash -__v").limit(500).lean();
     res.json({ success: true, added, updated, users: allUsers.map(sanitizeUser) });
   } catch (error) {
     console.error("Migration error:", error);
@@ -1659,6 +2104,13 @@ app.post("/api/users", rateLimitRegistration, async (req, res) => {
     const userObj = {
       id: createId(targetRole),
       role: targetRole,
+      status: "active",
+      registrationSource: targetRole === "faculty" ? "admin_provisioned" : "",
+      statusChangedAt: null,
+      statusChangedBy: "",
+      statusReason: "",
+      exitAcademicYear: "",
+      statusHistory: [],
       name: stripHtmlTags(String(name).trim()),
       username: normUser,
       usernameLower: normUser.toLowerCase(),
@@ -1678,17 +2130,119 @@ app.post("/api/users", rateLimitRegistration, async (req, res) => {
     }
 
     if (targetRole === "student") {
-      userObj.division = stripHtmlTags(String(division || "Div A").trim());
-      userObj.semester = stripHtmlTags(String(semester || "1st Semester").trim());
-      userObj.courseYear = stripHtmlTags(String(courseYear || "1st Year").trim());
+      if (
+        req.body &&
+        (req.body.officialPlacement !== undefined || req.body.placementState !== undefined)
+      ) {
+        return res.status(403).json({
+          success: false,
+          code: "FORBIDDEN_OFFICIAL_PLACEMENT_MODIFICATION",
+          message: "Official placement fields cannot be supplied directly during account creation."
+        });
+      }
+
+      const rawDivisionInput = division === undefined ? "Div A" : stripHtmlTags(String(division).trim());
+      const cleanSemester = stripHtmlTags(String(semester || "1st Semester").trim());
+      const cleanCourseYear = stripHtmlTags(String(courseYear || "1st Year").trim());
+      const placementCheck = User.validateBcaPlacement(cleanCourseYear, cleanSemester);
+      if (!placementCheck.valid) {
+        return res.status(400).json({
+          success: false,
+          code: "INVALID_STUDENT_PLACEMENT",
+          message: placementCheck.message
+        });
+      }
+
+      const divisionCheck = await placementService.validateDivisionForCourseYear(rawDivisionInput, placementCheck.courseYear);
+      if (!divisionCheck.valid) {
+        return res.status(divisionCheck.status).json({
+          success: false,
+          code: divisionCheck.code,
+          message: divisionCheck.message
+        });
+      }
+      const cleanDivision = divisionCheck.division;
+
+      let activeYearDoc = null;
+      try {
+        activeYearDoc = await academicYearService.getActiveAcademicYear();
+      } catch (yrErr) {
+        if (yrErr && yrErr.code === "MULTIPLE_ACTIVE_YEARS") {
+          return res.status(409).json({
+            success: false,
+            code: "INVALID_ACADEMIC_YEAR_CONFIGURATION",
+            message: "Student registration unavailable: Multiple active institutional academic years are configured."
+          });
+        }
+        throw yrErr;
+      }
+
+      if (!activeYearDoc || !activeYearDoc.yearCode || activeYearDoc.status !== "active") {
+        return res.status(400).json({
+          success: false,
+          code: "ACTIVE_ACADEMIC_YEAR_REQUIRED",
+          message: "Student registration unavailable: Active institutional academic year configuration is missing or invalid."
+        });
+      }
+
+      // ACADEMIC_YEAR_POLICY = server_controlled:
+      // Never trust client-submitted academicYear or admissionYear.
+      // Operational academicYear is strictly assigned by the server; admissionYear is assigned only for 1st Year entry intake (never fabricated from academicYear for later years).
+      userObj.division = cleanDivision;
+      userObj.semester = placementCheck.semester;
+      userObj.courseYear = placementCheck.courseYear;
       userObj.course = stripHtmlTags(String(course || "Bachelor of Computer Applications (BCA)").trim());
       userObj.languageChoice = stripHtmlTags(String(languageChoice || "Kannada").trim());
       userObj.mathChoice = stripHtmlTags(String(mathChoice || "Mathematics").trim());
-      userObj.admissionYear = req.body.admissionYear !== undefined ? stripHtmlTags(String(req.body.admissionYear).trim()) : "";
-      userObj.academicYear = req.body.academicYear !== undefined ? stripHtmlTags(String(req.body.academicYear).trim()) : "";
+      userObj.academicYear = activeYearDoc.yearCode;
+      userObj.admissionYear = placementCheck.courseYear === "1st Year" ? activeYearDoc.yearCode : "";
+
+      const isHeadAdminIntake = placementService.isDesignatedHeadAdmin(req.user);
+      const now = new Date();
+      userObj.officialPlacement = {
+        courseYear: placementCheck.courseYear,
+        semester: placementCheck.semester,
+        division: cleanDivision,
+        academicYear: activeYearDoc.yearCode,
+        updatedAt: now,
+        updatedBy: isHeadAdminIntake ? req.user.username : "system:registration",
+        source: isHeadAdminIntake ? "admin_verified" : "registration_verified"
+      };
+      userObj.placementState = "aligned";
     }
 
     const createdUser = await User.create(userObj);
+    if (targetRole === "student") {
+      try {
+        await placementService.recordLifecycleLedgerEvent({
+          studentId: createdUser.id,
+          studentUsername: createdUser.username,
+          eventType: "admission",
+          previousPlacement: null,
+          newPlacement: {
+            courseYear: createdUser.courseYear,
+            semester: createdUser.semester,
+            division: createdUser.division,
+            academicYear: createdUser.academicYear,
+            source: createdUser.officialPlacement?.source || ""
+          },
+          previousStatus: "",
+          newStatus: "active",
+          actorUsername: req.user?.username || createdUser.username,
+          actorRole: placementService.isDesignatedHeadAdmin(req.user)
+            ? "head_admin"
+            : (req.user?.role === "admin" ? "admin" : "student"),
+          eventAt: new Date(),
+          operationRef: "registration:create",
+          metadata: {
+            placementState: createdUser.placementState,
+            admissionYear: createdUser.admissionYear || ""
+          }
+        });
+      } catch (ledgerErr) {
+        console.warn("[LEDGER WARNING] Admission ledger write skipped:", ledgerErr.message);
+      }
+    }
     invalidateUserCountsCache();
     fileSyncService.triggerSync();
     const token = generateAuthToken(createdUser);
@@ -1754,7 +2308,48 @@ app.put("/api/users/:role/:username", requireAuth(), async (req, res) => {
     }
     if (!user) return res.status(404).json({ success: false, message: "Account not found." });
 
-    // Admin role change handling with validation, last-admin guard, and audit log
+    // Official placement tampering protection on generic profile updates (must go through Head Admin reconciliation)
+    if (
+      req.body &&
+      (req.body.officialPlacement !== undefined || req.body.placementState !== undefined)
+    ) {
+      return res.status(403).json({
+        success: false,
+        code: "FORBIDDEN_OFFICIAL_PLACEMENT_MODIFICATION",
+        message: "Forbidden: Official student placement cannot be modified via profile updates. Dedicated Head Admin approval is required."
+      });
+    }
+
+    // Lifecycle status tampering protection on generic profile update
+    if (
+      req.body &&
+      (req.body.status !== undefined ||
+        req.body.statusReason !== undefined ||
+        req.body.exitAcademicYear !== undefined ||
+        req.body.statusHistory !== undefined ||
+        req.body.statusChangedAt !== undefined ||
+        req.body.statusChangedBy !== undefined)
+    ) {
+      if (!isAdmin) {
+        return res.status(403).json({
+          success: false,
+          code: "FORBIDDEN_LIFECYCLE_MODIFICATION",
+          message: "Forbidden: Account lifecycle status cannot be modified via profile updates."
+        });
+      }
+      if (
+        req.body.status !== undefined &&
+        String(req.body.status).trim().toLowerCase() !== getEffectiveAccountStatus(user)
+      ) {
+        return res.status(400).json({
+          success: false,
+          code: "USE_LIFECYCLE_ENDPOINT",
+          message: "Account status transitions must use PATCH /api/users/:role/:username/status with transition validation and audit reason."
+        });
+      }
+    }
+
+    // Admin role change handling with validation, last-active-admin guard, lifecycle check, and audit log
     if (newRoleBody !== undefined) {
       const candidateRole = String(newRoleBody).trim().toLowerCase();
       if (candidateRole !== user.role) {
@@ -1764,10 +2359,18 @@ app.put("/api/users/:role/:username", requireAuth(), async (req, res) => {
         if (!validRole(candidateRole)) {
           return res.status(400).json({ success: false, message: `Invalid target role '${candidateRole}'. Allowed roles: student, faculty, admin.` });
         }
+        const currentEffectiveStatus = getEffectiveAccountStatus(user);
+        if (currentEffectiveStatus !== "active") {
+          return res.status(409).json({
+            success: false,
+            code: "LIFECYCLE_CONFLICT",
+            message: `Cannot change role of a '${currentEffectiveStatus}' account. Reactivate the account to 'active' first.`
+          });
+        }
         if (user.role === "admin" && candidateRole !== "admin") {
-          const adminCount = await User.countDocuments({ role: "admin" });
-          if (adminCount <= 1) {
-            return res.status(400).json({ success: false, message: "Cannot change role of the last remaining administrator." });
+          const activeAdminCount = await User.countDocuments({ role: "admin", ...ACTIVE_STATUS_FILTER });
+          if (activeAdminCount <= 1) {
+            return res.status(400).json({ success: false, message: "Cannot change role of the last remaining active administrator." });
           }
         }
         console.log(`[AUDIT] Admin ${req.user.username} changed role of user ${user.username} from ${user.role} to ${candidateRole} at ${new Date().toISOString()}`);
@@ -2082,6 +2685,11 @@ app.put("/api/users/:role/:username", requireAuth(), async (req, res) => {
             await Note.updateMany({ academicYear: cleanYear, uploadedBy: oldUserRegex }, { $set: { uploadedBy: nextUsername } }, opts);
             await Notice.updateMany({ academicYear: cleanYear, authorUsername: oldUserRegex }, { $set: { authorUsername: nextUsername } }, opts);
             await Notice.updateMany({ academicYear: cleanYear, postedBy: oldUserRegex }, { $set: { postedBy: nextUsername } }, opts);
+            await StudentAdvancementRequest.updateMany(
+              { studentId: user.id },
+              { $set: { studentUsername: nextUsername.toLowerCase() } },
+              opts
+            );
             await PushSubscription.updateMany({ role, username: oldUserRegex }, { $set: { username: nextUsername } }, opts);
             return { earlyResponse: null, cleanYear };
           };
@@ -2109,11 +2717,16 @@ app.put("/api/users/:role/:username", requireAuth(), async (req, res) => {
             academicYear: activeYearCode,
             $or: [{ authorUsername: oldUserRegex }, { postedBy: oldUserRegex }]
           }).lean();
+          const activeAdvSnap = await StudentAdvancementRequest.find({ studentId: user.id }).lean();
 
           try {
             return await runActiveScopedRename({});
           } catch (syncErr) {
             try {
+              for (const adv of activeAdvSnap) {
+                const { _id, ...rest } = adv;
+                await StudentAdvancementRequest.replaceOne({ _id }, rest);
+              }
               for (const doc of activeAttSnap) {
                 const { _id, ...rest } = doc;
                 await Attendance.replaceOne({ _id }, rest);
@@ -2178,11 +2791,29 @@ app.put("/api/users/:role/:username", requireAuth(), async (req, res) => {
     if (profilePic !== undefined) user.profilePic = String(profilePic);
 
     if (role === "faculty") {
+      const restrictedAllocationFields = [
+        division !== undefined ? "division" : null,
+        subject !== undefined ? "subject" : null,
+        subjects !== undefined ? "subjects" : null,
+        subjectDivisions !== undefined ? "subjectDivisions" : null,
+        req.body.facultyAllocations !== undefined ? "facultyAllocations" : null,
+        req.body.allocationAcademicYear !== undefined ? "allocationAcademicYear" : null,
+        req.body.yearAllocations !== undefined ? "yearAllocations" : null
+      ].filter(Boolean);
+
+      if (!isAdmin && restrictedAllocationFields.length > 0) {
+        return res.status(403).json({
+          success: false,
+          code: "FORBIDDEN_FACULTY_ALLOCATION_MODIFICATION",
+          message: `Access forbidden: Only administrators can modify faculty division or subject allocations (${restrictedAllocationFields.join(", ")}).`
+        });
+      }
+
       if (department !== undefined) user.department = stripHtmlTags(String(department).trim());
-      if (division !== undefined) user.division = stripHtmlTags(String(division).trim());
 
       // Only administrators can assign subjects and divisions to faculty
       if (isAdmin) {
+        if (division !== undefined) user.division = stripHtmlTags(String(division).trim());
         if (subjects !== undefined && Array.isArray(subjects)) {
           user.subjects = subjects.map(s => stripHtmlTags(String(s).trim())).filter(Boolean);
           if (subject !== undefined && String(subject).trim()) {
@@ -2227,9 +2858,68 @@ app.put("/api/users/:role/:username", requireAuth(), async (req, res) => {
     }
 
     if (role === "student") {
-      if (division !== undefined) user.division = stripHtmlTags(String(division).trim());
-      if (semester !== undefined) user.semester = stripHtmlTags(String(semester).trim());
-      if (courseYear !== undefined) user.courseYear = stripHtmlTags(String(courseYear).trim());
+      if (!isAdmin) {
+        if (
+          req.body.admissionYear !== undefined &&
+          String(req.body.admissionYear).trim() !== String(user.admissionYear || "").trim()
+        ) {
+          return res.status(403).json({
+            success: false,
+            code: "ACADEMIC_COHORT_IMMUTABLE",
+            message: "Forbidden: Students cannot modify their admissionYear cohort."
+          });
+        }
+        if (
+          req.body.academicYear !== undefined &&
+          String(req.body.academicYear).trim() !== String(user.academicYear || "").trim()
+        ) {
+          return res.status(403).json({
+            success: false,
+            code: "ACADEMIC_YEAR_IMMUTABLE",
+            message: "Forbidden: Students cannot modify their operational academicYear."
+          });
+        }
+      }
+
+      let nextDivision = division !== undefined ? stripHtmlTags(String(division).trim()) : user.division;
+      const nextSemester = semester !== undefined ? stripHtmlTags(String(semester).trim()) : user.semester;
+      const nextCourseYear = courseYear !== undefined ? stripHtmlTags(String(courseYear).trim()) : user.courseYear;
+      const effectiveCourseYearForPlacement = nextCourseYear || "1st Year";
+      const effectiveSemesterForPlacement = nextSemester || "1st Semester";
+      const isLegacyAdminSemOnly =
+        isAdmin &&
+        courseYear === undefined &&
+        !user.courseYear &&
+        /^Semester\s+[1-6]$/i.test(effectiveSemesterForPlacement);
+
+      if (semester !== undefined || courseYear !== undefined) {
+        if (!isLegacyAdminSemOnly) {
+          const placementCheck = User.validateBcaPlacement(effectiveCourseYearForPlacement, effectiveSemesterForPlacement);
+          if (!placementCheck.valid) {
+            return res.status(400).json({
+              success: false,
+              code: "INVALID_STUDENT_PLACEMENT",
+              message: placementCheck.message
+            });
+          }
+        }
+      }
+
+      if ((division !== undefined || ((semester !== undefined || courseYear !== undefined) && nextDivision)) && !isLegacyAdminSemOnly) {
+        const divCheck = await placementService.validateDivisionForCourseYear(nextDivision, effectiveCourseYearForPlacement);
+        if (!divCheck.valid) {
+          return res.status(divCheck.status).json({
+            success: false,
+            code: divCheck.code,
+            message: divCheck.message
+          });
+        }
+        nextDivision = divCheck.division;
+      }
+
+      if (division !== undefined) user.division = nextDivision;
+      if (semester !== undefined) user.semester = nextSemester;
+      if (courseYear !== undefined) user.courseYear = nextCourseYear;
       if (course !== undefined) user.course = stripHtmlTags(String(course).trim());
       if (languageChoice !== undefined) user.languageChoice = stripHtmlTags(String(languageChoice).trim());
       if (mathChoice !== undefined) user.mathChoice = stripHtmlTags(String(mathChoice).trim());
@@ -2242,6 +2932,14 @@ app.put("/api/users/:role/:username", requireAuth(), async (req, res) => {
         if (req.body.academicYear !== undefined) {
           user.academicYear = stripHtmlTags(String(req.body.academicYear).trim());
         }
+      }
+
+      // Preserve officialPlacement untouched; track pending review divergence automatically
+      if (placementService.hasVerifiedOfficialPlacement(user)) {
+        const comp = placementService.compareStudentPlacement(user);
+        user.placementState = comp.aligned ? "aligned" : "student_modified_pending_review";
+      } else if (user.placementState !== "legacy_verification_required") {
+        user.placementState = "student_modified_pending_review";
       }
     }
 
@@ -2263,6 +2961,7 @@ app.put("/api/users/:role/:username", requireAuth(), async (req, res) => {
     }
 
     await user.save();
+    invalidateUserCountsCache();
     fileSyncService.triggerSync();
     res.json({ success: true, user: sanitizeUser(user) });
   } catch (error) {
@@ -2272,6 +2971,944 @@ app.put("/api/users/:role/:username", requireAuth(), async (req, res) => {
     }
     console.error("Update user error:", error);
     res.status(500).json({ success: false, message: "Unable to update the user." });
+  }
+});
+
+app.get("/api/users/:role/:username/lifecycle", requireAuth(["admin"]), async (req, res) => {
+  try {
+    const targetRole = String(req.params.role || "").trim().toLowerCase();
+    if (!validRole(targetRole)) {
+      return res.status(400).json({ success: false, message: "Invalid account role." });
+    }
+    const targetUsername = normalizeUsername(decodeURIComponent(req.params.username || ""));
+    if (!targetUsername || !/^[A-Za-z0-9_.-]{4,30}$/.test(targetUsername)) {
+      return res.status(400).json({ success: false, message: "Invalid username format." });
+    }
+
+    const targetUser = await User.findOne({
+      role: targetRole,
+      $or: [
+        { usernameLower: targetUsername.toLowerCase() },
+        { username: new RegExp(`^${escapeRegex(targetUsername)}$`, "i") }
+      ]
+    }).lean();
+    if (!targetUser) {
+      return res.status(404).json({ success: false, message: "Account not found." });
+    }
+
+    const currentStatus = getEffectiveAccountStatus(targetUser);
+    const allowedNextStatuses = (User.ALLOWED_TRANSITIONS[targetRole]?.[currentStatus] || []).slice();
+
+    res.json({
+      success: true,
+      lifecycle: {
+        id: targetUser.id,
+        role: targetUser.role,
+        username: targetUser.username,
+        name: targetUser.name,
+        status: currentStatus,
+        statusChangedAt: targetUser.statusChangedAt || null,
+        statusChangedBy: targetUser.statusChangedBy || "",
+        statusReason: targetUser.statusReason || "",
+        exitAcademicYear: targetUser.exitAcademicYear || "",
+        statusHistory: Array.isArray(targetUser.statusHistory) ? targetUser.statusHistory : [],
+        allowedNextStatuses,
+        requiresReactivationConfirmation: User.TERMINAL_STATUSES.includes(currentStatus)
+      }
+    });
+  } catch (error) {
+    console.error("Get user lifecycle error:", error);
+    res.status(500).json({ success: false, message: "Unable to retrieve lifecycle metadata." });
+  }
+});
+
+// Round 4B: View student editable vs official placement reconciliation state (Admin & self Student only)
+app.get("/api/users/:role/:username/placement", requireAuth(["admin", "student"]), async (req, res) => {
+  try {
+    const targetRole = String(req.params.role || "").trim().toLowerCase();
+    if (targetRole !== "student") {
+      return res.status(400).json({ success: false, message: "Official placement comparison is only applicable to student accounts." });
+    }
+    const targetUsername = normalizeUsername(decodeURIComponent(req.params.username || ""));
+    if (!targetUsername || !/^[A-Za-z0-9_.-]{4,30}$/.test(targetUsername)) {
+      return res.status(400).json({ success: false, message: "Invalid username format." });
+    }
+
+    const isAdmin = req.user.role === "admin";
+    const isSelf = req.user.role === "student" && req.user.username.toLowerCase() === targetUsername.toLowerCase();
+    if (!isAdmin && !isSelf) {
+      return res.status(403).json({ success: false, message: "Forbidden: Students may only view their own placement record." });
+    }
+
+    const targetUser = await User.findOne({
+      role: "student",
+      $or: [
+        { usernameLower: targetUsername.toLowerCase() },
+        { username: new RegExp(`^${escapeRegex(targetUsername)}$`, "i") }
+      ]
+    }).lean();
+    if (!targetUser) {
+      return res.status(404).json({ success: false, message: "Student account not found." });
+    }
+
+    const comparison = placementService.compareStudentPlacement(targetUser);
+    if (!isAdmin && comparison.officialPlacement) {
+      comparison.officialPlacement = {
+        ...comparison.officialPlacement,
+        updatedBy: ""
+      };
+    }
+
+    return res.json({
+      success: true,
+      student: {
+        id: targetUser.id,
+        username: targetUser.username,
+        name: targetUser.name,
+        status: getEffectiveAccountStatus(targetUser),
+        admissionYear: targetUser.admissionYear || ""
+      },
+      placement: comparison
+    });
+  } catch (error) {
+    console.error("Get student placement comparison error:", error);
+    return res.status(500).json({ success: false, message: "Unable to retrieve placement details." });
+  }
+});
+
+// Round 4B: Head Admin Only — Approve, verify, or reconcile official student placement
+app.post(
+  "/api/users/student/:username/official-placement/reconcile",
+  rateLimitExpensive,
+  requireAuth(["admin"], { requireActive: true }),
+  placementService.requireHeadAdmin(),
+  async (req, res) => {
+    try {
+      if (hasMongoOperators(req.body)) {
+        return res.status(400).json({ success: false, message: "Invalid request: MongoDB operators not allowed." });
+      }
+      const targetUsername = normalizeUsername(decodeURIComponent(req.params.username || ""));
+      if (!targetUsername || !/^[A-Za-z0-9_.-]{4,30}$/.test(targetUsername)) {
+        return res.status(400).json({ success: false, message: "Invalid username format." });
+      }
+
+      const { action, targetPlacement, reason, expectedPlacementState, syncEditable } = req.body || {};
+      const outcome = await placementService.reconcileStudentPlacement({
+        targetUsername,
+        action,
+        targetPlacement,
+        reason,
+        headAdminUser: req.user,
+        expectedPlacementState: expectedPlacementState || null,
+        syncEditable: syncEditable !== false
+      });
+
+      invalidateUserCountsCache();
+      fileSyncService.triggerSync();
+
+      return res.json({
+        success: true,
+        message: `Official placement updated for student '${outcome.user.username}'.`,
+        user: sanitizeUser(outcome.user),
+        placement: placementService.compareStudentPlacement(outcome.user),
+        ledgerEventId: outcome.ledgerEvent?.eventId || ""
+      });
+    } catch (error) {
+      const status = typeof error.status === "number" ? error.status : 500;
+      return res.status(status).json({
+        success: false,
+        code: error.code || "RECONCILIATION_FAILED",
+        message: status < 500 ? error.message : "Unable to reconcile official student placement."
+      });
+    }
+  }
+);
+
+// Round 4B: Read-only Student Lifecycle Ledger query (Admin or owning Student only, bounded pagination)
+app.get("/api/users/student/:username/ledger", requireAuth(["admin", "student"]), async (req, res) => {
+  try {
+    const targetUsername = normalizeUsername(decodeURIComponent(req.params.username || ""));
+    if (!targetUsername || !/^[A-Za-z0-9_.-]{4,30}$/.test(targetUsername)) {
+      return res.status(400).json({ success: false, message: "Invalid username format." });
+    }
+
+    const isAdmin = req.user.role === "admin";
+    const isSelf = req.user.role === "student" && req.user.username.toLowerCase() === targetUsername.toLowerCase();
+    if (!isAdmin && !isSelf) {
+      return res.status(403).json({ success: false, message: "Forbidden: Students may only view their own lifecycle ledger." });
+    }
+
+    const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
+    const skip = (page - 1) * limit;
+
+    const targetUser = await User.findOne({
+      role: "student",
+      $or: [
+        { usernameLower: targetUsername.toLowerCase() },
+        { username: new RegExp(`^${escapeRegex(targetUsername)}$`, "i") }
+      ]
+    }).select("id username").lean();
+
+    if (!targetUser) {
+      return res.status(404).json({ success: false, message: "Student account not found." });
+    }
+
+    const filter = targetUser.id
+      ? {
+          $or: [
+            { studentId: targetUser.id },
+            { studentId: { $in: ["", null] }, studentUsername: targetUser.username.toLowerCase() }
+          ]
+        }
+      : { studentUsername: targetUser.username.toLowerCase() };
+    const [items, total] = await Promise.all([
+      StudentLifecycleLedger.find(filter)
+        .sort({ eventAt: -1, createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .select("-__v")
+        .lean(),
+      StudentLifecycleLedger.countDocuments(filter)
+    ]);
+
+    const safeItems = isAdmin
+      ? items
+      : items.map(ev => ({ ...ev, actorUsername: ev.actorRole === "student" ? ev.actorUsername : ev.actorRole }));
+
+    return res.json({
+      success: true,
+      items: safeItems,
+      total,
+      page,
+      limit
+    });
+  } catch (error) {
+    console.error("Get student ledger error:", error);
+    return res.status(500).json({ success: false, message: "Unable to retrieve student lifecycle ledger." });
+  }
+});
+
+// ============================================================================
+// ROUND 4C: STUDENT SEMESTER ADVANCEMENT, HEAD ADMIN BULK APPROVAL & GRADUATION
+// ============================================================================
+
+// Student self-service: submit semester advancement request anchored to verified officialPlacement
+app.post(
+  "/api/advancement-requests",
+  rateLimitExpensive,
+  requireAuth(["student"], { requireActive: true }),
+  async (req, res) => {
+    try {
+      if (hasMongoOperators(req.body)) {
+        return res.status(400).json({ success: false, message: "Invalid request: MongoDB operators not allowed." });
+      }
+      const outcome = await progressionService.submitAdvancementRequest({
+        studentUser: req.user,
+        body: req.body || {}
+      });
+      return res.status(201).json({
+        success: true,
+        message: outcome.transition?.graduates
+          ? "Graduation advancement request submitted for Head Admin batch approval."
+          : `Advancement request to ${outcome.transition?.targetSemester} submitted for Head Admin batch approval.`,
+        request: outcome.request,
+        transition: outcome.transition
+      });
+    } catch (error) {
+      const status = typeof error.status === "number" ? error.status : 500;
+      if (status >= 500) console.error("Submit advancement request error:", error);
+      return res.status(status).json({
+        success: false,
+        code: error.code || "ADVANCEMENT_REQUEST_FAILED",
+        message: status < 500 ? error.message : "Unable to submit semester advancement request."
+      });
+    }
+  }
+);
+
+// Student self-service: view own advancement request status & history (read-only archive safe)
+app.get("/api/advancement-requests/my", requireAuth(["student"]), async (req, res) => {
+  try {
+    const queryUser = typeof req.query.studentUsername === "string"
+      ? req.query.studentUsername.trim()
+      : (typeof req.query.username === "string" ? req.query.username.trim() : "");
+    if (queryUser && queryUser.toLowerCase() !== String(req.user.username || "").toLowerCase()) {
+      return res.status(403).json({
+        success: false,
+        code: "FORBIDDEN_IDOR",
+        message: "Access forbidden: Students may only view their own advancement requests."
+      });
+    }
+    if (typeof req.query.studentId === "string" && req.query.studentId.trim() && req.query.studentId.trim() !== req.user.id) {
+      return res.status(403).json({
+        success: false,
+        code: "FORBIDDEN_IDOR",
+        message: "Access forbidden: Students may only view their own advancement requests."
+      });
+    }
+    const [requests, dbUser] = await Promise.all([
+      progressionService.getStudentAdvancementRequests(req.user),
+      User.findOne({ id: req.user.id, role: "student" }).lean()
+    ]);
+
+    let eligibility = {
+      canSubmit: false,
+      code: "USER_NOT_FOUND",
+      message: "Student account not found.",
+      hasPendingRequest: false
+    };
+
+    if (dbUser) {
+      const effectiveStatus = getEffectiveAccountStatus(dbUser);
+      const comparison = placementService.compareStudentPlacement(dbUser);
+      const pendingReq = requests.find(r => r.status === "pending") || null;
+
+      if (effectiveStatus !== "active") {
+        eligibility = {
+          canSubmit: false,
+          code: "ACCOUNT_NOT_ACTIVE",
+          status: effectiveStatus,
+          message: effectiveStatus === "graduated"
+            ? "Graduated student accounts have read-only archive access and cannot submit advancement requests."
+            : `Advancement requests are available only for active student accounts (current status: '${effectiveStatus}').`,
+          currentOfficialPlacement: comparison.hasVerifiedOfficial ? comparison.officialPlacement : null,
+          editablePlacement: comparison.editablePlacement,
+          placementState: comparison.placementState,
+          hasPendingRequest: Boolean(pendingReq)
+        };
+      } else if (!comparison.hasVerifiedOfficial) {
+        eligibility = {
+          canSubmit: false,
+          code: "OFFICIAL_PLACEMENT_UNVERIFIED",
+          message: "Your official institutional placement has not been verified yet. Head Admin verification is required before requesting semester advancement.",
+          currentOfficialPlacement: null,
+          editablePlacement: comparison.editablePlacement,
+          placementState: comparison.placementState,
+          hasPendingRequest: Boolean(pendingReq)
+        };
+      } else if (comparison.placementState !== "aligned" || !comparison.aligned) {
+        eligibility = {
+          canSubmit: false,
+          code: "PLACEMENT_PENDING_REVIEW",
+          message: "Your profile placement edits differ from official institutional records and remain pending Head Admin review before advancement can be requested.",
+          currentOfficialPlacement: comparison.officialPlacement,
+          editablePlacement: comparison.editablePlacement,
+          placementState: comparison.placementState,
+          hasPendingRequest: Boolean(pendingReq)
+        };
+      } else {
+        let transition = null;
+        try {
+          transition = await progressionService.resolveSemesterTransitionForPlacement(comparison.officialPlacement);
+        } catch (tErr) {
+          transition = {
+            valid: false,
+            code: tErr.code || "INVALID_ACADEMIC_YEAR_CONFIGURATION",
+            message: tErr.message || "Unable to resolve target semester transition from current academic year configuration."
+          };
+        }
+
+        if (!transition || !transition.valid) {
+          eligibility = {
+            canSubmit: false,
+            code: transition?.code || "TRANSITION_UNAVAILABLE",
+            message: transition?.message || "Next-semester transition is not currently configured or operational.",
+            currentOfficialPlacement: comparison.officialPlacement,
+            editablePlacement: comparison.editablePlacement,
+            placementState: comparison.placementState,
+            hasPendingRequest: Boolean(pendingReq)
+          };
+        } else if (pendingReq) {
+          eligibility = {
+            canSubmit: false,
+            hasPendingRequest: true,
+            code: "DUPLICATE_PENDING_ADVANCEMENT_REQUEST",
+            message: "You already have a pending advancement request awaiting Head Admin batch approval.",
+            currentOfficialPlacement: comparison.officialPlacement,
+            editablePlacement: comparison.editablePlacement,
+            placementState: comparison.placementState,
+            requestedCourseYear: transition.targetCourseYear,
+            requestedNextSemester: transition.targetSemester,
+            targetAcademicYear: transition.targetAcademicYear,
+            graduates: Boolean(transition.graduates)
+          };
+        } else {
+          eligibility = {
+            canSubmit: true,
+            hasPendingRequest: false,
+            code: "ELIGIBLE",
+            message: transition.graduates
+              ? "Eligible to submit a Semester 6 completion advancement request (Head Admin bulk approval automatically graduates valid students)."
+              : `Eligible to request advancement to ${transition.targetSemester} (${transition.targetAcademicYear}). Requires Head Admin batch approval.`,
+            currentOfficialPlacement: comparison.officialPlacement,
+            editablePlacement: comparison.editablePlacement,
+            placementState: comparison.placementState,
+            requestedCourseYear: transition.targetCourseYear,
+            requestedNextSemester: transition.targetSemester,
+            targetAcademicYear: transition.targetAcademicYear,
+            graduates: Boolean(transition.graduates)
+          };
+        }
+      }
+    }
+
+    return res.json({ success: true, requests, eligibility });
+  } catch (error) {
+    const status = typeof error.status === "number" ? error.status : 500;
+    if (status >= 500) console.error("Get own advancement requests error:", error);
+    return res.status(status).json({
+      success: false,
+      code: error.code || "ADVANCEMENT_HISTORY_FAILED",
+      message: status < 500 ? error.message : "Unable to retrieve advancement requests."
+    });
+  }
+});
+
+// View single advancement request (owning student or admin only; IDOR locked)
+app.get("/api/advancement-requests/:requestId", requireAuth(["student", "admin"]), async (req, res) => {
+  try {
+    const requestItem = await progressionService.getAdvancementRequestById(req.params.requestId, req.user);
+    return res.json({ success: true, request: requestItem });
+  } catch (error) {
+    const status = typeof error.status === "number" ? error.status : 500;
+    if (status >= 500) console.error("Get advancement request error:", error);
+    return res.status(status).json({
+      success: false,
+      code: error.code || "ADVANCEMENT_LOOKUP_FAILED",
+      message: status < 500 ? error.message : "Unable to retrieve advancement request."
+    });
+  }
+});
+
+// Active owning student may cancel their own pending request
+app.post(
+  "/api/advancement-requests/:requestId/cancel",
+  rateLimitExpensive,
+  requireAuth(["student"], { requireActive: true }),
+  async (req, res) => {
+    try {
+      const updated = await progressionService.cancelStudentAdvancementRequest(req.params.requestId, req.user);
+      return res.json({ success: true, message: "Advancement request cancelled.", request: updated });
+    } catch (error) {
+      const status = typeof error.status === "number" ? error.status : 500;
+      if (status >= 500) console.error("Cancel advancement request error:", error);
+      return res.status(status).json({
+        success: false,
+        code: error.code || "ADVANCEMENT_CANCEL_FAILED",
+        message: status < 500 ? error.message : "Unable to cancel advancement request."
+      });
+    }
+  }
+);
+
+// Explicit lockdown: prohibit direct student/admin status tampering or per-student approval bypass
+app.all(
+  ["/api/advancement-requests/:requestId", "/api/advancement-requests/:requestId/approve"],
+  requireAuth(),
+  (req, res, next) => {
+    if (req.method === "GET") return next();
+    return res.status(403).json({
+      success: false,
+      code: "INDIVIDUAL_APPROVAL_PROHIBITED",
+      message: "Individual request approval or direct status modification is prohibited. Advancement requests are processed only via Head Admin semester-wise bulk approval."
+    });
+  }
+);
+
+// Head Admin Only: list pending requests grouped by current semester
+app.get(
+  "/api/admin/progression/requests/pending",
+  requireAuth(["admin"], { requireActive: true }),
+  placementService.requireHeadAdmin(),
+  async (req, res) => {
+    try {
+      const groups = await progressionService.getPendingRequestsGroupedBySemester({ headAdminUser: req.user });
+      return res.json({ success: true, groups });
+    } catch (error) {
+      const status = typeof error.status === "number" ? error.status : 500;
+      if (status >= 500) console.error("List pending advancement groups error:", error);
+      return res.status(status).json({
+        success: false,
+        code: error.code || "PROGRESSION_LIST_FAILED",
+        message: status < 500 ? error.message : "Unable to retrieve pending advancement requests."
+      });
+    }
+  }
+);
+
+// Head Admin Only: read-only semester batch preview (zero DB mutations)
+const handlePreviewProgressionBatch = async (req, res) => {
+  try {
+    const input = req.method === "GET" ? (req.query || {}) : (req.body || {});
+    if (hasMongoOperators(input)) {
+      return res.status(400).json({ success: false, message: "Invalid request: MongoDB operators not allowed." });
+    }
+    if (
+      input.division !== undefined ||
+      input.newDivision !== undefined ||
+      input.targetDivision !== undefined ||
+      input.divisionTransfers !== undefined
+    ) {
+      return res.status(403).json({
+        success: false,
+        code: "DIVISION_TRANSFER_PROHIBITED",
+        message: "Division transfers are prohibited for the current and upcoming semester."
+      });
+    }
+    const preview = await progressionService.previewSemesterAdvancementBatch({
+      sourceSemester: input.sourceSemester,
+      targetAcademicYear: input.targetAcademicYear || "",
+      headAdminUser: req.user
+    });
+    return res.json({ success: true, preview });
+  } catch (error) {
+    const status = typeof error.status === "number" ? error.status : 500;
+    if (status >= 500) console.error("Preview progression batch error:", error);
+    return res.status(status).json({
+      success: false,
+      code: error.code || "BATCH_PREVIEW_FAILED",
+      message: status < 500 ? error.message : "Unable to preview semester advancement batch."
+    });
+  }
+};
+
+app.get(
+  "/api/admin/progression/batches/preview",
+  requireAuth(["admin"], { requireActive: true }),
+  placementService.requireHeadAdmin(),
+  handlePreviewProgressionBatch
+);
+
+app.post(
+  "/api/admin/progression/batches/preview",
+  requireAuth(["admin"], { requireActive: true }),
+  placementService.requireHeadAdmin(),
+  handlePreviewProgressionBatch
+);
+
+// Head Admin Only: execute semester-wise bulk approval (with automatic Sem-6 graduation)
+app.post(
+  "/api/admin/progression/batches/execute",
+  rateLimitExpensive,
+  requireAuth(["admin"], { requireActive: true }),
+  placementService.requireHeadAdmin(),
+  async (req, res) => {
+    try {
+      if (hasMongoOperators(req.body)) {
+        return res.status(400).json({ success: false, message: "Invalid request: MongoDB operators not allowed." });
+      }
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      if (
+        body.division !== undefined ||
+        body.newDivision !== undefined ||
+        body.targetDivision !== undefined ||
+        body.divisionTransfers !== undefined
+      ) {
+        return res.status(403).json({
+          success: false,
+          code: "DIVISION_TRANSFER_PROHIBITED",
+          message: "Division transfers are prohibited during semester advancement."
+        });
+      }
+      const headerOpId = typeof req.headers["x-idempotency-key"] === "string"
+        ? req.headers["x-idempotency-key"].trim()
+        : "";
+      const operationId = body.operationId !== undefined ? body.operationId : (body.idempotencyKey || headerOpId);
+
+      const outcome = await progressionService.executeSemesterAdvancementBatch({
+        sourceSemester: body.sourceSemester,
+        targetAcademicYear: body.targetAcademicYear || "",
+        operationId,
+        excludedStudentIds: body.excludedStudentIds,
+        expectedEligibleStudentIds: body.expectedEligibleStudentIds,
+        headAdminUser: req.user
+      });
+
+      if (!outcome.idempotentReplay) {
+        invalidateUserCountsCache();
+        fileSyncService.triggerSync();
+      }
+
+      return res.json({
+        success: true,
+        idempotentReplay: Boolean(outcome.idempotentReplay),
+        batch: outcome.batch
+      });
+    } catch (error) {
+      const status = typeof error.status === "number" ? error.status : 500;
+      if (status >= 500) console.error("Execute progression batch error:", error);
+      return res.status(status).json({
+        success: false,
+        code: error.code || "BATCH_EXECUTION_FAILED",
+        message: status < 500 ? error.message : "Unable to execute semester advancement batch.",
+        ...(Array.isArray(error.excludedRequests) ? { excludedRequests: error.excludedRequests } : {}),
+        ...(error.atomicTransactionsSupported === false ? { atomicTransactionsSupported: false } : {})
+      });
+    }
+  }
+);
+
+// Head Admin Only: list executed progression batches (paginated)
+app.get(
+  "/api/admin/progression/batches",
+  requireAuth(["admin"], { requireActive: true }),
+  placementService.requireHeadAdmin(),
+  async (req, res) => {
+    try {
+      const result = await progressionService.listProgressionBatches({
+        sourceSemester: req.query.sourceSemester || "",
+        page: req.query.page,
+        limit: req.query.limit,
+        headAdminUser: req.user
+      });
+      return res.json({ success: true, ...result });
+    } catch (error) {
+      const status = typeof error.status === "number" ? error.status : 500;
+      if (status >= 500) console.error("List progression batches error:", error);
+      return res.status(status).json({
+        success: false,
+        code: error.code || "BATCH_LIST_FAILED",
+        message: status < 500 ? error.message : "Unable to list progression batches."
+      });
+    }
+  }
+);
+
+// Head Admin Only: inspect a specific executed batch by batchId or operationId
+app.get(
+  "/api/admin/progression/batches/:batchId",
+  requireAuth(["admin"], { requireActive: true }),
+  placementService.requireHeadAdmin(),
+  async (req, res) => {
+    try {
+      const batch = await progressionService.getProgressionBatchResult(req.params.batchId, req.user);
+      return res.json({ success: true, batch });
+    } catch (error) {
+      const status = typeof error.status === "number" ? error.status : 500;
+      if (status >= 500) console.error("Get progression batch error:", error);
+      return res.status(status).json({
+        success: false,
+        code: error.code || "BATCH_LOOKUP_FAILED",
+        message: status < 500 ? error.message : "Unable to retrieve progression batch."
+      });
+    }
+  }
+);
+
+// Head Admin Only: Graduation Correction (reverses incorrect 'graduated' -> 'active', no mandatory reason)
+app.post(
+  "/api/users/student/:username/graduation-correction",
+  rateLimitExpensive,
+  requireAuth(["admin"], { requireActive: true }),
+  placementService.requireHeadAdmin(),
+  async (req, res) => {
+    try {
+      if (hasMongoOperators(req.body)) {
+        return res.status(400).json({ success: false, message: "Invalid request: MongoDB operators not allowed." });
+      }
+      const targetUsername = normalizeUsername(decodeURIComponent(req.params.username || ""));
+      if (!targetUsername || !/^[A-Za-z0-9_.-]{4,30}$/.test(targetUsername)) {
+        return res.status(400).json({ success: false, message: "Invalid username format." });
+      }
+      const body = req.body && typeof req.body === "object" ? req.body : {};
+      const forbiddenFields = [
+        "status",
+        "toStatus",
+        "division",
+        "newDivision",
+        "targetDivision",
+        "admissionYear",
+        "academicYear",
+        "semester",
+        "courseYear",
+        "officialPlacement",
+        "placementState"
+      ];
+      for (const field of forbiddenFields) {
+        if (body[field] !== undefined) {
+          return res.status(403).json({
+            success: false,
+            code: "FORBIDDEN_GRADUATION_CORRECTION_FIELD",
+            message: `Field '${field}' is not permitted in graduation correction. Reversal safely restores verified pre-graduation placement.`
+          });
+        }
+      }
+
+      const headerOpId = typeof req.headers["x-idempotency-key"] === "string"
+        ? req.headers["x-idempotency-key"].trim()
+        : "";
+      const operationId = body.operationId !== undefined ? body.operationId : (body.idempotencyKey || headerOpId);
+
+      const outcome = await progressionService.correctStudentGraduation({
+        targetUsername,
+        confirmCorrection: body.confirmCorrection,
+        reason: body.reason,
+        operationId,
+        headAdminUser: req.user
+      });
+
+      invalidateUserCountsCache();
+      fileSyncService.triggerSync();
+
+      return res.json({
+        success: true,
+        message: `Graduation reversed for student '${outcome.user.username}'. Account restored to active status.`,
+        user: sanitizeUser(outcome.user),
+        correctedBy: outcome.correctedBy,
+        correctedAt: outcome.correctedAt,
+        ledgerEventId: outcome.ledgerEvent?.eventId || ""
+      });
+    } catch (error) {
+      const status = typeof error.status === "number" ? error.status : 500;
+      if (status >= 500) console.error("Graduation correction error:", error);
+      return res.status(status).json({
+        success: false,
+        code: error.code || "GRADUATION_CORRECTION_FAILED",
+        message: status < 500 ? error.message : "Unable to reverse student graduation status.",
+        ...(error.atomicTransactionsSupported === false ? { atomicTransactionsSupported: false } : {})
+      });
+    }
+  }
+);
+
+app.patch("/api/users/:role/:username/status", rateLimitExpensive, requireAuth(["admin"]), async (req, res) => {
+  try {
+    if (hasMongoOperators(req.body)) {
+      return res.status(400).json({ success: false, message: "Invalid request: MongoDB operators not allowed." });
+    }
+
+    const targetRole = String(req.params.role || "").trim().toLowerCase();
+    if (!validRole(targetRole)) {
+      return res.status(400).json({ success: false, message: "Invalid account role." });
+    }
+
+    const targetUsername = normalizeUsername(decodeURIComponent(req.params.username || ""));
+    if (!targetUsername || !/^[A-Za-z0-9_.-]{4,30}$/.test(targetUsername)) {
+      return res.status(400).json({ success: false, message: "Invalid username format. Must be 4-30 characters [A-Za-z0-9_.-]." });
+    }
+
+    const { toStatus, status: statusAlias, reason, exitAcademicYear, confirmReactivation } = req.body || {};
+    const rawTargetStatus = toStatus !== undefined ? toStatus : statusAlias;
+    if (typeof rawTargetStatus !== "string" || !rawTargetStatus.trim()) {
+      return res.status(400).json({ success: false, code: "STATUS_REQUIRED", message: "Target lifecycle status 'toStatus' is required." });
+    }
+    const cleanTargetStatus = stripHtmlTags(rawTargetStatus).trim().toLowerCase();
+
+    if (reason !== undefined && typeof reason !== "string") {
+      return res.status(400).json({ success: false, message: "Lifecycle transition reason must be a string." });
+    }
+    if (exitAcademicYear !== undefined && typeof exitAcademicYear !== "string") {
+      return res.status(400).json({ success: false, message: "exitAcademicYear must be a string." });
+    }
+    if (
+      (reason !== undefined && containsDangerousHtml(reason)) ||
+      (exitAcademicYear !== undefined && containsDangerousHtml(exitAcademicYear))
+    ) {
+      return res.status(400).json({ success: false, message: "Input fields cannot contain HTML or script tags." });
+    }
+
+    const targetUser = await User.findOne({
+      role: targetRole,
+      $or: [
+        { usernameLower: targetUsername.toLowerCase() },
+        { username: new RegExp(`^${escapeRegex(targetUsername)}$`, "i") }
+      ]
+    });
+    if (!targetUser) {
+      return res.status(404).json({ success: false, message: "Account not found." });
+    }
+
+    const currentStatus = getEffectiveAccountStatus(targetUser);
+    if (targetRole === "student" && (cleanTargetStatus === "graduated" || currentStatus === "graduated")) {
+      if (!placementService.isDesignatedHeadAdmin(req.user)) {
+        return res.status(403).json({
+          success: false,
+          code: "HEAD_ADMIN_REQUIRED",
+          message: "Forbidden: Only a designated Head Admin can graduate or reactivate a graduated student."
+        });
+      }
+      if (cleanTargetStatus === "graduated" && String(targetUser.placementState || "").trim().toLowerCase() === "student_modified_pending_review") {
+        return res.status(409).json({
+          success: false,
+          code: "PLACEMENT_RECONCILIATION_REQUIRED",
+          message: "Cannot graduate student while editable placement changes remain pending Head Admin reconciliation."
+        });
+      }
+    }
+
+    const transitionCheck = User.validateStatusTransition(targetRole, currentStatus, cleanTargetStatus, {
+      confirmReactivation: confirmReactivation === true
+    });
+    if (!transitionCheck.allowed) {
+      return res.status(transitionCheck.status).json({
+        success: false,
+        code: transitionCheck.code,
+        message: transitionCheck.message
+      });
+    }
+
+    if (transitionCheck.unchanged) {
+      return res.json({
+        success: true,
+        unchanged: true,
+        message: `Account '${targetUser.username}' is already '${currentStatus}'.`,
+        user: sanitizeUser(targetUser)
+      });
+    }
+
+    const cleanReason = stripHtmlTags(String(reason || "")).trim();
+    if (!cleanReason) {
+      return res.status(400).json({
+        success: false,
+        code: "STATUS_REASON_REQUIRED",
+        message: "A non-empty reason is required for account lifecycle status transitions."
+      });
+    }
+    if (cleanReason.length > 500) {
+      return res.status(400).json({ success: false, message: "Status reason cannot exceed 500 characters." });
+    }
+
+    if (targetRole === "admin" && currentStatus === "active" && cleanTargetStatus !== "active") {
+      if (req.user && req.user.username && req.user.username.toLowerCase() === targetUser.username.toLowerCase()) {
+        return res.status(400).json({
+          success: false,
+          code: "SELF_DEACTIVATION_PROHIBITED",
+          message: "You cannot deactivate or suspend your own administrative account."
+        });
+      }
+      const activeAdmins = await User.countDocuments({ role: "admin", ...ACTIVE_STATUS_FILTER });
+      if (activeAdmins <= 1) {
+        return res.status(400).json({
+          success: false,
+          code: "LAST_ADMIN_PROTECTION",
+          message: "The last remaining active administrator account cannot be deactivated or suspended."
+        });
+      }
+    }
+
+    let resolvedExitYear = stripHtmlTags(String(exitAcademicYear || "")).trim();
+    if (cleanTargetStatus === "active") {
+      resolvedExitYear = "";
+    } else if (!resolvedExitYear && User.TERMINAL_STATUSES.includes(cleanTargetStatus)) {
+      resolvedExitYear = (await academicYearService.getActiveYearCode()) || "";
+    }
+
+    const now = new Date();
+    const casCondition = currentStatus === "active"
+      ? ACTIVE_STATUS_FILTER
+      : { status: currentStatus };
+
+    const historyEntry = {
+      fromStatus: currentStatus,
+      toStatus: cleanTargetStatus,
+      changedAt: now,
+      changedBy: req.user.username,
+      reason: cleanReason,
+      exitAcademicYear: resolvedExitYear
+    };
+
+    const updatedUser = await User.findOneAndUpdate(
+      {
+        _id: targetUser._id,
+        role: targetRole,
+        ...casCondition
+      },
+      {
+        $set: {
+          status: cleanTargetStatus,
+          statusChangedAt: now,
+          statusChangedBy: req.user.username,
+          statusReason: cleanReason,
+          exitAcademicYear: resolvedExitYear
+        },
+        $inc: { tokenVersion: 1 },
+        $push: {
+          statusHistory: {
+            $each: [historyEntry],
+            $slice: -25
+          }
+        }
+      },
+      { returnDocument: "after", runValidators: true }
+    );
+
+    if (!updatedUser) {
+      return res.status(409).json({
+        success: false,
+        code: "CONCURRENT_STATUS_CONFLICT",
+        message: "Account lifecycle status changed concurrently. Please refresh and retry."
+      });
+    }
+
+    if (cleanTargetStatus !== "active") {
+      const targetRegex = new RegExp(`^${escapeRegex(targetUser.username)}$`, "i");
+      await PushSubscription.deleteMany({
+        role: targetRole,
+        $or: [
+          { username: targetRegex },
+          { userId: targetUser.id || String(targetUser._id) }
+        ]
+      });
+    }
+
+    if (targetRole === "student") {
+      const prevOp = placementService.normalizeOfficialPlacement(targetUser);
+      const ledgerPrevPlacement = prevOp.source
+        ? prevOp
+        : placementService.normalizePlacementTuple(targetUser);
+      const ledgerNextPlacement = {
+        ...ledgerPrevPlacement,
+        ...(cleanTargetStatus === "graduated" && resolvedExitYear ? { academicYear: resolvedExitYear } : {})
+      };
+      const eventType =
+        cleanTargetStatus === "graduated"
+          ? "graduation"
+          : (currentStatus === "graduated" && cleanTargetStatus === "active")
+            ? "graduation_correction"
+            : cleanTargetStatus === "transferred"
+              ? "transfer_out"
+              : cleanTargetStatus === "withdrawn"
+                ? "withdrawal"
+                : cleanTargetStatus === "suspended"
+                  ? "suspension"
+                  : "reactivation";
+
+      await placementService.recordLifecycleLedgerEvent({
+        studentId: updatedUser.id || String(updatedUser._id),
+        studentUsername: updatedUser.username,
+        eventType,
+        previousPlacement: ledgerPrevPlacement,
+        newPlacement: ledgerNextPlacement,
+        previousStatus: currentStatus,
+        newStatus: cleanTargetStatus,
+        actorUsername: req.user.username,
+        actorRole: placementService.isDesignatedHeadAdmin(req.user) ? "head_admin" : "admin",
+        eventAt: now,
+        operationRef: `status_transition:${now.getTime()}`,
+        reason: cleanReason,
+        metadata: {
+          source: "patch_user_status",
+          exitAcademicYear: resolvedExitYear
+        }
+      });
+    }
+
+    console.log(
+      `[AUDIT] Admin ${req.user.username} transitioned ${targetRole} account '${targetUser.username}' from '${currentStatus}' to '${cleanTargetStatus}' at ${now.toISOString()} (reason: ${cleanReason})`
+    );
+
+    invalidateUserCountsCache();
+    fileSyncService.triggerSync();
+
+    res.json({
+      success: true,
+      message: `Account '${updatedUser.username}' transitioned from '${currentStatus}' to '${cleanTargetStatus}'.`,
+      user: sanitizeUser(updatedUser)
+    });
+  } catch (error) {
+    console.error("Update user lifecycle status error:", error);
+    res.status(500).json({ success: false, message: "Unable to update account lifecycle status." });
   }
 });
 
@@ -2294,11 +3931,10 @@ app.delete("/api/users/:role/:username", requireAuth(["admin"]), async (req, res
     }
 
     if (targetRole === "admin") {
-      const remainingAdmins = await User.countDocuments({ role: "admin" });
-      if (remainingAdmins <= 1) {
-        return res.status(400).json({ success: false, message: "The last remaining administrator account cannot be deleted." });
+      const remainingActiveAdmins = await User.countDocuments({ role: "admin", ...ACTIVE_STATUS_FILTER });
+      if (remainingActiveAdmins <= 1) {
+        return res.status(400).json({ success: false, message: "The last remaining active administrator account cannot be deleted." });
       }
-      console.log(`[AUDIT] Admin ${req.user.username} deleted administrator account ${targetUsername} at ${new Date().toISOString()}`);
     }
 
     // Step 1: Verify target account exists
@@ -2312,243 +3948,159 @@ app.delete("/api/users/:role/:username", requireAuth(["admin"]), async (req, res
 
     if (!targetUser) return res.status(404).json({ success: false, message: "Account not found." });
 
+    const effectiveTargetStatus = getEffectiveAccountStatus(targetUser);
+    if (targetRole === "student" && effectiveTargetStatus === "graduated") {
+      return res.status(409).json({
+        success: false,
+        code: "GRADUATED_DELETION_PROHIBITED",
+        message: "Graduated student accounts and their historical academic archive cannot be permanently deleted."
+      });
+    }
+
     const canonicalUsername = targetUser.username;
     const normCanon = canonicalUsername.toLowerCase();
     const userRegex = new RegExp(`^${escapeRegex(canonicalUsername)}$`, "i");
 
-    // Step 2: Atomic deletion boundary across academic cleanup, subscriptions, and User document
+    // Step 2: Atomic strict deletion verification boundary (ACCOUNT_DELETION_POLICY = strict)
     const executeAccountDeletion = async (session) => {
       const writeOpts = { session };
 
       if (targetRole === "admin") {
-        const remainingAdmins = await User.countDocuments({ role: "admin" }).session(session);
-        if (remainingAdmins <= 1) {
+        const remainingActiveAdmins = await User.countDocuments({ role: "admin", ...ACTIVE_STATUS_FILTER }).session(session);
+        if (remainingActiveAdmins <= 1) {
           return {
             earlyResponse: {
               status: 400,
-              body: { success: false, message: "The last remaining administrator account cannot be deleted." }
+              body: { success: false, message: "The last remaining active administrator account cannot be deleted." }
             }
           };
         }
       }
 
-      if (targetRole === "student") {
-        const activeYearCode = (await resolveActiveYearCodeWithSession(session)) || "";
-        let cleanYear = "";
-        if (activeYearCode) {
-          const yrCheck = await validateAcademicYearOperationalForWrite(activeYearCode, {
-            session,
-            bumpEpoch: true,
-            actionLabel: "Student deletion"
-          });
-          if (yrCheck.valid) {
-            cleanYear = yrCheck.academicYear;
-          }
-        }
-
-        if (!cleanYear) {
-          // Zero active operational year: remove only empty student shell if zero historical data references account
-          const store = await AcademicStore.findOne({ storeKey: "default_academic_store" }).setOptions(writeOpts);
-          if (store && store.students && typeof store.students === "object") {
-            const studentKey = Object.keys(store.students).find(k => k.toLowerCase() === normCanon);
-            if (studentKey && store.students[studentKey]) {
-              const stuMarks = store.students[studentKey].marks && typeof store.students[studentKey].marks === "object"
-                ? Object.values(store.students[studentKey].marks)
-                : [];
-              const hasHistInAttendance = Array.isArray(store.dailyAttendance) && store.dailyAttendance.some(att =>
-                att && (
-                  String(att.studentUsername || "").toLowerCase() === normCanon ||
-                  (att.records && typeof att.records === "object" && Object.keys(att.records).some(k => !k.startsWith("$") && k.toLowerCase() === normCanon))
-                )
-              );
-              const allDbAtt = await Attendance.find({}).select("studentUsername records").setOptions(writeOpts).lean();
-              const hasHistDbAtt = allDbAtt.some(doc =>
-                doc && (
-                  String(doc.studentUsername || "").trim().toLowerCase() === normCanon ||
-                  (doc.records && typeof doc.records === "object" && Object.keys(doc.records).some(k => !k.startsWith("$") && k.toLowerCase() === normCanon))
-                )
-              );
-              const hasOtherDb = await Promise.all([
-                Mark.exists({ studentUsername: userRegex }).session(session).then(Boolean),
-                Assignment.exists({ $or: [{ student: userRegex }, { "submissions.studentUsername": userRegex }] }).session(session).then(Boolean)
-              ]).then(vals => vals.some(Boolean));
-              if (stuMarks.length === 0 && !hasHistInAttendance && !hasHistDbAtt && !hasOtherDb) {
-                delete store.students[studentKey];
-                store.markModified("students");
-                await store.save(writeOpts);
-              }
-            }
-          }
-        } else {
-          const allDbAtt = await Attendance.find({})
-            .select("_id academicYear studentUsername records")
-            .setOptions(writeOpts)
-            .lean();
-          const histDbAtt = allDbAtt.some(doc => {
-            if (!doc) return false;
-            const dYr = typeof doc.academicYear === "string" ? doc.academicYear.trim() : "";
-            if (dYr === cleanYear) return false;
-            return String(doc.studentUsername || "").trim().toLowerCase() === normCanon ||
-              (doc.records && typeof doc.records === "object" && Object.keys(doc.records).some(k => !k.startsWith("$") && k.toLowerCase() === normCanon));
-          });
-
-          const nonActiveFilter = {
-            $or: [
-              { academicYear: { $ne: cleanYear } },
-              { academicYear: { $exists: false } },
-              { academicYear: null },
-              { academicYear: "" }
-            ]
-          };
-          const [histDbMark, histDbAssign] = await Promise.all([
-            Mark.exists({ studentUsername: userRegex, ...nonActiveFilter }).session(session).then(Boolean),
-            Assignment.exists({
-              $or: [{ student: userRegex }, { "submissions.studentUsername": userRegex }],
-              ...nonActiveFilter
-            }).session(session).then(Boolean)
-          ]);
-
-          // Remove ONLY student's attendance identity inside active-year Attendance docs (preserve class-session docs!)
-          const activeDbAtt = allDbAtt.filter(doc => doc && typeof doc.academicYear === "string" && doc.academicYear.trim() === cleanYear);
-          for (const doc of activeDbAtt) {
-            const stuMatches = String(doc.studentUsername || "").trim().toLowerCase() === normCanon;
-            const recObj = doc.records && typeof doc.records === "object" ? doc.records : {};
-            const recKeys = Object.keys(recObj).filter(k => !k.startsWith("$"));
-            const matchedRecKeys = recKeys.filter(k => k.toLowerCase() === normCanon);
-            if (!stuMatches && matchedRecKeys.length === 0) continue;
-
-            const remainingRecords = { ...recObj };
-            for (const mk of matchedRecKeys) {
-              delete remainingRecords[mk];
-            }
-            const remainingKeys = Object.keys(remainingRecords).filter(k => !k.startsWith("$"));
-            if (remainingKeys.length > 0) {
-              await Attendance.updateOne(
-                { _id: doc._id, academicYear: cleanYear },
-                { $set: { records: remainingRecords, studentUsername: stuMatches ? "" : doc.studentUsername } },
-                writeOpts
-              );
-            } else {
-              await Attendance.deleteOne({ _id: doc._id, academicYear: cleanYear }, writeOpts);
-            }
-          }
-
-          const store = await AcademicStore.findOne({ storeKey: "default_academic_store" }).setOptions(writeOpts);
-          if (store) {
-            const histStoreAtt = Array.isArray(store.dailyAttendance) && store.dailyAttendance.some(att =>
-              att &&
-              String(att.academicYear || "").trim() !== cleanYear &&
-              (String(att.studentUsername || "").toLowerCase() === normCanon ||
-               (att.records && typeof att.records === "object" && Object.keys(att.records).some(k => !k.startsWith("$") && k.toLowerCase() === normCanon)))
-            );
-            const histStoreAsgn = Array.isArray(store.assignments) && store.assignments.some(a =>
-              a &&
-              String(a.academicYear || "").trim() !== cleanYear &&
-              String(a.student || "").toLowerCase() === normCanon
-            );
-
-            if (Array.isArray(store.dailyAttendance)) {
-              let dailyAttModified = false;
-              const nextDaily = [];
-              for (const att of store.dailyAttendance) {
-                if (att && String(att.academicYear || "").trim() === cleanYear) {
-                  const stuMatches = String(att.studentUsername || "").toLowerCase() === normCanon;
-                  let recChanged = false;
-                  if (att.records && typeof att.records === "object") {
-                    const matchedKeys = Object.keys(att.records).filter(k => !k.startsWith("$") && k.toLowerCase() === normCanon);
-                    for (const mk of matchedKeys) {
-                      delete att.records[mk];
-                      recChanged = true;
-                      dailyAttModified = true;
-                    }
-                  }
-                  const remainingKeys = att.records && typeof att.records === "object"
-                    ? Object.keys(att.records).filter(k => !k.startsWith("$"))
-                    : [];
-                  if (stuMatches && remainingKeys.length === 0) {
-                    dailyAttModified = true;
-                    continue; // drop single-student active row matching deleted student
-                  }
-                  if (stuMatches && remainingKeys.length > 0) {
-                    att.studentUsername = "";
-                    dailyAttModified = true;
-                  }
-                  if (recChanged || stuMatches) dailyAttModified = true;
-                }
-                nextDaily.push(att);
-              }
-              if (dailyAttModified) {
-                store.dailyAttendance = nextDaily;
-                store.markModified("dailyAttendance");
-              }
-            }
-
-            if (store.students && typeof store.students === "object") {
-              const studentKey = Object.keys(store.students).find(k => k.toLowerCase() === normCanon);
-              if (studentKey && store.students[studentKey]) {
-                const existingMarks = store.students[studentKey].marks && typeof store.students[studentKey].marks === "object"
-                  ? store.students[studentKey].marks
-                  : {};
-                const preservedMarks = {};
-                for (const [subId, markObj] of Object.entries(existingMarks)) {
-                  if (!markObj || typeof markObj !== "object") continue;
-                  const mYear = String(markObj.academicYear || "").trim();
-                  if (!mYear || mYear !== cleanYear) {
-                    preservedMarks[subId] = markObj;
-                  }
-                }
-                const hasHistoricalMarks = Object.keys(preservedMarks).length > 0;
-                if (hasHistoricalMarks || histDbAtt || histDbMark || histDbAssign || histStoreAtt || histStoreAsgn) {
-                  // Reset and recompute cached attendance summary from remaining historical daily logs only (no stale active percentages)
-                  store.students[studentKey] = {
-                    ...store.students[studentKey],
-                    marks: preservedMarks,
-                    attendance: {}
-                  };
-                  recalculateOverallAttendance(store.dailyAttendance || [], { [studentKey]: store.students[studentKey] });
-                } else {
-                  delete store.students[studentKey];
-                }
-                store.markModified("students");
-              }
-            }
-
-            if (Array.isArray(store.assignments)) {
-              store.assignments = store.assignments.filter(a =>
-                !(a && String(a.academicYear || "").trim() === cleanYear && (a.student || "").toLowerCase() === normCanon)
-              );
-              store.markModified("assignments");
-            }
-            if (Array.isArray(store.deletedAssignments) && !histDbAssign && !histStoreAsgn) {
-              store.deletedAssignments = store.deletedAssignments.filter(k => !String(k || "").toLowerCase().startsWith(`${normCanon}___`));
-              store.markModified("deletedAssignments");
-            }
-            await store.save(writeOpts);
-          }
-
-          await Assignment.deleteMany({ academicYear: cleanYear, student: userRegex }, writeOpts);
-          await Assignment.updateMany(
-            { academicYear: cleanYear, "submissions.studentUsername": userRegex },
-            { $pull: { submissions: { studentUsername: userRegex } } },
-            writeOpts
-          );
-          await Mark.deleteMany({ academicYear: cleanYear, studentUsername: userRegex }, writeOpts);
-        }
-      }
-
-      await PushSubscription.deleteMany({
+      // MongoDB transactions prohibit concurrent operations on the same ClientSession (ConflictingOperationInProgress);
+      // run each collection dependency check sequentially within the transaction session.
+      const allDbAtt = await Attendance.find({}).select("studentUsername facultyUsername records").setOptions(writeOpts).lean();
+      const hasMarkRefs = Boolean(await Mark.exists({ $or: [{ studentUsername: userRegex }, { facultyUsername: userRegex }] }).session(session));
+      const hasAssignRefs = Boolean(await Assignment.exists({
+        $or: [
+          { student: userRegex },
+          { facultyUsername: userRegex },
+          { "submissions.studentUsername": userRegex }
+        ]
+      }).session(session));
+      const hasNoteRefs = Boolean(await Note.exists({ uploadedBy: userRegex }).session(session));
+      const hasNoticeRefs = Boolean(await Notice.exists({
+        $or: [
+          { authorUsername: userRegex },
+          { postedBy: userRegex },
+          { postedByName: userRegex }
+        ]
+      }).session(session));
+      const hasTimetableRefs = Boolean(await Timetable.exists({ faculty: userRegex }).session(session));
+      const hasSyllabusRefs = Boolean(await Syllabus.exists({ uploadedBy: userRegex }).session(session));
+      const hasSubscriptionRefs = Boolean(await PushSubscription.exists({
         role: targetRole,
         $or: [
           { username: userRegex },
           { userId: targetUser.id || String(targetUser._id) }
         ]
-      }, writeOpts);
+      }).session(session));
+      const store = await AcademicStore.findOne({ storeKey: "default_academic_store" }).setOptions(writeOpts);
+
+      const hasAttRefs = allDbAtt.some(doc =>
+        doc && (
+          String(doc.studentUsername || "").trim().toLowerCase() === normCanon ||
+          String(doc.facultyUsername || "").trim().toLowerCase() === normCanon ||
+          (doc.records && typeof doc.records === "object" && Object.keys(doc.records).some(k => !k.startsWith("$") && k.toLowerCase() === normCanon))
+        )
+      );
+
+      let hasStoreRefs = false;
+      let emptyShellStudentKey = null;
+      if (store) {
+        const hasStoreAtt = Array.isArray(store.dailyAttendance) && store.dailyAttendance.some(att =>
+          att && (
+            String(att.studentUsername || "").toLowerCase() === normCanon ||
+            String(att.facultyUsername || "").toLowerCase() === normCanon ||
+            (att.records && typeof att.records === "object" && Object.keys(att.records).some(k => !k.startsWith("$") && k.toLowerCase() === normCanon))
+          )
+        );
+        const hasStoreAsgn = Array.isArray(store.assignments) && store.assignments.some(a =>
+          a && (
+            String(a.student || "").toLowerCase() === normCanon ||
+            String(a.facultyUsername || "").toLowerCase() === normCanon
+          )
+        );
+        const hasStoreDelAsgn = Array.isArray(store.deletedAssignments) && store.deletedAssignments.some(k =>
+          String(k || "").toLowerCase().startsWith(`${normCanon}___`)
+        );
+        const hasStoreNotes = Array.isArray(store.notes) && store.notes.some(n =>
+          n && String(n.uploadedBy || "").toLowerCase() === normCanon
+        );
+        const hasStoreNotices = Array.isArray(store.notices) && store.notices.some(n =>
+          n && (String(n.authorUsername || "").toLowerCase() === normCanon || String(n.postedBy || "").toLowerCase() === normCanon)
+        );
+        const hasStoreTimetable = Array.isArray(store.timetable) && store.timetable.some(t =>
+          t && String(t.faculty || "").toLowerCase() === normCanon
+        );
+
+        let hasStoreStudentData = false;
+        if (store.students && typeof store.students === "object") {
+          const studentKey = Object.keys(store.students).find(k => k.toLowerCase() === normCanon);
+          if (studentKey && store.students[studentKey]) {
+            const stuEntry = store.students[studentKey];
+            const markVals = stuEntry.marks && typeof stuEntry.marks === "object" ? Object.values(stuEntry.marks) : [];
+            const attVals = stuEntry.attendance && typeof stuEntry.attendance === "object" ? Object.keys(stuEntry.attendance) : [];
+            if (markVals.length > 0 || attVals.length > 0) {
+              hasStoreStudentData = true;
+            } else {
+              emptyShellStudentKey = studentKey;
+            }
+          }
+        }
+        hasStoreRefs = hasStoreAtt || hasStoreAsgn || hasStoreDelAsgn || hasStoreNotes || hasStoreNotices || hasStoreTimetable || hasStoreStudentData;
+      }
+
+      const dependencies = {
+        attendance: hasAttRefs,
+        marks: hasMarkRefs,
+        assignments: hasAssignRefs,
+        notes: hasNoteRefs,
+        notices: hasNoticeRefs,
+        timetable: hasTimetableRefs,
+        syllabus: hasSyllabusRefs,
+        pushSubscriptions: hasSubscriptionRefs,
+        academicStore: hasStoreRefs
+      };
+
+      if (Object.values(dependencies).some(Boolean)) {
+        return {
+          earlyResponse: {
+            status: 409,
+            body: {
+              success: false,
+              code: "PERMANENT_DELETION_BLOCKED",
+              dependencies,
+              message: "Account has existing academic records, dependent records, or subscriptions and cannot be permanently deleted. Use account deactivation/status transition instead."
+            }
+          }
+        };
+      }
+
+      if (emptyShellStudentKey && store && store.students) {
+        delete store.students[emptyShellStudentKey];
+        store.markModified("students");
+        await store.save(writeOpts);
+      }
 
       const deleteResult = await User.deleteOne({ _id: targetUser._id }, writeOpts);
       if (deleteResult.deletedCount === 0) {
         return {
           earlyResponse: { status: 404, body: { success: false, message: "Account not found." } }
         };
+      }
+      if (targetRole === "admin") {
+        console.log(`[AUDIT] Admin ${req.user.username} deleted administrator account ${canonicalUsername} at ${new Date().toISOString()}`);
       }
       return { earlyResponse: null };
     };
@@ -2599,15 +4151,17 @@ app.delete("/api/users/:role/:username", requireAuth(["admin"]), async (req, res
 
 // Per-account login throttling store (keyed by IP+username AND username-only) with exponential backoff
 const accountLoginFailures = new Map();
-const accountThrottleCleanupTimer = setInterval(() => {
-  const now = Date.now();
-  for (const [key, record] of accountLoginFailures.entries()) {
-    if (now - record.lastFailure > 15 * 60 * 1000) {
-      accountLoginFailures.delete(key);
-    }
-  }
-}, 60000);
-if (accountThrottleCleanupTimer.unref) accountThrottleCleanupTimer.unref();
+const accountThrottleCleanupTimer = NO_RUNTIME_SIDE_EFFECTS
+  ? null
+  : setInterval(() => {
+      const now = Date.now();
+      for (const [key, record] of accountLoginFailures.entries()) {
+        if (now - record.lastFailure > 15 * 60 * 1000) {
+          accountLoginFailures.delete(key);
+        }
+      }
+    }, 60000);
+if (accountThrottleCleanupTimer && accountThrottleCleanupTimer.unref) accountThrottleCleanupTimer.unref();
 
 // Dummy scrypt hash strictly matching real scrypt parameters (64 bytes derived, 16-byte salt, N=16384, r=8, p=1)
 const DUMMY_SCRYPT_SALT = Buffer.alloc(16, 0x42).toString("base64url");
@@ -2698,9 +4252,45 @@ app.post("/api/auth/login", rateLimitLogin, async (req, res) => {
       return res.status(401).json({ success: false, message: "Invalid username or password." });
     }
 
-    // Reset account throttle records on successful authentication for this user only
+    // Reset account throttle records on successful password authentication
     accountLoginFailures.delete(ipUserKey);
     accountLoginFailures.delete(userOnlyKey);
+
+    const effectiveStatus = getEffectiveAccountStatus(user);
+    if (effectiveStatus === "graduated") {
+      if (GRADUATED_ARCHIVE_ACCESS === "disabled") {
+        return res.status(403).json({
+          success: false,
+          code: "ACCOUNT_GRADUATED",
+          status: "graduated",
+          message: "Portal access for graduated student accounts is currently disabled."
+        });
+      }
+      const token = generateAuthToken(user);
+      return res.json({
+        success: true,
+        archiveReadOnly: true,
+        token,
+        user: sanitizeUser(user)
+      });
+    }
+
+    if (effectiveStatus !== "active") {
+      const isPendingFac = user.role === "faculty" && effectiveStatus === "pending";
+      const isRejectedFac = user.role === "faculty" && effectiveStatus === "rejected";
+      return res.status(403).json({
+        success: false,
+        code: isPendingFac
+          ? "FACULTY_PENDING_APPROVAL"
+          : (isRejectedFac ? "FACULTY_REGISTRATION_REJECTED" : "ACCOUNT_INACTIVE"),
+        status: effectiveStatus,
+        message: isPendingFac
+          ? "Your faculty account is pending administrator approval. Please wait for an administrator to approve your registration before logging in."
+          : (isRejectedFac
+            ? "Your faculty registration was rejected by the administrator. Please contact the college office for assistance."
+            : "This account is currently inactive or disabled. Please contact the administrator.")
+      });
+    }
 
     const token = generateAuthToken(user);
     res.json({ success: true, token, user: sanitizeUser(user) });
@@ -2710,7 +4300,7 @@ app.post("/api/auth/login", rateLimitLogin, async (req, res) => {
   }
 });
 
-app.post("/api/auth/logout", requireAuth(), async (req, res) => {
+app.post("/api/auth/logout", requireAuth([], { allowGraduatedWrite: true }), async (req, res) => {
   try {
     if (req.user && req.user.id) {
       // Increment tokenVersion on logout to invalidate any issued tokens
@@ -2721,6 +4311,461 @@ app.post("/api/auth/logout", requireAuth(), async (req, res) => {
     console.error("Logout error:", error);
     res.json({ success: true, message: "Logged out." });
   }
+});
+
+// ============================================================================
+// PUBLIC FACULTY SELF-REGISTRATION & ADMIN APPROVAL WORKFLOW
+// ============================================================================
+
+const FACULTY_SELF_REG_ALLOWED_DIVISIONS_FALLBACK = ["Div A", "Div B"];
+
+function sanitizeFacultyRegistrationReason(rawReason, fallback) {
+  if (rawReason === undefined || rawReason === null) return fallback;
+  if (typeof rawReason !== "string") return { error: "Reason must be a string." };
+  if (containsDangerousHtml(rawReason)) return { error: "Reason cannot contain HTML or script tags." };
+  const cleaned = stripHtmlTags(rawReason).trim();
+  if (cleaned.length > 500) return { error: "Reason cannot exceed 500 characters." };
+  return cleaned || fallback;
+}
+
+async function getPermittedFacultyRegistrationDivisions() {
+  const allowed = new Set(["both divisions", "all divisions"]);
+  try {
+    const store = await AcademicStore.findOne({ storeKey: "default_academic_store" }).select("divisions").lean();
+    const divMap = store && store.divisions && typeof store.divisions === "object" ? store.divisions : null;
+    if (divMap) {
+      Object.values(divMap).forEach(list => {
+        if (Array.isArray(list)) {
+          list.forEach(d => {
+            const clean = String(d || "").trim().toLowerCase();
+            if (clean) allowed.add(clean);
+          });
+        }
+      });
+    }
+  } catch (_) {}
+  if (allowed.size <= 2) {
+    FACULTY_SELF_REG_ALLOWED_DIVISIONS_FALLBACK.forEach(d => allowed.add(d.toLowerCase()));
+  }
+  return allowed;
+}
+
+app.post("/api/auth/register-faculty", rateLimitRegistration, async (req, res) => {
+  try {
+    if (hasMongoOperators(req.body)) {
+      return res.status(400).json({ success: false, message: "Invalid request: MongoDB operators not allowed." });
+    }
+
+    const body = req.body && typeof req.body === "object" && !Array.isArray(req.body) ? req.body : {};
+    // Strictly ignore any client-supplied role, status, approvalStatus, permissions, isHeadAdmin,
+    // tokenVersion, statusHistory, officialPlacement, placementState, or administrative flags.
+    const { name, username, password, email, subject, subjects, subjectDivisions, department, profilePic } = body;
+
+    if (typeof name !== "string" || typeof username !== "string" || typeof password !== "string" || typeof email !== "string") {
+      return res.status(400).json({ success: false, message: "Full name, username, email, and password must be string values." });
+    }
+    if (department !== undefined && typeof department !== "string") {
+      return res.status(400).json({ success: false, message: "Department must be a string." });
+    }
+    if (subject !== undefined && typeof subject !== "string") {
+      return res.status(400).json({ success: false, message: "Subject must be a string." });
+    }
+    if (subjects !== undefined && !Array.isArray(subjects)) {
+      return res.status(400).json({ success: false, message: "Subjects must be an array of strings." });
+    }
+    if (subjectDivisions !== undefined && (subjectDivisions === null || typeof subjectDivisions !== "object" || Array.isArray(subjectDivisions))) {
+      return res.status(400).json({ success: false, message: "subjectDivisions must be a plain object." });
+    }
+    if (profilePic !== undefined && typeof profilePic !== "string") {
+      return res.status(400).json({ success: false, message: "Profile picture must be a string." });
+    }
+
+    if (profilePic !== undefined && profilePic !== "" && !isValidImageUrl(profilePic)) {
+      return res.status(400).json({ success: false, message: "Invalid profile picture URL format." });
+    }
+    if (containsDangerousHtml(name) || containsDangerousHtml(department) || containsDangerousHtml(subject)) {
+      return res.status(400).json({ success: false, message: "Input fields cannot contain HTML or script tags." });
+    }
+
+    const cleanDepartment = department !== undefined && department.trim()
+      ? stripHtmlTags(department).trim()
+      : "Department of Computer Science & Applications";
+    if (cleanDepartment.length > 100) {
+      return res.status(400).json({ success: false, message: "Department cannot exceed 100 characters." });
+    }
+
+    // Normalize and validate faculty subject selections against authoritative institutional catalog
+    const rawSubjectsList = Array.isArray(subjects) && subjects.length > 0
+      ? subjects
+      : (subject && subject.trim() ? [subject] : []);
+    if (rawSubjectsList.length > 20) {
+      return res.status(400).json({ success: false, message: "Cannot request more than 20 subjects during registration." });
+    }
+
+    const seenSubjects = new Set();
+    const candidateSubjects = [];
+    for (const item of rawSubjectsList) {
+      if (typeof item !== "string") {
+        return res.status(400).json({ success: false, message: "Each subject must be a string." });
+      }
+      if (containsDangerousHtml(item)) {
+        return res.status(400).json({ success: false, message: "Subjects cannot contain HTML or script tags." });
+      }
+      const cleanSub = stripHtmlTags(item).trim();
+      if (!cleanSub) continue;
+      if (cleanSub.length > 100 || cleanSub.startsWith("$")) {
+        return res.status(400).json({ success: false, message: "Invalid subject identifier." });
+      }
+      const subKey = cleanSub.toLowerCase();
+      if (!seenSubjects.has(subKey)) {
+        seenSubjects.add(subKey);
+        candidateSubjects.push(cleanSub);
+      }
+    }
+
+    const catalog = await getAuthoritativeInstitutionalSubjects();
+    if (catalog.unavailable || catalog.subjects.length === 0) {
+      return res.status(503).json({
+        success: false,
+        code: "SUBJECT_CATALOG_UNAVAILABLE",
+        message: "Institutional subject catalog is currently unavailable. Please contact the administrator."
+      });
+    }
+    const catalogByLower = new Map(catalog.subjects.map(s => [s.id.toLowerCase(), s]));
+    const facultySubjects = [];
+    for (const candidate of candidateSubjects) {
+      const matched = catalogByLower.get(candidate.toLowerCase());
+      if (!matched) {
+        return res.status(400).json({
+          success: false,
+          code: "INVALID_SUBJECT",
+          message: `Invalid subject selection: '${candidate}' is not an available institutional subject.`
+        });
+      }
+      facultySubjects.push(matched.id);
+    }
+
+    const primarySubject = facultySubjects.length > 0 ? facultySubjects[0] : "";
+    const normUser = normalizeUsername(username);
+    const normEmail = normalizeEmail(email);
+
+    const validation = validateUserFields({
+      name,
+      username: normUser,
+      email: normEmail,
+      role: "faculty",
+      subject: primarySubject,
+      subjects: facultySubjects
+    });
+    if (validation) {
+      return res.status(400).json({ success: false, message: validation });
+    }
+
+    const passwordError = validatePasswordStrength(password);
+    if (passwordError) {
+      return res.status(400).json({ success: false, message: passwordError });
+    }
+
+    // Validate subjectDivisions safely (only allow selected subjects and permitted division labels)
+    const cleanSubjectDivisions = {};
+    if (subjectDivisions) {
+      const permittedDivs = await getPermittedFacultyRegistrationDivisions();
+      const selectedByLower = new Map(facultySubjects.map(s => [s.toLowerCase(), s]));
+      for (const rawKey of Object.keys(subjectDivisions)) {
+        if (rawKey === "__proto__" || rawKey === "constructor" || rawKey === "prototype" || rawKey.startsWith("$") || rawKey.includes(".")) {
+          return res.status(400).json({ success: false, message: "Invalid subjectDivisions key." });
+        }
+        const matchedSubject = selectedByLower.get(rawKey.trim().toLowerCase());
+        if (!matchedSubject) continue;
+        const rawDivVal = subjectDivisions[rawKey];
+        if (typeof rawDivVal !== "string" || containsDangerousHtml(rawDivVal)) {
+          return res.status(400).json({ success: false, message: "Invalid division value in subjectDivisions." });
+        }
+        const cleanDivVal = stripHtmlTags(rawDivVal).trim();
+        if (!cleanDivVal || cleanDivVal.length > 50) {
+          return res.status(400).json({ success: false, message: "Invalid division value in subjectDivisions." });
+        }
+        const normalizedAlias = cleanDivVal.toLowerCase() === "division a" || cleanDivVal.toLowerCase() === "section a"
+          ? "div a"
+          : (cleanDivVal.toLowerCase() === "division b" || cleanDivVal.toLowerCase() === "section b" ? "div b" : cleanDivVal.toLowerCase());
+        if (!permittedDivs.has(normalizedAlias)) {
+          return res.status(400).json({ success: false, message: `Division '${cleanDivVal}' is not a valid institutional division.` });
+        }
+        const canonicalDiv = normalizedAlias === "div a"
+          ? "Div A"
+          : (normalizedAlias === "div b"
+            ? "Div B"
+            : (normalizedAlias === "both divisions" || normalizedAlias === "all divisions" ? "Both Divisions" : cleanDivVal));
+        cleanSubjectDivisions[matchedSubject] = canonicalDiv;
+      }
+    }
+    facultySubjects.forEach(s => {
+      if (!cleanSubjectDivisions[s]) cleanSubjectDivisions[s] = "Both Divisions";
+    });
+    const primaryDivision = (primarySubject && cleanSubjectDivisions[primarySubject]) || "Both Divisions";
+
+    // Cross-role uniqueness check for username and email
+    const existingUsername = await User.findOne({
+      $or: [
+        { usernameLower: normUser.toLowerCase() },
+        { username: new RegExp(`^${escapeRegex(normUser)}$`, "i") }
+      ]
+    });
+    if (existingUsername) {
+      return res.status(409).json({ success: false, message: "That username is already in use." });
+    }
+
+    const existingEmail = await User.findOne({ email: normEmail });
+    if (existingEmail) {
+      return res.status(409).json({ success: false, message: "That email address is already in use." });
+    }
+
+    const now = new Date();
+    const createdUser = await User.create({
+      id: createId("faculty"),
+      role: "faculty", // Strictly server-assigned
+      status: "pending", // Mandatory pending approval state
+      registrationSource: "self_registration",
+      statusChangedAt: now,
+      statusChangedBy: "system:self_registration",
+      statusReason: "Public faculty registration submitted (pending administrator approval).",
+      exitAcademicYear: "",
+      statusHistory: [{
+        fromStatus: "",
+        toStatus: "pending",
+        changedAt: now,
+        changedBy: "system:self_registration",
+        reason: "Public faculty registration submitted (pending administrator approval).",
+        exitAcademicYear: ""
+      }],
+      name: stripHtmlTags(name.trim()),
+      username: normUser,
+      usernameLower: normUser.toLowerCase(),
+      tokenVersion: 0,
+      email: normEmail,
+      subject: primarySubject,
+      subjects: facultySubjects,
+      subjectDivisions: cleanSubjectDivisions,
+      department: cleanDepartment,
+      division: primaryDivision,
+      facultyAllocations: [],
+      profilePic: profilePic ? profilePic.trim() : "",
+      passwordHash: await hashPassword(password)
+    });
+
+    console.log(`[AUDIT] Public faculty self-registration submitted: username='${createdUser.username}' at ${now.toISOString()} (status: pending)`);
+    invalidateUserCountsCache();
+    fileSyncService.triggerSync();
+
+    // Never issue a session token for pending faculty registrations
+    return res.status(201).json({
+      success: true,
+      pendingApproval: true,
+      message: "Faculty registration submitted successfully. Your account is pending administrator approval before you can log in.",
+      user: sanitizeUser(createdUser)
+    });
+  } catch (error) {
+    if (error.code === 11000) {
+      const field = Object.keys(error.keyPattern || {})[0] || "username or email";
+      return res.status(409).json({ success: false, message: `That ${field} is already in use.` });
+    }
+    console.error("Faculty self-registration error:", error);
+    return res.status(500).json({ success: false, message: "Unable to submit faculty registration right now." });
+  }
+});
+
+app.get("/api/admin/faculty-registrations", requireAuth(["admin"]), async (req, res) => {
+  try {
+    const rawFilter = typeof req.query.status === "string" ? req.query.status.trim().toLowerCase() : "all";
+    const allowedFilters = new Set(["all", "pending", "approved", "active", "rejected"]);
+    if (!allowedFilters.has(rawFilter)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid status filter. Allowed values: all, pending, approved, active, rejected."
+      });
+    }
+
+    let query;
+    if (rawFilter === "pending") {
+      query = { role: "faculty", status: "pending" };
+    } else if (rawFilter === "rejected") {
+      query = { role: "faculty", status: "rejected" };
+    } else if (rawFilter === "approved" || rawFilter === "active") {
+      query = { role: "faculty", status: "active", registrationSource: "self_registration" };
+    } else {
+      query = {
+        role: "faculty",
+        $or: [
+          { status: { $in: ["pending", "rejected"] } },
+          { registrationSource: "self_registration" }
+        ]
+      };
+    }
+
+    const [docs, pendingCount, approvedSelfRegCount, rejectedCount, activeFacultyCount] = await Promise.all([
+      User.find(query).select("-passwordHash -__v").sort({ createdAt: -1 }).limit(500).lean(),
+      User.countDocuments({ role: "faculty", status: "pending" }),
+      User.countDocuments({ role: "faculty", status: "active", registrationSource: "self_registration" }),
+      User.countDocuments({ role: "faculty", status: "rejected" }),
+      User.countDocuments({ role: "faculty", ...ACTIVE_STATUS_FILTER })
+    ]);
+
+    return res.json({
+      success: true,
+      registrations: docs.map(u => sanitizeUser(u)),
+      counts: {
+        pending: pendingCount,
+        approvedSelfRegistered: approvedSelfRegCount,
+        activeFaculty: activeFacultyCount,
+        rejected: rejectedCount,
+        total: pendingCount + approvedSelfRegCount + rejectedCount
+      }
+    });
+  } catch (error) {
+    console.error("List faculty registrations error:", error);
+    return res.status(500).json({ success: false, message: "Unable to retrieve faculty registrations." });
+  }
+});
+
+async function handleFacultyRegistrationDecision(req, res, targetDecision) {
+  try {
+    if (hasMongoOperators(req.body)) {
+      return res.status(400).json({ success: false, message: "Invalid request: MongoDB operators not allowed." });
+    }
+
+    const rawUsername = decodeURIComponent(req.params.username || "");
+    const targetUsername = normalizeUsername(rawUsername);
+    if (!targetUsername || !/^[A-Za-z0-9_.-]{4,30}$/.test(targetUsername)) {
+      return res.status(400).json({ success: false, message: "Invalid username format. Must be 4-30 characters [A-Za-z0-9_.-]." });
+    }
+
+    const isApprove = targetDecision === "active";
+    const defaultReason = isApprove
+      ? "Faculty registration approved by administrator."
+      : "Faculty registration rejected by administrator.";
+    const cleanReason = sanitizeFacultyRegistrationReason(req.body?.reason, defaultReason);
+    if (typeof cleanReason === "object" && cleanReason.error) {
+      return res.status(400).json({ success: false, message: cleanReason.error });
+    }
+
+    const targetUser = await User.findOne({
+      role: "faculty",
+      $or: [
+        { usernameLower: targetUsername.toLowerCase() },
+        { username: new RegExp(`^${escapeRegex(targetUsername)}$`, "i") }
+      ]
+    });
+    if (!targetUser) {
+      return res.status(404).json({ success: false, message: "Faculty registration not found." });
+    }
+
+    const currentStatus = getEffectiveAccountStatus(targetUser);
+    if (currentStatus === "active") {
+      return res.status(409).json({
+        success: false,
+        code: "ALREADY_APPROVED",
+        message: isApprove
+          ? `Faculty account '${targetUser.username}' is already approved and active.`
+          : `Faculty account '${targetUser.username}' is already approved/active and cannot be rejected via the registration approval workflow.`
+      });
+    }
+    if (currentStatus === "rejected") {
+      return res.status(409).json({
+        success: false,
+        code: "ALREADY_REJECTED",
+        message: isApprove
+          ? `Faculty registration '${targetUser.username}' has already been rejected and cannot be approved.`
+          : `Faculty registration '${targetUser.username}' has already been rejected.`
+      });
+    }
+    if (currentStatus !== "pending") {
+      return res.status(409).json({
+        success: false,
+        code: "INVALID_STATUS_TRANSITION",
+        message: `Faculty account '${targetUser.username}' is in '${currentStatus}' status and cannot be ${isApprove ? "approved" : "rejected"} through registration review.`
+      });
+    }
+
+    const now = new Date();
+    const historyEntry = {
+      fromStatus: "pending",
+      toStatus: targetDecision,
+      changedAt: now,
+      changedBy: req.user.username,
+      reason: cleanReason,
+      exitAcademicYear: ""
+    };
+
+    // Atomic CAS strictly from 'pending' so concurrent or repeated approvals/rejections are blocked
+    const updatedUser = await User.findOneAndUpdate(
+      { _id: targetUser._id, role: "faculty", status: "pending" },
+      {
+        $set: {
+          status: targetDecision,
+          statusChangedAt: now,
+          statusChangedBy: req.user.username,
+          statusReason: cleanReason,
+          exitAcademicYear: ""
+        },
+        $inc: { tokenVersion: 1 },
+        $push: {
+          statusHistory: {
+            $each: [historyEntry],
+            $slice: -25
+          }
+        }
+      },
+      { returnDocument: "after", runValidators: true }
+    );
+
+    if (!updatedUser) {
+      return res.status(409).json({
+        success: false,
+        code: "CONCURRENT_STATUS_CONFLICT",
+        message: "Faculty registration status changed concurrently. Please refresh and retry."
+      });
+    }
+
+    if (!isApprove) {
+      const targetRegex = new RegExp(`^${escapeRegex(targetUser.username)}$`, "i");
+      await PushSubscription.deleteMany({
+        role: "faculty",
+        $or: [
+          { username: targetRegex },
+          { userId: targetUser.id || String(targetUser._id) }
+        ]
+      });
+    }
+
+    console.log(
+      `[AUDIT] Admin ${req.user.username} ${isApprove ? "approved" : "rejected"} faculty registration '${updatedUser.username}' at ${now.toISOString()} (reason: ${cleanReason})`
+    );
+
+    invalidateUserCountsCache();
+    fileSyncService.triggerSync();
+
+    return res.json({
+      success: true,
+      message: isApprove
+        ? `Faculty account '${updatedUser.username}' approved and activated.`
+        : `Faculty registration '${updatedUser.username}' has been rejected.`,
+      user: sanitizeUser(updatedUser)
+    });
+  } catch (error) {
+    console.error(`Faculty registration ${targetDecision} error:`, error);
+    return res.status(500).json({
+      success: false,
+      message: `Unable to ${targetDecision === "active" ? "approve" : "reject"} faculty registration.`
+    });
+  }
+}
+
+app.post("/api/admin/faculty-registrations/:username/approve", rateLimitExpensive, requireAuth(["admin"]), async (req, res) => {
+  return handleFacultyRegistrationDecision(req, res, "active");
+});
+
+app.post("/api/admin/faculty-registrations/:username/reject", rateLimitExpensive, requireAuth(["admin"]), async (req, res) => {
+  return handleFacultyRegistrationDecision(req, res, "rejected");
 });
 
 // ============================================================================
@@ -3119,17 +5164,16 @@ function getFacultyAuthorizedScope(user, academicYear) {
         assignedSubjects.add(sub);
         const div = alloc.division ? String(alloc.division).trim() : (user.division || "all");
         if (divisionsBySubject[sub]) {
-          const prev = divisionsBySubject[sub].toLowerCase();
-          const curr = div.toLowerCase();
-          if (prev !== curr) {
-            if (
-              (prev.includes("a") && curr.includes("b")) ||
-              (prev.includes("b") && curr.includes("a")) ||
-              prev === "all" || curr === "all" ||
-              prev === "both divisions" || curr === "both divisions" ||
-              prev === "all divisions" || curr === "all divisions"
-            ) {
+          const prevRaw = String(divisionsBySubject[sub]).trim();
+          if (isUniversalDivisionValue(prevRaw) || isUniversalDivisionValue(div)) {
+            divisionsBySubject[sub] = "Both Divisions";
+          } else {
+            const combined = Array.from(new Set([...normalizeDivisionTokens(prevRaw), ...normalizeDivisionTokens(div)]));
+            const normCombined = combined.map(c => c.toLowerCase().replace(/^(?:division|div)\.?\s*/i, "").trim());
+            if (combined.length === 2 && normCombined.includes("a") && normCombined.includes("b")) {
               divisionsBySubject[sub] = "Both Divisions";
+            } else {
+              divisionsBySubject[sub] = combined.join(", ");
             }
           }
         } else {
@@ -3160,21 +5204,41 @@ function getFacultyAuthorizedScope(user, academicYear) {
     };
   }
 
-  // Legacy fallback policy: applies ONLY to legacy-only profiles without versioned allocations
-  if (targetYear && user.academicYear) {
-    const normProfileYear = String(user.academicYear).trim().toLowerCase();
-    const normTargetYear = targetYear.toLowerCase();
-    if (normProfileYear && normProfileYear !== normTargetYear) {
-      return {
-        isAuthorized: false,
-        subjects: [],
-        semesters: [],
-        divisionsBySubject: {},
-        defaultDivision: "all",
-        reason: `Legacy profile associated with academic year '${user.academicYear}' cannot grant access for requested year '${targetYear}'.`,
-        code: "LEGACY_YEAR_MISMATCH"
-      };
-    }
+  // Legacy fallback policy: requires an explicit legacy academicYear bound to the profile.
+  // Profiles lacking both versioned allocations and an academicYear fail closed rather than granting cross-year access.
+  const normProfileYear = String(user.academicYear || "").trim();
+  if (!normProfileYear) {
+    return {
+      isAuthorized: false,
+      subjects: [],
+      semesters: [],
+      divisionsBySubject: {},
+      defaultDivision: "all",
+      reason: "Legacy faculty profile has no academicYear or versioned facultyAllocations; academic-year scope cannot be established safely.",
+      code: "FACULTY_YEAR_REQUIRED"
+    };
+  }
+  if (!targetYear) {
+    return {
+      isAuthorized: false,
+      subjects: [],
+      semesters: [],
+      divisionsBySubject: {},
+      defaultDivision: "all",
+      reason: "Academic-year context is required to verify legacy faculty authorization.",
+      code: "ACADEMIC_YEAR_REQUIRED"
+    };
+  }
+  if (normProfileYear.toLowerCase() !== targetYear.toLowerCase()) {
+    return {
+      isAuthorized: false,
+      subjects: [],
+      semesters: [],
+      divisionsBySubject: {},
+      defaultDivision: "all",
+      reason: `Legacy profile associated with academic year '${user.academicYear}' cannot grant access for requested year '${targetYear}'.`,
+      code: "LEGACY_YEAR_MISMATCH"
+    };
   }
 
   const assignedSubjects = Array.from(new Set([
@@ -3186,15 +5250,25 @@ function getFacultyAuthorizedScope(user, academicYear) {
   const userSubDivs = user.subjectDivisions && typeof user.subjectDivisions === "object" ? user.subjectDivisions : {};
 
   assignedSubjects.forEach(sub => {
-    const rawDiv = userSubDivs[sub] || user.division || "all";
-    subjectDivs[sub] = rawDiv;
+    let rawDiv = userSubDivs[sub];
+    if (!rawDiv) {
+      const matchedKey = Object.keys(userSubDivs).find(k => isSameSubject(k, sub));
+      if (matchedKey) rawDiv = userSubDivs[matchedKey];
+    }
+    subjectDivs[sub] = rawDiv || user.division || "all";
   });
 
+  const allocSemestersBySubject = {};
   const authorizedSemesters = new Set();
   if (user.semester) authorizedSemesters.add(user.semester);
   assignedSubjects.forEach(sub => {
     const sem = getSubjectSemester(sub);
-    if (sem) authorizedSemesters.add(sem);
+    if (sem) {
+      authorizedSemesters.add(sem);
+      allocSemestersBySubject[sub] = [sem];
+    } else if (user.semester) {
+      allocSemestersBySubject[sub] = [String(user.semester).trim()];
+    }
   });
 
   return {
@@ -3202,6 +5276,7 @@ function getFacultyAuthorizedScope(user, academicYear) {
     subjects: assignedSubjects,
     semesters: Array.from(authorizedSemesters),
     divisionsBySubject: subjectDivs,
+    allocSemestersBySubject,
     defaultDivision: user.division || "all"
   };
 }
@@ -3251,20 +5326,29 @@ const CANONICAL_SUBJECT_MAP = {
 
 function resolveCanonicalSubjectKey(clean) {
   if (!clean) return null;
+
+  // Pass 1: exact canonical key or exact normalized alias match (prevents e.g. 'python' swallowing 'pythonlab')
   for (const [key, aliases] of Object.entries(CANONICAL_SUBJECT_MAP)) {
     if (clean === key) return key;
     for (const a of aliases) {
       const ca = a.replace(/[\s_.-]+/g, "");
       if (clean === ca) return key;
-      if (ca.length <= 3) {
-        if (clean === ca) return key;
-      } else if (ca.length >= 5) {
-        if (clean === ca || clean.endsWith(ca) || clean.startsWith(ca)) {
-          return key;
-        }
+    }
+  }
+
+  // Pass 2: longer alias prefix/suffix fallback while keeping Lab vs Theory strictly separated
+  const cleanHasLab = clean.includes("lab");
+  for (const [key, aliases] of Object.entries(CANONICAL_SUBJECT_MAP)) {
+    const keyHasLab = key.endsWith("lab");
+    if (cleanHasLab !== keyHasLab) continue;
+    for (const a of aliases) {
+      const ca = a.replace(/[\s_.-]+/g, "");
+      if (ca.length >= 5 && (clean.endsWith(ca) || clean.startsWith(ca))) {
+        return key;
       }
     }
   }
+
   return null;
 }
 
@@ -3305,13 +5389,50 @@ function isFacultyAuthorizedForTimetable(user, semester, division, academicYear)
     if (allowedSems.length > 0 && normTargetSem && !allowedSems.some(s => s.toLowerCase() === normTargetSem)) {
       return false;
     }
-    const divRule = String(scope.divisionsBySubject[sub] || scope.defaultDivision || "all").toLowerCase();
-    if (divRule === "all" || divRule === "both divisions" || divRule === "all divisions") {
-      return true;
-    }
-    const cleanRule = divRule.replace(/^div\s*/i, "").trim();
-    const cleanTarget = normTargetDiv.replace(/^div\s*/i, "").trim();
-    return (divRule === normTargetDiv || cleanRule === cleanTarget);
+    const divRule = scope.divisionsBySubject[sub] || scope.defaultDivision || "all";
+    return doesDivisionRuleAllow(divRule, division);
+  });
+}
+
+function normalizeDivisionTokens(divValue) {
+  if (Array.isArray(divValue)) {
+    return divValue.flatMap(v => normalizeDivisionTokens(v));
+  }
+  return String(divValue || "")
+    .split(/[,&+/]/)
+    .map(part => part.trim())
+    .filter(Boolean);
+}
+
+function isUniversalDivisionValue(divValue) {
+  const norm = String(divValue || "").trim().toLowerCase();
+  return norm === "all" || norm === "both divisions" || norm === "all divisions" || norm === "both" || norm === "div a & b" || norm === "a & b";
+}
+
+function doesDivisionRuleAllow(divRule, targetDivision) {
+  const rawRule = Array.isArray(divRule) ? divRule.join(", ") : String(divRule || "").trim();
+  const cleanTarget = String(targetDivision || "").trim();
+  if (!cleanTarget) return false;
+
+  if (isUniversalDivisionValue(rawRule)) {
+    return true;
+  }
+
+  // Restricted faculty cannot publish/modify across universal division targets
+  if (isUniversalDivisionValue(cleanTarget)) {
+    return false;
+  }
+
+  const normalizeSingle = v => String(v || "").trim().toLowerCase().replace(/^(?:division|div)\.?\s*/i, "").trim();
+  const targetNorm = cleanTarget.toLowerCase();
+  const targetShort = normalizeSingle(cleanTarget);
+  if (!targetShort) return false;
+
+  const allowedTokens = normalizeDivisionTokens(divRule);
+  return allowedTokens.some(token => {
+    const tokenNorm = token.toLowerCase();
+    const tokenShort = normalizeSingle(token);
+    return tokenNorm === targetNorm || (tokenShort && tokenShort === targetShort);
   });
 }
 
@@ -3322,14 +5443,13 @@ function canFacultySetSubject(user, subject, semester, division) {
   if (user.role !== "faculty") return false;
 
   const cleanSub = String(subject || "").trim();
-  if (!cleanSub) return true;
+  if (!cleanSub) return false;
 
   const scope = getFacultyAuthorizedScope(user, academicYear);
   if (!scope.isAuthorized) return false;
 
   const normTargetSem = String(semester || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
-  const normDiv = String(division || "").trim().toLowerCase();
-  const cleanTargetDiv = normDiv.replace(/^div\s*/i, "").trim();
+  const hasVersionedAllocs = Array.isArray(user.facultyAllocations) && user.facultyAllocations.length > 0;
 
   return scope.subjects.some(assigned => {
     if (!isSameSubject(assigned, cleanSub)) {
@@ -3342,21 +5462,17 @@ function canFacultySetSubject(user, subject, semester, division) {
       : [];
     const allowedSems = allocSems.length > 0
       ? allocSems
-      : [getSubjectSemester(assigned)].filter(Boolean);
+      : [getSubjectSemester(assigned) || user.semester].filter(Boolean);
     if (normTargetSem) {
       if (allowedSems.length === 0) return false;
       const semMatch = allowedSems.some(s => String(s || "").trim().toLowerCase().replace(/[\s_-]+/g, "") === normTargetSem);
       if (!semMatch) return false;
-    } else if (Array.isArray(user.facultyAllocations) && user.facultyAllocations.length > 0) {
+    } else if (allowedSems.length > 0 || hasVersionedAllocs) {
       return false;
     }
 
-    const divRule = String(scope.divisionsBySubject[assigned] || scope.defaultDivision || "all").toLowerCase();
-    if (divRule !== "all" && divRule !== "both divisions" && divRule !== "all divisions") {
-      const cleanRule = divRule.replace(/^div\s*/i, "").trim();
-      if (divRule !== normDiv && cleanRule !== cleanTargetDiv) return false;
-    }
-    return true;
+    const divRule = scope.divisionsBySubject[assigned] || scope.defaultDivision || "all";
+    return doesDivisionRuleAllow(divRule, division);
   });
 }
 
@@ -3502,15 +5618,100 @@ function sanitizeTimetableForFaculty(doc, user, academicYear) {
   return sanitized;
 }
 
+async function hasStudentHistoricalYearEntitlement(studentDoc, targetYearCode) {
+  if (!studentDoc || !targetYearCode) return { entitled: false, yrDoc: null };
+  const yrDoc = await academicYearService.getAcademicYearByIdOrCode(targetYearCode);
+  if (!yrDoc) return { entitled: false, yrDoc: null };
+  const stuScope = placementService.resolveAuthoritativeStudentScope(studentDoc);
+  const username = String(studentDoc.username || "").trim();
+  const stuRegex = new RegExp(`^${escapeRegex(username)}$`, "i");
+  const [mHit, aHit, storeHit, asgnHit, ledgerHit] = await Promise.all([
+    Mark.exists({ academicYear: yrDoc.yearCode, studentUsername: stuRegex }).then(Boolean),
+    Attendance.exists({ academicYear: yrDoc.yearCode, $or: [{ studentUsername: stuRegex }, { [`records.${username}`]: { $exists: true } }] }).then(Boolean),
+    AcademicStore.exists({
+      storeKey: "default_academic_store",
+      dailyAttendance: {
+        $elemMatch: {
+          academicYear: yrDoc.yearCode,
+          $or: [
+            { studentUsername: stuRegex },
+            { [`records.${username}`]: { $exists: true } }
+          ]
+        }
+      }
+    }).then(Boolean),
+    Assignment.exists({ academicYear: yrDoc.yearCode, $or: [{ student: stuRegex }, { "submissions.studentUsername": stuRegex }] }).then(Boolean),
+    StudentLifecycleLedger.exists({
+      $or: [
+        { studentId: studentDoc.id || "", "previousPlacement.academicYear": yrDoc.yearCode },
+        { studentId: studentDoc.id || "", "newPlacement.academicYear": yrDoc.yearCode }
+      ]
+    }).then(Boolean)
+  ]);
+  const entitled = Boolean(
+    mHit ||
+    aHit ||
+    storeHit ||
+    asgnHit ||
+    ledgerHit ||
+    (stuScope.isVerifiedOfficial && String(stuScope.academicYear || "").trim() === yrDoc.yearCode) ||
+    String(studentDoc.exitAcademicYear || "").trim() === yrDoc.yearCode
+  );
+  return { entitled, yrDoc };
+}
+
 app.get("/api/timetable", requireAuth(), async (req, res) => {
   try {
     const { semester, division, academicYear } = req.query;
 
-    // 1. Student role: strictly lock to authenticated user's semester & division (IDOR protection)
+    // 1. Student role: strictly lock to authoritative placement & validated year scope (IDOR + historical protection)
     if (req.user.role === "student") {
-      const studentSem = req.user.semester || "1st Semester";
-      const studentDiv = req.user.division || "Div A";
-      const targetYear = academicYear || req.user.academicYear || (await academicYearService.getActiveYearCode());
+      const hasYearQuery = Boolean(req.query && Object.prototype.hasOwnProperty.call(req.query, "academicYear"));
+      const requestedYear = hasYearQuery ? stripHtmlTags(String(academicYear || "")).trim() : "";
+      if (hasYearQuery && !requestedYear) {
+        return res.status(400).json({ success: false, code: "ACADEMIC_YEAR_REQUIRED", message: "Invalid academicYear query parameter." });
+      }
+
+      const stuScope = placementService.resolveAuthoritativeStudentScope(req.user);
+      if (!stuScope.isVerifiedOfficial || !stuScope.semester || !stuScope.division) {
+        return res.status(403).json({
+          success: false,
+          code: "OFFICIAL_PLACEMENT_REQUIRED",
+          message: "Access forbidden: Your official academic placement has not been verified by administration."
+        });
+      }
+      const studentSem = stuScope.semester;
+      const studentDiv = stuScope.division;
+      const activeYearCode = (await academicYearService.getActiveYearCode()) || "";
+      const isGraduatedStudent = getEffectiveAccountStatus(req.user) === "graduated";
+      const targetYear = requestedYear || (isGraduatedStudent ? (req.user.exitAcademicYear || stuScope.academicYear || "") : (activeYearCode || stuScope.academicYear));
+
+      if (hasYearQuery) {
+        let allowed = !isGraduatedStudent && Boolean(activeYearCode) && requestedYear === activeYearCode;
+        if (!allowed) {
+          const hist = await hasStudentHistoricalYearEntitlement(req.user, requestedYear);
+          allowed = hist.entitled;
+        }
+        if (!allowed) {
+          return res.status(403).json({
+            success: false,
+            code: "HISTORICAL_YEAR_FORBIDDEN",
+            message: "Access forbidden: You are not authorized to access timetables for the requested academic year."
+          });
+        }
+      }
+
+      if (!targetYear) {
+        return res.json({
+          success: true,
+          timetable: (semester || division) ? null : [],
+          timetableDoc: null,
+          semester: studentSem,
+          division: studentDiv,
+          academicYear: ""
+        });
+      }
+
       let doc = await Timetable.findOne({ semester: studentSem, division: studentDiv, academicYear: targetYear }).select("-__v").lean();
       if (!doc) {
         return res.json({
@@ -3546,12 +5747,22 @@ app.get("/api/timetable", requireAuth(), async (req, res) => {
     // 2. Faculty role: verify scope & filter strictly to assigned subjects
     if (req.user.role === "faculty") {
       const targetYear = academicYear || (await academicYearService.getActiveYearCode());
+      if (!targetYear) {
+        return res.json({
+          success: true,
+          timetable: (semester && division) ? null : [],
+          timetableDoc: null,
+          academicYear: "",
+          message: "No active academic year configured."
+        });
+      }
       const scope = getFacultyAuthorizedScope(req.user, targetYear);
       if (!scope.isAuthorized || !scope.subjects || !scope.subjects.length) {
         return res.json({
           success: true,
           timetable: null,
           timetableDoc: null,
+          academicYear: targetYear,
           message: scope.reason || "No assigned subjects found for this faculty member."
         });
       }
@@ -3577,6 +5788,15 @@ app.get("/api/timetable", requireAuth(), async (req, res) => {
     // 3. Admin role: unrestricted
     if (req.user.role === "admin") {
       const targetYear = academicYear || (await academicYearService.getActiveYearCode());
+      if (!targetYear) {
+        return res.json({
+          success: true,
+          timetable: (semester && division) ? null : [],
+          timetableDoc: null,
+          academicYear: "",
+          message: "No active academic year configured."
+        });
+      }
       if (semester && division) {
         let doc = await Timetable.findOne({ semester, division, academicYear: targetYear }).select("-__v").lean();
         return res.json({
@@ -3609,63 +5829,75 @@ app.get("/api/timetable", requireAuth(), async (req, res) => {
 app.get("/api/timetable/faculty-view", requireAuth(["faculty", "admin"]), async (req, res) => {
   try {
     const targetYear = req.query.academicYear ? stripHtmlTags(String(req.query.academicYear)).trim() : (await academicYearService.getActiveYearCode());
+    if (!targetYear) {
+      return res.json({
+        success: true,
+        academicYear: "",
+        facultyView: [],
+        message: "No active academic year configured."
+      });
+    }
     let subjects = [];
     if (req.user.role === "admin") {
       subjects = Object.keys(SUBJECT_SEMESTER_CATALOGUE);
     } else {
       const scope = getFacultyAuthorizedScope(req.user, targetYear);
       if (!scope.isAuthorized) {
-        return res.json({ success: true, facultyView: [] });
+        return res.json({ success: true, academicYear: targetYear, facultyView: [] });
       }
       subjects = scope.subjects;
-      // If query param 'subject' was requested by faculty, verify it is in their scope
+      // If query param 'subject' was requested by faculty, verify it is in their scope canonically
       if (req.query.subject) {
-        const requestedSub = String(req.query.subject).trim().toLowerCase().replace(/[\s_-]+/g, "");
-        const isAllowed = scope.subjects.some(s => s.toLowerCase().replace(/[\s_-]+/g, "") === requestedSub);
+        const requestedRaw = stripHtmlTags(String(req.query.subject)).trim();
+        const isAllowed = scope.subjects.some(s => isSameSubject(s, requestedRaw));
         if (!isAllowed) {
           return res.status(403).json({ success: false, message: "Access forbidden: You are not authorized to view this subject schedule." });
         }
-        subjects = scope.subjects.filter(s => s.toLowerCase().replace(/[\s_-]+/g, "") === requestedSub);
+        subjects = scope.subjects.filter(s => isSameSubject(s, requestedRaw));
       }
     }
     if (!subjects || !subjects.length) {
-      return res.json({ success: true, facultyView: [] });
+      return res.json({ success: true, academicYear: targetYear, facultyView: [] });
     }
 
     const allDocs = await Timetable.find({ academicYear: targetYear }).select("-__v").lean();
     const facultyViewList = [];
 
     for (const sub of subjects) {
-      const cleanSub = sub.toLowerCase();
-      const normSub = cleanSub.replace(/[\s_-]+/g, "");
       const slotMap = new Map();
 
       for (const tt of allDocs) {
         if (!tt.days || !tt.timeSlots || !Array.isArray(tt.cells)) continue;
+        if (req.user.role === "faculty" && !isFacultyAuthorizedForTimetable(req.user, tt.semester, tt.division, targetYear)) {
+          continue;
+        }
         for (const cell of tt.cells) {
-          if (!cell || !cell.subject) continue;
-          const cellSub = String(cell.subject).trim().toLowerCase();
-          const normCellSub = cellSub.replace(/[\s_-]+/g, "");
-          if (normCellSub === normSub || normCellSub.includes(normSub) || normSub.includes(normCellSub)) {
-            const dayName = tt.days[cell.dayIndex] || `Day ${cell.dayIndex + 1}`;
-            const timeName = tt.timeSlots[cell.slotIndex] || `Slot ${cell.slotIndex + 1}`;
-            const key = `${tt.semester}__${dayName}__${timeName}`;
+          if (!cell || !cell.subject || cell.mergedInto) continue;
+          if (!isSameSubject(cell.subject, sub)) continue;
+          if (req.user.role === "faculty" && !canFacultySetSubject(req.user, cell.subject, tt.semester, tt.division, targetYear)) {
+            continue;
+          }
 
-            if (!slotMap.has(key)) {
-              slotMap.set(key, {
-                subject: cell.subject,
-                semester: tt.semester,
-                day: dayName,
-                time: timeName,
-                dayIndex: cell.dayIndex,
-                slotIndex: cell.slotIndex,
-                divisions: [tt.division]
-              });
-            } else {
-              const existing = slotMap.get(key);
-              if (!existing.divisions.includes(tt.division)) {
-                existing.divisions.push(tt.division);
-              }
+          const dayName = tt.days[cell.dayIndex] || `Day ${cell.dayIndex + 1}`;
+          const timeName = tt.timeSlots[cell.slotIndex] || `Slot ${cell.slotIndex + 1}`;
+          const key = `${tt.academicYear || targetYear}__${tt.semester}__${dayName}__${timeName}`;
+
+          if (!slotMap.has(key)) {
+            slotMap.set(key, {
+              subject: cell.subject,
+              assignedSubject: sub,
+              semester: tt.semester,
+              academicYear: tt.academicYear || targetYear,
+              day: dayName,
+              time: timeName,
+              dayIndex: cell.dayIndex,
+              slotIndex: cell.slotIndex,
+              divisions: [tt.division]
+            });
+          } else {
+            const existing = slotMap.get(key);
+            if (!existing.divisions.includes(tt.division)) {
+              existing.divisions.push(tt.division);
             }
           }
         }
@@ -3675,7 +5907,9 @@ app.get("/api/timetable/faculty-view", requireAuth(["faculty", "admin"]), async 
         const sortedDivs = item.divisions.sort();
         facultyViewList.push({
           subject: item.subject,
+          assignedSubject: item.assignedSubject,
           semester: item.semester,
+          academicYear: item.academicYear,
           day: item.day,
           time: item.time,
           dayIndex: item.dayIndex,
@@ -3687,7 +5921,7 @@ app.get("/api/timetable/faculty-view", requireAuth(["faculty", "admin"]), async 
       }
     }
 
-    res.json({ success: true, facultyView: facultyViewList });
+    res.json({ success: true, academicYear: targetYear, facultyView: facultyViewList });
   } catch (error) {
     console.error("Fetch faculty view timetable error:", error);
     res.status(500).json({ success: false, message: "Failed to fetch faculty timetable view." });
@@ -3809,6 +6043,20 @@ async function executeSaveTimetableWrite({ req, validated, explicitYear, explici
         }
       };
     }
+  }
+
+  const serverActiveYear = await resolveActiveYearCodeWithSession(session);
+  if (!serverActiveYear) {
+    return {
+      earlyResponse: {
+        status: 400,
+        body: {
+          success: false,
+          code: "ACADEMIC_YEAR_REQUIRED",
+          message: "Timetable modification rejected: No active academic year is configured on the server."
+        }
+      }
+    };
   }
 
   // Fail-closed lifecycle check for BOTH admin and faculty + mutationEpoch fence inside tx
@@ -4036,15 +6284,18 @@ async function executeDeleteTimetableWrite({ req, semester, division, targetYear
   }
 
   const targetDoc = matches[0];
-  if (req.user.role === "faculty") {
-    if (!isFacultyAuthorizedForTimetable(req.user, targetDoc.semester || semester, targetDoc.division || division, yearCheck.academicYear)) {
-      return {
-        earlyResponse: {
-          status: 403,
-          body: { success: false, message: "Access forbidden: You are not authorized to delete this timetable." }
+  if (!req.user || req.user.role !== "admin") {
+    return {
+      earlyResponse: {
+        status: 403,
+        code: "FORBIDDEN_TIMETABLE_DELETE",
+        body: {
+          success: false,
+          code: "FORBIDDEN_TIMETABLE_DELETE",
+          message: "Access forbidden: Only administrators can delete an entire shared division timetable."
         }
-      };
-    }
+      }
+    };
   }
 
   await Timetable.deleteOne(
@@ -4054,7 +6305,7 @@ async function executeDeleteTimetableWrite({ req, semester, division, targetYear
   return { earlyResponse: null };
 }
 
-app.delete("/api/timetable", rateLimitExpensive, requireAuth(["faculty", "admin"]), async (req, res) => {
+app.delete("/api/timetable", rateLimitExpensive, requireAuth(["admin"]), async (req, res) => {
   try {
     const queryYear = req.query?.academicYear !== undefined ? stripHtmlTags(String(req.query.academicYear)).trim() : "";
     const bodyYear = req.body?.academicYear !== undefined ? stripHtmlTags(String(req.body.academicYear)).trim() : "";
@@ -4422,7 +6673,7 @@ function validateAttendanceRecords(records) {
   return { valid: true, records: normalized };
 }
 
-function validateFacultyAttendanceAuthorization(user, subject, division, semester, academicYear) {
+function validateFacultyAttendanceAuthorization(user, subject, division, semester, academicYear, options = {}) {
   if (!user) return { authorized: false, reason: "Authentication required.", code: "AUTH_REQUIRED" };
   if (user.role === "admin") return { authorized: true };
   if (user.role !== "faculty") return { authorized: false, reason: "Requires faculty or admin role.", code: "ROLE_NOT_AUTHORIZED" };
@@ -4442,70 +6693,223 @@ function validateFacultyAttendanceAuthorization(user, subject, division, semeste
     return { authorized: false, reason: "Faculty has no assigned subjects.", code: "NO_ASSIGNED_SUBJECTS" };
   }
 
-  const isAssignedSubject = scope.subjects.some(assigned => isSameSubject(assigned, cleanSub));
-  if (!isAssignedSubject) {
+  const matchedSubjects = scope.subjects.filter(assigned => isSameSubject(assigned, cleanSub));
+  if (matchedSubjects.length === 0) {
     return {
       authorized: false,
       reason: `Faculty is not authorized to manage attendance for unassigned subject: ${cleanSub}`,
       code: "UNAUTHORIZED_SUBJECT"
     };
   }
+  const matchedSubject = matchedSubjects[0];
 
-  // Division check
-  if (division) {
-    const normDiv = String(division).trim().toLowerCase();
-    const cleanTargetDiv = normDiv.replace(/^div\s*/i, "").trim();
+  const cleanDiv = String(division || "").trim();
+  const cleanSem = String(semester || "").trim();
 
-    const matchedSubject = scope.subjects.find(assigned => isSameSubject(assigned, cleanSub));
-    const divRule = String(scope.divisionsBySubject[matchedSubject] || scope.defaultDivision || "all").toLowerCase();
-
-    if (divRule !== "all" && divRule !== "both divisions" && divRule !== "all divisions") {
-      const cleanRule = divRule.replace(/^div\s*/i, "").trim();
-      if (divRule !== normDiv && cleanRule !== cleanTargetDiv) {
-        return {
-          authorized: false,
-          reason: `Faculty is not authorized to manage attendance for division: ${division}`,
-          code: "UNAUTHORIZED_DIVISION"
-        };
-      }
+  // Division check (omitted division cannot bypass authorization unless explicitly allowed for pre-filtered reads)
+  const divRule = scope.divisionsBySubject[matchedSubject] || scope.defaultDivision || "all";
+  if (!cleanDiv) {
+    if (!options.allowOmittedDivision) {
+      return {
+        authorized: false,
+        reason: "Division is required for faculty authorization.",
+        code: "UNAUTHORIZED_DIVISION"
+      };
     }
+  } else if (!doesDivisionRuleAllow(divRule, cleanDiv)) {
+    return {
+      authorized: false,
+      reason: `Faculty is not authorized to manage attendance for division: ${cleanDiv}`,
+      code: "UNAUTHORIZED_DIVISION"
+    };
   }
 
-  // Semester check
-  if (semester) {
-    const normSem = String(semester).trim().toLowerCase();
-    const cleanTargetSem = normSem.replace(/[\s_-]+/g, "");
-    const matchedSubject = scope.subjects.find(assigned => isSameSubject(assigned, cleanSub));
-    const assignedSem = (scope.semesters && scope.semesters.find(s => String(s).trim().toLowerCase().replace(/[\s_-]+/g, "") === cleanTargetSem)) ||
-      getSubjectSemester(matchedSubject) || user.semester;
-    if (assignedSem) {
-      const normAssignedSem = String(assignedSem).trim().toLowerCase().replace(/[\s_-]+/g, "");
-      if (normAssignedSem && cleanTargetSem && normAssignedSem !== cleanTargetSem) {
-        return {
-          authorized: false,
-          reason: `Faculty is not authorized to manage attendance for semester: ${semester}`,
-          code: "UNAUTHORIZED_SEMESTER"
-        };
-      }
+  // Semester check: validate strictly against this specific subject's allowed semesters (never another subject's semester)
+  const allocSemsForSub = scope.allocSemestersBySubject && Array.isArray(scope.allocSemestersBySubject[matchedSubject])
+    ? scope.allocSemestersBySubject[matchedSubject]
+    : [];
+  const allowedSemsForSub = allocSemsForSub.length > 0
+    ? allocSemsForSub
+    : [getSubjectSemester(matchedSubject) || user.semester].filter(Boolean);
+  const hasVersionedAllocs = Array.isArray(user.facultyAllocations) && user.facultyAllocations.length > 0;
+
+  if (!cleanSem) {
+    if (!options.allowOmittedSemester && (allowedSemsForSub.length > 0 || hasVersionedAllocs)) {
+      return {
+        authorized: false,
+        reason: `Semester is required for subject '${cleanSub}' authorization.`,
+        code: "UNAUTHORIZED_SEMESTER"
+      };
+    }
+  } else {
+    const cleanTargetSem = cleanSem.toLowerCase().replace(/[\s_-]+/g, "");
+    if (allowedSemsForSub.length === 0) {
+      return {
+        authorized: false,
+        reason: `Faculty is not authorized for semester '${cleanSem}' on subject '${cleanSub}'.`,
+        code: "UNAUTHORIZED_SEMESTER"
+      };
+    }
+    const semMatched = allowedSemsForSub.some(s => String(s || "").trim().toLowerCase().replace(/[\s_-]+/g, "") === cleanTargetSem);
+    if (!semMatched) {
+      return {
+        authorized: false,
+        reason: `Faculty is not authorized to manage attendance for semester '${cleanSem}' on subject '${cleanSub}'.`,
+        code: "UNAUTHORIZED_SEMESTER"
+      };
     }
   }
 
   return { authorized: true };
 }
 
-function recalculateOverallAttendance(dailyAttendance = [], students = {}, targetSubject = null) {
-  if (!Array.isArray(dailyAttendance) || !students || typeof students !== "object") return;
+function hasAnyNumericCieMark(markObj) {
+  if (!markObj || typeof markObj !== "object") return false;
+  return [markObj.internal1, markObj.internal2, markObj.assignment, markObj.final].some(
+    v => typeof v === "number" && Number.isFinite(v)
+  );
+}
 
-  // Auto-vivify student entry for any user present in dailyAttendance
-  dailyAttendance.forEach(log => {
-    if (log && log.records && typeof log.records === "object") {
-      Object.keys(log.records).forEach(u => {
-        const cleanU = String(u).trim();
-        if (cleanU && !students[cleanU]) {
-          students[cleanU] = { marks: {}, attendance: {} };
-        }
-      });
+function areNumericMarksEqual(nextMark, prevMark) {
+  if (!prevMark || typeof prevMark !== "object") return !hasAnyNumericCieMark(nextMark);
+  const nVal = v => (typeof v === "number" && Number.isFinite(v) ? v : null);
+  return (
+    nVal(nextMark.internal1) === nVal(prevMark.internal1) &&
+    nVal(nextMark.internal2) === nVal(prevMark.internal2) &&
+    nVal(nextMark.assignment) === nVal(prevMark.assignment) &&
+    nVal(nextMark.final) === nVal(prevMark.final)
+  );
+}
+
+function isUniversalSemesterValue(semValue) {
+  const s = String(semValue || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+  return !s || s === "all" || s === "allsemesters";
+}
+
+function resolveAndValidateNoticeTargeting(user, rawNotice = {}, academicYear, storeDivisions = null) {
+  const rawTarget = rawNotice.target ? stripHtmlTags(String(rawNotice.target)).trim().toLowerCase() : "";
+  const rawDiv = rawNotice.targetDivision ? stripHtmlTags(String(rawNotice.targetDivision)).trim() : "";
+  const rawSem = rawNotice.targetSemester ? stripHtmlTags(String(rawNotice.targetSemester)).trim() : "";
+  const rawSub = rawNotice.subject ? stripHtmlTags(String(rawNotice.subject)).trim() : "";
+
+  if (user.role === "admin") {
+    const target = rawTarget || "all";
+    if (!["all", "student", "faculty"].includes(target)) {
+      return { valid: false, status: 400, code: "INVALID_NOTICE", message: "Invalid notice target." };
     }
+    return {
+      valid: true,
+      target,
+      targetRole: target,
+      targetDivision: rawDiv || "all",
+      targetSemester: rawSem || "all",
+      subject: rawSub
+    };
+  }
+
+  if (user.role !== "faculty") {
+    return { valid: false, status: 403, code: "ROLE_NOT_AUTHORIZED", message: "Requires faculty or admin role." };
+  }
+
+  if (rawTarget === "all" || rawTarget === "faculty") {
+    return {
+      valid: false,
+      status: 403,
+      code: "UNAUTHORIZED_NOTICE_TARGET",
+      message: "Forbidden: Faculty notices cannot broadcast to all users or other faculty members."
+    };
+  }
+  if (rawTarget && rawTarget !== "student") {
+    return { valid: false, status: 400, code: "INVALID_NOTICE", message: "Invalid notice target for faculty." };
+  }
+
+  if (!rawSem || isUniversalSemesterValue(rawSem) || !rawDiv) {
+    return {
+      valid: false,
+      status: 400,
+      code: "NOTICE_TARGET_REQUIRED",
+      message: "Faculty notices must explicitly specify an authorized targetSemester and targetDivision."
+    };
+  }
+
+  const scope = getFacultyAuthorizedScope(user, academicYear);
+  if (!scope.isAuthorized || !Array.isArray(scope.subjects) || scope.subjects.length === 0) {
+    return {
+      valid: false,
+      status: 403,
+      code: scope.code || "FACULTY_UNAUTHORIZED",
+      message: scope.reason || "Faculty is not authorized for the requested academic year."
+    };
+  }
+
+  let matchedSubject = "";
+  if (rawSub) {
+    const authRes = validateFacultyAttendanceAuthorization(user, rawSub, rawDiv, rawSem, academicYear);
+    if (!authRes.authorized) {
+      return { valid: false, status: 403, code: authRes.code || "FACULTY_UNAUTHORIZED", message: authRes.reason };
+    }
+    matchedSubject = rawSub;
+  } else {
+    const matchingSub = scope.subjects.find(sub =>
+      validateFacultyAttendanceAuthorization(user, sub, rawDiv, rawSem, academicYear).authorized
+    );
+    if (!matchingSub) {
+      return {
+        valid: false,
+        status: 403,
+        code: "UNAUTHORIZED_NOTICE_TARGET",
+        message: `Access forbidden: You are not allocated to '${rawSem}' (${rawDiv}) for academic year '${academicYear}'.`
+      };
+    }
+    matchedSubject = matchingSub;
+  }
+
+  // Validate division token(s) against configured course-year catalog when non-universal
+  if (!isUniversalDivisionValue(rawDiv) && storeDivisions) {
+    const normDivs = normalizeStoreDivisions(storeDivisions);
+    const courseYr = getCourseYearForSemester(rawSem);
+    const configured = Array.isArray(normDivs[courseYr]) ? normDivs[courseYr] : [];
+    const tokens = normalizeDivisionTokens(rawDiv);
+    const facRule = scope.divisionsBySubject[matchedSubject] || scope.defaultDivision || "";
+    const allKnownOrAllocated = tokens.every(tok =>
+      configured.some(c => doesDivisionRuleAllow(c, tok)) ||
+      (!isUniversalDivisionValue(facRule) && doesDivisionRuleAllow(facRule, tok))
+    );
+    if (configured.length > 0 && !allKnownOrAllocated) {
+      return {
+        valid: false,
+        status: 400,
+        code: "INVALID_DIVISION",
+        message: `Invalid target division '${rawDiv}' for ${courseYr}.`
+      };
+    }
+  }
+
+  return {
+    valid: true,
+    target: "student",
+    targetRole: "student",
+    targetDivision: rawDiv,
+    targetSemester: rawSem,
+    subject: matchedSubject
+  };
+}
+
+function recalculateOverallAttendance(dailyAttendance = [], students = {}, targetSubject = null, targetAcademicYear = null) {
+  if (!Array.isArray(dailyAttendance) || !students || typeof students !== "object") return;
+  const fallbackYear = targetAcademicYear ? String(targetAcademicYear).trim() : "";
+
+  // Auto-vivify student entry for any user present in matching dailyAttendance
+  dailyAttendance.forEach(log => {
+    if (!log || !log.records || typeof log.records !== "object") return;
+    const logYear = log.academicYear ? String(log.academicYear).trim() : "";
+    if (fallbackYear && logYear && logYear !== fallbackYear) return;
+    Object.keys(log.records).forEach(u => {
+      const cleanU = String(u).trim();
+      if (cleanU && !students[cleanU]) {
+        students[cleanU] = { marks: {}, attendance: {}, ...(fallbackYear ? { academicYear: fallbackYear } : {}) };
+      }
+    });
   });
 
   for (const [username, studentRec] of Object.entries(students)) {
@@ -4514,10 +6918,13 @@ function recalculateOverallAttendance(dailyAttendance = [], students = {}, targe
       studentRec.attendance = {};
     }
 
+    const effectiveYear = (studentRec.academicYear && String(studentRec.academicYear).trim()) || fallbackYear;
     const countsBySubject = {};
     dailyAttendance.forEach(log => {
       if (!log || !log.subject || !log.records || typeof log.records !== "object") return;
       if (targetSubject && !isSameSubject(log.subject, targetSubject)) return;
+      const logYear = log.academicYear ? String(log.academicYear).trim() : "";
+      if (effectiveYear && logYear && logYear !== effectiveYear) return;
 
       const subKey = String(log.subject).trim();
       let status = "";
@@ -4534,9 +6941,21 @@ function recalculateOverallAttendance(dailyAttendance = [], students = {}, targe
       }
     });
 
-    for (const [subKey, counts] of Object.entries(countsBySubject)) {
-      if (counts.total > 0) {
-        studentRec.attendance[subKey] = Math.round((counts.present / counts.total) * 100);
+    if (targetSubject && !effectiveYear || !effectiveYear || !studentRec.academicYear || String(studentRec.academicYear).trim() === fallbackYear || !fallbackYear) {
+      for (const [subKey, counts] of Object.entries(countsBySubject)) {
+        if (counts.total > 0) {
+          studentRec.attendance[subKey] = Math.round((counts.present / counts.total) * 100);
+        }
+      }
+      if (targetSubject) {
+        for (const existingSub of Object.keys(studentRec.attendance)) {
+          if (isSameSubject(existingSub, targetSubject)) {
+            const hasRemaining = Object.keys(countsBySubject).some(k => isSameSubject(k, targetSubject) && countsBySubject[k].total > 0);
+            if (!hasRemaining) {
+              delete studentRec.attendance[existingSub];
+            }
+          }
+        }
       }
     }
   }
@@ -4544,35 +6963,325 @@ function recalculateOverallAttendance(dailyAttendance = [], students = {}, targe
 
 // --- Dedicated RESTful Attendance API Endpoints ---
 
+const ATTENDANCE_YEAR_CODE_PATTERN = /^\d{4}[\u2013-]\d{2}(?:\d{2})?$/;
+
+function extractSingleAcademicYearIdValue(val) {
+  if (typeof val === "string") {
+    const trimmed = val.trim();
+    if (!trimmed || /[<>$]/.test(trimmed) || trimmed === "[object Object]") return null;
+    return trimmed;
+  }
+  if (val && typeof val === "object" && !Array.isArray(val)) {
+    if (typeof val.toHexString === "function") {
+      const hex = String(val.toHexString()).trim();
+      return hex || null;
+    }
+    if (val._bsontype === "ObjectId" || val._bsontype === "ObjectID") {
+      const hex = String(val).trim();
+      return hex && hex !== "[object Object]" ? hex : null;
+    }
+  }
+  return null;
+}
+
+function inspectRecordAcademicYearId(rawRef, cleanRecordYear) {
+  // AcademicYear ObjectId references default to null in schema; absent/null means unreferenced.
+  if (rawRef === undefined || rawRef === null) {
+    return { status: "ABSENT", id: "" };
+  }
+
+  const directId = extractSingleAcademicYearIdValue(rawRef);
+  if (directId) {
+    return { status: "PRESENT", id: directId };
+  }
+
+  // Confirmed populated AcademicYear reference representation ({ _id, yearCode? })
+  if (
+    rawRef &&
+    typeof rawRef === "object" &&
+    !Array.isArray(rawRef) &&
+    !(rawRef instanceof Date) &&
+    !(rawRef instanceof RegExp) &&
+    Object.prototype.hasOwnProperty.call(rawRef, "_id")
+  ) {
+    const popId = extractSingleAcademicYearIdValue(rawRef._id);
+    if (!popId) return { status: "MALFORMED", id: "" };
+    if (Object.prototype.hasOwnProperty.call(rawRef, "yearCode") && rawRef.yearCode !== undefined && rawRef.yearCode !== null) {
+      if (typeof rawRef.yearCode !== "string" || !rawRef.yearCode.trim()) {
+        return { status: "MALFORMED", id: "" };
+      }
+      if (rawRef.yearCode.trim() !== cleanRecordYear) {
+        return { status: "CONFLICTING", id: "" };
+      }
+    }
+    return { status: "PRESENT", id: popId };
+  }
+
+  return { status: "MALFORMED", id: "" };
+}
+
+function isRecordStrictAcademicYearMatch(record, targetYear, options = {}) {
+  if (!record || typeof record !== "object" || Array.isArray(record)) return false;
+  if (typeof targetYear !== "string" || !targetYear.trim()) return false;
+  const cleanTargetYear = targetYear.trim();
+
+  if (typeof record.academicYear !== "string") return false;
+  const cleanRecordYear = record.academicYear.trim();
+  if (!cleanRecordYear || /[<>$]/.test(cleanRecordYear)) return false;
+  if (!ATTENDANCE_YEAR_CODE_PATTERN.test(cleanRecordYear)) return false;
+
+  // Reject records with conflicting or malformed secondary academic-year aliases
+  const aliasKeys = ["yearCode", "academicYearCode", "academic_year"];
+  for (const key of aliasKeys) {
+    if (!Object.prototype.hasOwnProperty.call(record, key)) continue;
+    const val = record[key];
+    if (val === undefined || val === null || val === "") continue;
+    if (typeof val !== "string") return false;
+    const cleanAlias = val.trim();
+    if (cleanAlias && cleanAlias !== cleanRecordYear) return false;
+  }
+
+  // Fail closed when academicYearId is present: never accept unverified, unresolvable, malformed, or conflicting refs
+  const refState = inspectRecordAcademicYearId(record.academicYearId, cleanRecordYear);
+  if (refState.status === "MALFORMED" || refState.status === "CONFLICTING") {
+    return false;
+  }
+  if (refState.status === "PRESENT") {
+    const expectedIdStr = extractSingleAcademicYearIdValue(options.expectedYearId);
+    if (!expectedIdStr || refState.id !== expectedIdStr) {
+      return false;
+    }
+  }
+
+  return cleanRecordYear === cleanTargetYear;
+}
+
+function filterDailyAttendanceFallback(dailyAttendance, criteria = {}) {
+  if (!Array.isArray(dailyAttendance)) return [];
+  const {
+    targetYear,
+    expectedYearId = null,
+    subject,
+    division,
+    semester,
+    date,
+    isoDate,
+    studentUsername,
+    requireSubject = false,
+    authorizeFacultyRecord = null
+  } = criteria;
+
+  // Fail closed when no valid target academic year is resolved
+  if (typeof targetYear !== "string" || !targetYear.trim() || !ATTENDANCE_YEAR_CODE_PATTERN.test(targetYear.trim())) {
+    return [];
+  }
+
+  const normStudent = studentUsername ? String(studentUsername).trim().toLowerCase() : "";
+  const targetIso = isoDate || date;
+  const targetDisp = date || isoDate;
+
+  return dailyAttendance.filter(a => {
+    if (!isRecordStrictAcademicYearMatch(a, targetYear, { expectedYearId })) return false;
+    if (requireSubject && !a.subject) return false;
+    if (subject && !isSameSubject(a.subject, subject)) return false;
+    if (division && String(a.division || "").trim() !== String(division).trim()) return false;
+    if (semester && String(a.semester || "").trim() !== String(semester).trim()) return false;
+    if (targetIso && a.isoDate !== targetIso && a.date !== targetDisp) return false;
+
+    if (normStudent) {
+      const hasRec = a.records &&
+        typeof a.records === "object" &&
+        !Array.isArray(a.records) &&
+        Object.keys(a.records).some(k => String(k).trim().toLowerCase() === normStudent);
+      const matchesTopUser = Boolean(a.studentUsername && String(a.studentUsername).trim().toLowerCase() === normStudent);
+      if (!hasRec && !matchesTopUser) return false;
+    }
+
+    if (typeof authorizeFacultyRecord === "function" && !authorizeFacultyRecord(a)) {
+      return false;
+    }
+
+    return true;
+  });
+}
+
+async function resolveAttendanceQueryYear(rawAcademicYear, hasYearQuery) {
+  if (hasYearQuery) {
+    if (typeof rawAcademicYear !== "string") {
+      return {
+        valid: false,
+        status: 400,
+        code: "INVALID_ACADEMIC_YEAR",
+        message: "Invalid academicYear query parameter."
+      };
+    }
+    const cleaned = stripHtmlTags(rawAcademicYear).trim();
+    if (
+      !cleaned ||
+      cleaned !== rawAcademicYear.trim() ||
+      /[<>$]/.test(rawAcademicYear) ||
+      !ATTENDANCE_YEAR_CODE_PATTERN.test(cleaned)
+    ) {
+      return {
+        valid: false,
+        status: 400,
+        code: "INVALID_ACADEMIC_YEAR",
+        message: "Invalid academicYear query parameter."
+      };
+    }
+    return { valid: true, academicYear: cleaned, isExplicit: true };
+  }
+
+  const activeCode = await academicYearService.getActiveYearCode();
+  const cleanActive = typeof activeCode === "string" ? activeCode.trim() : "";
+  if (!cleanActive || !ATTENDANCE_YEAR_CODE_PATTERN.test(cleanActive)) {
+    return {
+      valid: false,
+      status: 400,
+      code: "ACADEMIC_YEAR_REQUIRED",
+      message: "Active academic year is not configured. Specify academicYear explicitly."
+    };
+  }
+  return { valid: true, academicYear: cleanActive, isExplicit: false };
+}
+
+async function resolveExpectedAcademicYearId(dailyAttendance, targetYear) {
+  if (!Array.isArray(dailyAttendance) || dailyAttendance.length === 0) return null;
+  const hasYearIdRef = dailyAttendance.some(
+    a => a && a.academicYearId !== undefined && a.academicYearId !== null && a.academicYearId !== ""
+  );
+  if (hasYearIdRef && typeof academicYearService.getAcademicYearByIdOrCode === "function") {
+    const yearDoc = await academicYearService.getAcademicYearByIdOrCode(targetYear);
+    if (yearDoc && yearDoc._id !== undefined && yearDoc._id !== null) {
+      if (yearDoc.yearCode && String(yearDoc.yearCode).trim() !== String(targetYear).trim()) {
+        return null;
+      }
+      return extractSingleAcademicYearIdValue(yearDoc._id);
+    }
+  }
+  return null;
+}
+
+async function fetchAttendanceFallbackFromStore(targetYear, criteria = {}) {
+  const store = await AcademicStore.findOne({ storeKey: "default_academic_store" }).lean();
+  if (!store || !Array.isArray(store.dailyAttendance) || store.dailyAttendance.length === 0) {
+    return [];
+  }
+
+  const expectedYearId = await resolveExpectedAcademicYearId(store.dailyAttendance, targetYear);
+
+  return filterDailyAttendanceFallback(store.dailyAttendance, {
+    ...criteria,
+    targetYear,
+    expectedYearId
+  });
+}
+
 // GET /api/attendance
 app.get("/api/attendance", requireAuth(), async (req, res) => {
   try {
-    const { semester, division, subject, date, isoDate, studentUsername, academicYear } = req.query;
+    for (const [paramKey, paramVal] of Object.entries(req.query || {})) {
+      if (paramKey.includes("$") || paramKey.includes("[") || typeof paramVal !== "string") {
+        return res.status(400).json({
+          success: false,
+          code: paramKey.startsWith("academicYear") ? "INVALID_ACADEMIC_YEAR" : "INVALID_QUERY_PARAMETER",
+          message: `Invalid query parameter '${paramKey}'.`
+        });
+      }
+    }
 
-    // 1. Student role: IDOR lockdown to authenticated student profile
+    const { semester, division, subject, date, isoDate, studentUsername } = req.query || {};
+
+    const hasYearQuery = Boolean(req.query && Object.prototype.hasOwnProperty.call(req.query, "academicYear"));
+    const yearResolution = await resolveAttendanceQueryYear(req.query ? req.query.academicYear : undefined, hasYearQuery);
+    if (!yearResolution.valid) {
+      return res.status(yearResolution.status).json({
+        success: false,
+        code: yearResolution.code,
+        message: yearResolution.message
+      });
+    }
+    const academicYear = yearResolution.academicYear;
+
+    // 1. Student role: IDOR, verified official placement, and historical-year entitlement lockdown
     if (req.user.role === "student") {
-      const normStudent = req.user.username.trim().toLowerCase();
+      const stuScope = placementService.resolveAuthoritativeStudentScope(req.user);
+      if (!stuScope.isVerifiedOfficial || !stuScope.division || !stuScope.semester) {
+        return res.status(403).json({
+          success: false,
+          code: "OFFICIAL_PLACEMENT_REQUIRED",
+          message: "Access forbidden: Verified official academic placement is required to access attendance records."
+        });
+      }
 
-      const query = {
-        $or: [
-          { studentUsername: new RegExp(`^${escapeRegex(req.user.username)}$`, "i") },
-          { [`records.${req.user.username}`]: { $exists: true } }
-        ]
-      };
+      const activeYearCode = (await academicYearService.getActiveYearCode()) || "";
+      const isGraduatedStudent = getEffectiveAccountStatus(req.user) === "graduated";
+      let targetStudentAttYear = academicYear;
+
+      if (hasYearQuery) {
+        let allowed = !isGraduatedStudent && Boolean(activeYearCode) && academicYear === activeYearCode;
+        if (!allowed) {
+          const histCheck = await hasStudentHistoricalYearEntitlement(req.user, academicYear);
+          allowed = histCheck.entitled;
+        }
+        if (!allowed) {
+          return res.status(403).json({
+            success: false,
+            code: "HISTORICAL_YEAR_FORBIDDEN",
+            message: "Access forbidden: You are not authorized to access attendance records for the requested academic year."
+          });
+        }
+      } else if (isGraduatedStudent) {
+        targetStudentAttYear = String(req.user.exitAcademicYear || stuScope.academicYear || "").trim();
+        if (!targetStudentAttYear) {
+          return res.status(403).json({
+            success: false,
+            code: "HISTORICAL_YEAR_FORBIDDEN",
+            message: "Access forbidden: Graduated account lacks an authorized archive academic year."
+          });
+        }
+      }
+
+      const normStudent = req.user.username.trim().toLowerCase();
+      const normStuSem = stuScope.semester.trim().toLowerCase().replace(/[\s_-]+/g, "");
+      const isCurrentActiveYearScope = !isGraduatedStudent && Boolean(activeYearCode) && targetStudentAttYear === activeYearCode;
+
+      const studentMatchOr = [
+        { studentUsername: new RegExp(`^${escapeRegex(req.user.username)}$`, "i") },
+        { [`records.${req.user.username}`]: { $exists: true } }
+      ];
+      const query = {};
+      if (isoDate || date) {
+        query.$and = [
+          { $or: studentMatchOr },
+          { $or: [{ isoDate: isoDate || date }, { date: date || isoDate }] }
+        ];
+      } else {
+        query.$or = studentMatchOr;
+      }
       if (subject) query.subject = subject;
-      if (academicYear) query.academicYear = academicYear;
+      if (targetStudentAttYear) query.academicYear = targetStudentAttYear;
 
       let docs = await Attendance.find(query).sort({ date: -1, createdAt: -1 }).lean();
 
       if (!docs || docs.length === 0) {
-        const store = await AcademicStore.findOne({ storeKey: "default_academic_store" }).lean();
-        docs = (store?.dailyAttendance || []).filter(a => {
-          if (!a) return false;
-          if (subject && !isSameSubject(a.subject, subject)) return false;
-          if (academicYear && a.academicYear && a.academicYear !== academicYear) return false;
-          const hasRec = a.records && typeof a.records === "object" &&
-            Object.keys(a.records).some(k => String(k).toLowerCase() === normStudent);
-          return hasRec || (a.studentUsername && String(a.studentUsername).toLowerCase() === normStudent);
+        docs = await fetchAttendanceFallbackFromStore(targetStudentAttYear, {
+          subject,
+          date,
+          isoDate,
+          studentUsername: req.user.username
+        });
+      }
+
+      if (isCurrentActiveYearScope) {
+        docs = docs.filter(doc => {
+          if (doc.division && !isUniversalDivisionValue(doc.division) && !doesDivisionRuleAllow(doc.division, stuScope.division)) {
+            return false;
+          }
+          if (doc.semester && !isUniversalSemesterValue(doc.semester) && String(doc.semester).trim().toLowerCase().replace(/[\s_-]+/g, "") !== normStuSem) {
+            return false;
+          }
+          return true;
         });
       }
 
@@ -4582,7 +7291,7 @@ app.get("/api/attendance", requireAuth(), async (req, res) => {
         if (item.records && typeof item.records === "object") {
           let st = "";
           for (const [k, v] of Object.entries(item.records)) {
-            if (String(k).toLowerCase() === normStudent) {
+            if (String(k).trim().toLowerCase() === normStudent) {
               st = v;
               break;
             }
@@ -4598,29 +7307,40 @@ app.get("/api/attendance", requireAuth(), async (req, res) => {
 
     // 2. Faculty role: scope strictly to assigned subjects and divisions
     if (req.user.role === "faculty") {
-      const targetYear = academicYear || (await academicYearService.getActiveYearCode());
+      const targetYear = academicYear;
+      const scope = getFacultyAuthorizedScope(req.user, targetYear);
+      if (!scope.isAuthorized) {
+        return res.status(403).json({ success: false, message: scope.reason || "Access forbidden." });
+      }
       if (subject) {
-        const authCheck = validateFacultyAttendanceAuthorization(req.user, subject, division, semester, targetYear);
+        const authCheck = validateFacultyAttendanceAuthorization(req.user, subject, division, semester, targetYear, {
+          allowOmittedDivision: !division,
+          allowOmittedSemester: !semester
+        });
         if (!authCheck.authorized) {
           return res.status(403).json({ success: false, message: authCheck.reason });
         }
       }
       if (division) {
-        const authCheck = validateFacultyAttendanceAuthorization(req.user, subject || req.user.subject, division, semester, targetYear);
-        if (!authCheck.authorized) {
-          return res.status(403).json({ success: false, message: authCheck.reason });
+        const targetSubjectsForDivCheck = subject ? [subject] : (req.user.subject ? [req.user.subject] : scope.subjects);
+        const divChecks = targetSubjectsForDivCheck.map(sub =>
+          validateFacultyAttendanceAuthorization(req.user, sub, division, semester, targetYear, {
+            allowOmittedSemester: !semester
+          })
+        );
+        const anyAuthorized = divChecks.some(c => c.authorized);
+        if (!anyAuthorized) {
+          return res.status(403).json({ success: false, message: divChecks[0]?.reason || `Faculty is not authorized to manage attendance for division: ${division}` });
         }
-      }
-
-      const scope = getFacultyAuthorizedScope(req.user, targetYear);
-      if (!scope.isAuthorized) {
-        return res.status(403).json({ success: false, message: scope.reason || "Access forbidden." });
       }
       const query = {};
       if (subject) {
         query.subject = subject;
       } else {
-        query.subject = { $in: scope.subjects };
+        const scopedSubjects = division
+          ? scope.subjects.filter(sub => validateFacultyAttendanceAuthorization(req.user, sub, division, semester, targetYear, { allowOmittedSemester: !semester }).authorized)
+          : scope.subjects;
+        query.subject = { $in: scopedSubjects };
       }
       if (division) query.division = division;
       if (semester) query.semester = semester;
@@ -4628,16 +7348,20 @@ app.get("/api/attendance", requireAuth(), async (req, res) => {
       if (isoDate || date) query.$or = [{ isoDate: isoDate || date }, { date: date || isoDate }];
 
       let docs = await Attendance.find(query).sort({ date: -1, createdAt: -1 }).lean();
+      docs = docs.filter(d => {
+        const effSem = d.semester || getSubjectSemester(d.subject) || "";
+        return validateFacultyAttendanceAuthorization(req.user, d.subject, d.division, effSem, targetYear).authorized;
+      });
 
       if (!docs || docs.length === 0) {
-        const store = await AcademicStore.findOne({ storeKey: "default_academic_store" }).lean();
-        docs = (store?.dailyAttendance || []).filter(a => {
-          if (!a || !a.subject) return false;
-          if (subject && !isSameSubject(a.subject, subject)) return false;
-          if (division && a.division !== division) return false;
-          if (semester && a.semester !== semester) return false;
-          if (targetYear && a.academicYear && a.academicYear !== targetYear) return false;
-          return canFacultySetSubject(req.user, a.subject, a.semester, a.division, targetYear);
+        docs = await fetchAttendanceFallbackFromStore(targetYear, {
+          subject,
+          division,
+          semester,
+          date,
+          isoDate,
+          requireSubject: true,
+          authorizeFacultyRecord: a => canFacultySetSubject(req.user, a.subject, a.semester || getSubjectSemester(a.subject) || "", a.division, targetYear)
         });
       }
 
@@ -4651,19 +7375,29 @@ app.get("/api/attendance", requireAuth(), async (req, res) => {
       if (division) query.division = division;
       if (semester) query.semester = semester;
       if (academicYear) query.academicYear = academicYear;
-      if (studentUsername) query.$or = [{ studentUsername }, { [`records.${studentUsername}`]: { $exists: true } }];
-      if (isoDate || date) query.$or = [{ isoDate: isoDate || date }, { date: date || isoDate }];
+      const andClauses = [];
+      if (studentUsername) {
+        const stuRegex = new RegExp(`^${escapeRegex(studentUsername)}$`, "i");
+        andClauses.push({ $or: [{ studentUsername: stuRegex }, { [`records.${studentUsername}`]: { $exists: true } }] });
+      }
+      if (isoDate || date) {
+        andClauses.push({ $or: [{ isoDate: isoDate || date }, { date: date || isoDate }] });
+      }
+      if (andClauses.length === 1) {
+        query.$or = andClauses[0].$or;
+      } else if (andClauses.length > 1) {
+        query.$and = andClauses;
+      }
 
       let docs = await Attendance.find(query).sort({ date: -1, createdAt: -1 }).lean();
       if (!docs || docs.length === 0) {
-        const store = await AcademicStore.findOne({ storeKey: "default_academic_store" }).lean();
-        docs = (store?.dailyAttendance || []).filter(a => {
-          if (!a) return false;
-          if (subject && !isSameSubject(a.subject, subject)) return false;
-          if (division && a.division !== division) return false;
-          if (semester && a.semester !== semester) return false;
-          if (academicYear && a.academicYear && a.academicYear !== academicYear) return false;
-          return true;
+        docs = await fetchAttendanceFallbackFromStore(academicYear, {
+          subject,
+          division,
+          semester,
+          date,
+          isoDate,
+          studentUsername
         });
       }
 
@@ -5002,6 +7736,101 @@ async function executeSaveAttendanceWrite(ctx, session = null) {
     };
   }
 
+  // Validate every student key in records / studentUsername against authoritative placement & active status
+  const recordKeysToValidate = Array.from(new Set([
+    ...Object.keys(validatedRecords || {}),
+    ...(studentUsername ? [stripHtmlTags(String(studentUsername)).trim()] : [])
+  ].map(k => String(k || "").trim()).filter(Boolean)));
+
+  if (recordKeysToValidate.length > 0) {
+    const dbStuDocs = await User.find({
+      role: "student",
+      usernameLower: { $in: recordKeysToValidate.map(k => k.toLowerCase()) }
+    })
+      .select("username usernameLower status division semester courseYear academicYear officialPlacement placementState")
+      .setOptions(session ? { session } : {})
+      .lean();
+    const stuByLower = new Map(dbStuDocs.map(u => [String(u.usernameLower || u.username || "").trim().toLowerCase(), u]));
+    const normCleanSem = cleanSem.toLowerCase().replace(/[\s_-]+/g, "");
+
+    for (const stuKey of recordKeysToValidate) {
+      const stuDoc = stuByLower.get(stuKey.toLowerCase());
+      if (!stuDoc) {
+        return {
+          earlyResponse: {
+            status: 404,
+            body: {
+              success: false,
+              code: "STUDENT_NOT_FOUND",
+              message: `Attendance save rejected: Student '${stuKey}' was not found.`
+            }
+          }
+        };
+      }
+      if (getEffectiveAccountStatus(stuDoc) !== "active") {
+        return {
+          earlyResponse: {
+            status: 403,
+            body: {
+              success: false,
+              code: "INACTIVE_STUDENT",
+              message: `Attendance save rejected: Student '${stuKey}' is not an active enrolled student.`
+            }
+          }
+        };
+      }
+      const stuScope = placementService.resolveAuthoritativeStudentScope(stuDoc);
+      if (!stuScope.isVerifiedOfficial || !stuScope.division || !stuScope.semester || !stuScope.academicYear) {
+        return {
+          earlyResponse: {
+            status: 403,
+            body: {
+              success: false,
+              code: "OFFICIAL_PLACEMENT_REQUIRED",
+              message: `Attendance save rejected: Student '${stuKey}' does not have verified official placement.`
+            }
+          }
+        };
+      }
+      if (!doesDivisionRuleAllow(cleanDiv, stuScope.division)) {
+        return {
+          earlyResponse: {
+            status: 403,
+            body: {
+              success: false,
+              code: "UNAUTHORIZED_DIVISION",
+              message: `Attendance save rejected: Student '${stuKey}' belongs to official division '${stuScope.division}', not '${cleanDiv}'.`
+            }
+          }
+        };
+      }
+      if (stuScope.semester.trim().toLowerCase().replace(/[\s_-]+/g, "") !== normCleanSem) {
+        return {
+          earlyResponse: {
+            status: 403,
+            body: {
+              success: false,
+              code: "UNAUTHORIZED_SEMESTER",
+              message: `Attendance save rejected: Student '${stuKey}' belongs to official semester '${stuScope.semester}', not '${cleanSem}'.`
+            }
+          }
+        };
+      }
+      if (String(stuScope.academicYear).trim() !== cleanAcademicYear) {
+        return {
+          earlyResponse: {
+            status: 403,
+            body: {
+              success: false,
+              code: "STUDENT_PLACEMENT_MISMATCH",
+              message: `Attendance save rejected: Student '${stuKey}' official placement belongs to academic year '${stuScope.academicYear}', not '${cleanAcademicYear}'.`
+            }
+          }
+        };
+      }
+    }
+  }
+
   // 1. Non-destructive update in dedicated Attendance collection
   // Guaranteed to match ONLY records belonging to the exact target academicYear
   const attDoc = await Attendance.findOneAndUpdate(
@@ -5081,8 +7910,8 @@ async function executeSaveAttendanceWrite(ctx, session = null) {
   }
   store.dailyAttendance = daily;
 
-  // Recalculate student overall percentages
-  recalculateOverallAttendance(daily, store.students, cleanSub);
+  // Recalculate student overall percentages scoped to operational academic year
+  recalculateOverallAttendance(daily, store.students, cleanSub, cleanAcademicYear);
   store.markModified("students");
   store.markModified("dailyAttendance");
 
@@ -5110,7 +7939,8 @@ async function executeSaveAttendanceWrite(ctx, session = null) {
     earlyResponse: null,
     attDoc,
     targetAttId,
-    prevAtt
+    prevAtt,
+    academicYear: cleanAcademicYear
   };
 }
 
@@ -5258,11 +8088,14 @@ async function handleSaveAttendance(req, res) {
       return res.status(outcome.earlyResponse.status).json(outcome.earlyResponse.body);
     }
 
-    const { attDoc, targetAttId, prevAtt } = outcome;
+    const { attDoc, targetAttId, prevAtt, academicYear: savedAttYear } = outcome;
 
     // Prompt 29: Immediate Web Push Notification for Present attendance
     pushService.notifyAttendance({
       subject: cleanSub,
+      division: cleanDiv,
+      semester: cleanSem,
+      academicYear: savedAttYear || attDoc?.academicYear || "",
       date: dateRes.date,
       isoDate: dateRes.isoDate,
       attendanceId: targetAttId,
@@ -5402,7 +8235,7 @@ async function executeDeleteAttendanceWrite({ req, targetId, requestedYear }, se
       d => !d || !(d.academicYear === recYear && (d.id === targetId || d.attendanceId === targetId))
     );
     if (store.students) {
-      recalculateOverallAttendance(store.dailyAttendance, store.students, primaryRecSubject);
+      recalculateOverallAttendance(store.dailyAttendance, store.students, primaryRecSubject, recYear);
       store.markModified("students");
     }
     store.markModified("dailyAttendance");
@@ -5509,6 +8342,151 @@ async function handleDeleteAttendance(req, res) {
   }
 }
 
+// DELETE /api/attendance/subject/:subject (Bulk clear scoped strictly to authorized subject, division(s), and operational year)
+app.delete("/api/attendance/subject/:subject", rateLimitExpensive, requireAuth(["faculty", "admin"]), async (req, res) => {
+  try {
+    if (hasMongoOperators(req.body) || hasMongoOperators(req.query)) {
+      return res.status(400).json({ success: false, message: "MongoDB operators are not permitted." });
+    }
+    const rawSub = req.params?.subject ? stripHtmlTags(String(req.params.subject)).trim() : "";
+    if (!rawSub) {
+      return res.status(400).json({ success: false, message: "Subject is required for clearing attendance logs." });
+    }
+
+    const rawYear = Object.prototype.hasOwnProperty.call(req.query || {}, "academicYear")
+      ? req.query.academicYear
+      : (Object.prototype.hasOwnProperty.call(req.body || {}, "academicYear") ? req.body.academicYear : undefined);
+    if (rawYear !== undefined && (typeof rawYear !== "string" || !stripHtmlTags(rawYear).trim())) {
+      return res.status(400).json({
+        success: false,
+        code: "ACADEMIC_YEAR_REQUIRED",
+        message: "Attendance clear rejected: Explicit 'academicYear' cannot be empty or invalid."
+      });
+    }
+
+    const filterDiv = req.query?.division ? stripHtmlTags(String(req.query.division)).trim() : (req.body?.division ? stripHtmlTags(String(req.body.division)).trim() : "");
+    const filterSem = req.query?.semester ? stripHtmlTags(String(req.query.semester)).trim() : (req.body?.semester ? stripHtmlTags(String(req.body.semester)).trim() : "");
+
+    const outcome = await academicYearService.runWithYearMutationGuard(async () => {
+      const execClear = async (session = null) => {
+        const targetYear = rawYear !== undefined
+          ? stripHtmlTags(String(rawYear)).trim()
+          : (await resolveActiveYearCodeWithSession(session));
+        if (!targetYear) {
+          return { earlyResponse: { status: 400, body: { success: false, code: "ACADEMIC_YEAR_REQUIRED", message: "No active academic year configured." } } };
+        }
+        const yearCheck = await validateAcademicYearOperationalForWrite(targetYear, {
+          session,
+          bumpEpoch: Boolean(session),
+          actionLabel: "Attendance subject clear"
+        });
+        if (!yearCheck.valid) {
+          return { earlyResponse: { status: yearCheck.status, body: { success: false, code: yearCheck.code, message: yearCheck.message } } };
+        }
+        const cleanYear = yearCheck.academicYear;
+
+        if (req.user.role === "faculty") {
+          const baseScope = getFacultyAuthorizedScope(req.user, cleanYear);
+          if (!baseScope.isAuthorized || !baseScope.subjects.some(s => isSameSubject(s, rawSub))) {
+            return { earlyResponse: { status: 403, body: { success: false, code: "UNAUTHORIZED_SUBJECT", message: `Faculty is not authorized for subject '${rawSub}'.` } } };
+          }
+          if (filterDiv || filterSem) {
+            const explicitCheck = validateFacultyAttendanceAuthorization(req.user, rawSub, filterDiv, filterSem, cleanYear, {
+              allowOmittedDivision: !filterDiv,
+              allowOmittedSemester: !filterSem
+            });
+            if (!explicitCheck.authorized) {
+              return { earlyResponse: { status: 403, body: { success: false, code: explicitCheck.code || "FACULTY_UNAUTHORIZED", message: explicitCheck.reason } } };
+            }
+          }
+        }
+
+        const dbLogs = await Attendance.find({ academicYear: cleanYear }).setOptions(session ? { session } : {}).lean();
+        const store = await AcademicStore.findOne({ storeKey: "default_academic_store" }).setOptions(session ? { session } : {});
+
+        const matchesRecord = (rec) => {
+          if (!rec || String(rec.academicYear || "").trim() !== cleanYear) return false;
+          if (!isSameSubject(rec.subject, rawSub)) return false;
+          if (filterDiv && !doesDivisionRuleAllow(filterDiv, rec.division)) return false;
+          if (filterSem && String(rec.semester || "").trim().toLowerCase().replace(/[\s_-]+/g, "") !== filterSem.toLowerCase().replace(/[\s_-]+/g, "")) return false;
+          if (req.user.role === "faculty") {
+            return validateFacultyAttendanceAuthorization(req.user, rec.subject, rec.division, rec.semester, cleanYear).authorized;
+          }
+          return true;
+        };
+
+        const dbToDelete = dbLogs.filter(matchesRecord);
+        const storeDaily = Array.isArray(store?.dailyAttendance) ? store.dailyAttendance : [];
+        const storeToDelete = storeDaily.filter(matchesRecord);
+        const deletedIds = new Set();
+        dbToDelete.forEach(d => { if (d.attendanceId || d.id) deletedIds.add(String(d.attendanceId || d.id)); });
+        storeToDelete.forEach(d => { if (d.attendanceId || d.id) deletedIds.add(String(d.attendanceId || d.id)); });
+
+        if (dbToDelete.length > 0) {
+          await Attendance.deleteMany(
+            { academicYear: cleanYear, _id: { $in: dbToDelete.map(d => d._id) } },
+            session ? { session } : {}
+          );
+        }
+
+        if (store && storeToDelete.length > 0) {
+          store.dailyAttendance = storeDaily.filter(d => !matchesRecord(d));
+          if (store.students) {
+            recalculateOverallAttendance(store.dailyAttendance, store.students, rawSub, cleanYear);
+            store.markModified("students");
+          }
+          store.markModified("dailyAttendance");
+          try {
+            await store.save(session ? { session } : {});
+          } catch (storeErr) {
+            if (!session && dbToDelete.length > 0) {
+              try {
+                await Attendance.insertMany(dbToDelete, { ordered: false });
+              } catch (rbErr) {
+                console.error("[Attendance] Standalone bulk-clear rollback failed:", rbErr.message);
+              }
+            }
+            throw storeErr;
+          }
+        }
+
+        return { earlyResponse: null, deletedCount: Math.max(dbToDelete.length, storeToDelete.length), deletedIds: Array.from(deletedIds), academicYear: cleanYear };
+      };
+
+      if (academicYearService.isTransactionSupported()) {
+        const session = await mongoose.startSession();
+        let txResult = null;
+        try {
+          await session.withTransaction(async () => {
+            txResult = null;
+            txResult = await execClear(session);
+          });
+        } finally {
+          await session.endSession();
+        }
+        return txResult;
+      }
+      return execClear(null);
+    });
+
+    if (outcome?.earlyResponse) {
+      return res.status(outcome.earlyResponse.status).json(outcome.earlyResponse.body);
+    }
+
+    fileSyncService.triggerSync();
+    return res.json({
+      success: true,
+      message: "Attendance logs cleared successfully.",
+      deletedCount: outcome.deletedCount || 0,
+      deletedIds: outcome.deletedIds || [],
+      academicYear: outcome.academicYear
+    });
+  } catch (error) {
+    console.error("Clear attendance logs error:", error);
+    return res.status(500).json({ success: false, message: "Failed to clear attendance logs." });
+  }
+});
+
 app.delete("/api/attendance/:id", rateLimitExpensive, requireAuth(["faculty", "admin"]), handleDeleteAttendance);
 app.delete("/api/attendance", rateLimitExpensive, requireAuth(["faculty", "admin"]), handleDeleteAttendance);
 
@@ -5544,6 +8522,48 @@ function normalizeStoreDivisions(divisions) {
   }
   return defaultDivs;
 }
+
+// Authoritative public institutional subject catalog helper (curriculum metadata only; never exposes private records)
+async function getAuthoritativeInstitutionalSubjects() {
+  const store = await AcademicStore.findOne({ storeKey: "default_academic_store" }).select("subjects").lean();
+  const rawList = store && Array.isArray(store.subjects) ? store.subjects : [];
+  const seen = new Set();
+  const subjects = [];
+  for (const s of rawList) {
+    if (!s || typeof s !== "object") continue;
+    const id = typeof s.id === "string" ? stripHtmlTags(s.id).trim() : "";
+    if (!id) continue;
+    const key = id.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const semester = typeof s.semester === "string" ? stripHtmlTags(s.semester).trim() : "";
+    const courseYear = (typeof s.courseYear === "string" && s.courseYear.trim())
+      ? stripHtmlTags(s.courseYear).trim()
+      : getCourseYearForSemester(semester);
+    subjects.push({
+      id,
+      name: typeof s.name === "string" && s.name.trim() ? stripHtmlTags(s.name).trim() : id,
+      short: typeof s.short === "string" && s.short.trim() ? stripHtmlTags(s.short).trim() : id,
+      semester,
+      courseYear,
+      credits: typeof s.credits === "number" && Number.isFinite(s.credits) ? s.credits : null,
+      icon: typeof s.icon === "string" ? stripHtmlTags(s.icon).trim() : ""
+    });
+  }
+  return { subjects, unavailable: !store || subjects.length === 0 };
+}
+
+// Public read-only endpoint for institutional curriculum subjects (used by Faculty self-registration picker)
+app.get("/api/academic/subjects", async (req, res) => {
+  res.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
+  try {
+    const catalog = await getAuthoritativeInstitutionalSubjects();
+    return res.json({ success: true, subjects: catalog.subjects });
+  } catch (err) {
+    console.error("Get public subjects error:", err);
+    return res.status(500).json({ success: false, message: "Unable to load institutional subjects right now." });
+  }
+});
 
 // Public endpoint for reading class divisions configuration
 app.get("/api/academic/divisions", async (req, res) => {
@@ -5581,80 +8601,153 @@ app.get("/api/academic/data", requireAuth(), async (req, res) => {
 
     const activeYearCode = (await academicYearService.getActiveYearCode()) || "";
 
-    // Student role: SCOPE academic data so student only receives their own private records
+    // Student role: SCOPE academic data strictly by verified official placement and validated academic year
     if (req.user.role === "student") {
       const username = req.user.username;
       const normUsername = String(username).toLowerCase();
-      let studentRec = {};
-      if (store.students && typeof store.students === "object") {
-        for (const [sKey, sVal] of Object.entries(store.students)) {
-          if (String(sKey).toLowerCase() === normUsername) {
-            studentRec = { [sKey]: sVal };
-            break;
+      const stuScope = placementService.resolveAuthoritativeStudentScope(req.user);
+      if (!stuScope.isVerifiedOfficial || !stuScope.division || !stuScope.semester) {
+        return res.json({
+          success: true,
+          placementVerificationRequired: true,
+          data: {
+            students: {},
+            notices: [],
+            timetable: [],
+            timetableHeader: {},
+            customBreakRows: {},
+            assignments: [],
+            notes: [],
+            deletedAssignments: [],
+            dailyAttendance: [],
+            subjectMarksConfig: {},
+            subjects: store.subjects || [],
+            divisions: normalizeStoreDivisions(store.divisions),
+            activeAcademicYear: activeYearCode
           }
-        }
+        });
       }
-      const studentDiv = String(req.user.division || "").trim();
-      const studentSem = String(req.user.semester || "").trim().toLowerCase();
+      const studentDiv = String(stuScope.division).trim();
+      const studentSem = String(stuScope.semester).trim().toLowerCase();
       const isUniversalDiv = (d) => !d || d === "all" || d === "All Divisions" || d === "Both Divisions" || d.toLowerCase() === "all divisions" || d.toLowerCase() === "both divisions";
 
+      const isGraduatedStudent = getEffectiveAccountStatus(req.user) === "graduated";
       const hasYearQuery = req.query && Object.prototype.hasOwnProperty.call(req.query, "academicYear");
       const requestedYear = hasYearQuery ? stripHtmlTags(String(req.query.academicYear || "")).trim() : "";
       if (hasYearQuery && !requestedYear) {
         return res.status(400).json({ success: false, code: "ACADEMIC_YEAR_REQUIRED", message: "Invalid academicYear query parameter." });
       }
-      const targetStudentYear = requestedYear || activeYearCode;
-      let historicalAllowed = !requestedYear || requestedYear === activeYearCode;
-      if (!historicalAllowed && targetStudentYear) {
-        const yrDoc = await academicYearService.getAcademicYearByIdOrCode(targetStudentYear);
-        if (yrDoc) {
-          const stuRegex = new RegExp(`^${escapeRegex(username)}$`, "i");
-          const [mHit, aHit, asgnHit] = await Promise.all([
-            Mark.exists({ academicYear: yrDoc.yearCode, studentUsername: stuRegex }).then(Boolean),
-            Attendance.exists({ academicYear: yrDoc.yearCode, $or: [{ studentUsername: stuRegex }, { [`records.${username}`]: { $exists: true } }] }).then(Boolean),
-            Assignment.exists({ academicYear: yrDoc.yearCode, $or: [{ student: stuRegex }, { "submissions.studentUsername": stuRegex }] }).then(Boolean)
-          ]);
-          historicalAllowed = mHit || aHit || asgnHit || String(req.user.academicYear || "").trim() === yrDoc.yearCode;
+      const targetStudentYear = requestedYear || (isGraduatedStudent ? (req.user.exitAcademicYear || stuScope.academicYear || "") : activeYearCode);
+      let historicalAllowed = !requestedYear && !isGraduatedStudent;
+      if (hasYearQuery) {
+        if (!isGraduatedStudent && activeYearCode && requestedYear === activeYearCode) {
+          historicalAllowed = true;
+        } else {
+          const histCheck = await hasStudentHistoricalYearEntitlement(req.user, requestedYear);
+          historicalAllowed = histCheck.entitled;
+        }
+        if (!historicalAllowed) {
+          return res.status(403).json({
+            success: false,
+            code: "HISTORICAL_YEAR_FORBIDDEN",
+            message: "Access forbidden: You are not authorized to access records for the requested academic year."
+          });
+        }
+      } else if (isGraduatedStudent) {
+        historicalAllowed = Boolean(targetStudentYear);
+      }
+
+      let studentRec = {};
+      if (store.students && typeof store.students === "object") {
+        for (const [sKey, sVal] of Object.entries(store.students)) {
+          if (String(sKey).toLowerCase() === normUsername) {
+            if (hasYearQuery && sVal && typeof sVal === "object" && sVal.marks && typeof sVal.marks === "object") {
+              const filteredMarks = {};
+              for (const [subId, markObj] of Object.entries(sVal.marks)) {
+                if (!markObj || typeof markObj !== "object") continue;
+                const mYear = String(markObj.academicYear || "").trim();
+                if (mYear ? mYear === targetStudentYear : (targetStudentYear === (stuScope.academicYear || req.user.academicYear || activeYearCode))) {
+                  filteredMarks[subId] = markObj;
+                }
+              }
+              studentRec = { [sKey]: { ...sVal, marks: filteredMarks } };
+            } else {
+              studentRec = { [sKey]: sVal };
+            }
+            break;
+          }
         }
       }
 
+      const allowAllStudentBroadcast = !isGraduatedStudent || (hasYearQuery && historicalAllowed && targetStudentYear !== activeYearCode);
+
       const scopedNotices = (store.notices || []).filter(n => {
         if (!n || typeof n !== "object") return false;
+        if (isGraduatedStudent && !hasYearQuery) return false;
         const nYear = String(n.academicYear || "").trim();
         if (!targetStudentYear || !nYear || nYear !== targetStudentYear || !historicalAllowed) return false;
         const tRole = String(n.target || n.targetRole || "all").trim().toLowerCase();
         if (tRole !== "all" && tRole !== "student") return false;
-        const nDiv = String(n.targetDivision || "all").trim();
-        if (!isUniversalDiv(nDiv) && (!studentDiv || nDiv.toLowerCase() !== studentDiv.toLowerCase())) return false;
-        const nSem = String(n.targetSemester || "all").trim().toLowerCase();
-        if (nSem && nSem !== "all" && nSem !== "all semesters" && (!studentSem || nSem !== studentSem)) return false;
+        const isFacultyAuthored = String(n.authorRole || "").trim().toLowerCase() === "faculty";
+        const nDiv = String(n.targetDivision || (isFacultyAuthored ? "" : "all")).trim();
+        const nSemRaw = String(n.targetSemester || (isFacultyAuthored ? "" : "all")).trim();
+        const nSemNorm = nSemRaw.toLowerCase().replace(/[\s_-]+/g, "");
+        if (isFacultyAuthored) {
+          if (!nDiv || !nSemRaw || isUniversalSemesterValue(nSemRaw)) return false;
+          if (!studentSem || nSemNorm !== studentSem.replace(/[\s_-]+/g, "")) return false;
+          if (!studentDiv || !doesDivisionRuleAllow(nDiv, studentDiv)) return false;
+          return true;
+        }
+        if (!isUniversalDiv(nDiv) && (!studentDiv || !doesDivisionRuleAllow(nDiv, studentDiv))) return false;
+        if (nSemRaw && !isUniversalSemesterValue(nSemRaw) && (!studentSem || nSemNorm !== studentSem.replace(/[\s_-]+/g, ""))) return false;
         return true;
       });
 
       const scopedAssignments = (store.assignments || []).filter(a => {
-        if (a.student && a.student.toLowerCase() === normUsername) return true;
+        if (!a || typeof a !== "object") return false;
+        if (a.student && a.student.toLowerCase() === normUsername) {
+          const aYear = String(a.academicYear || "").trim();
+          if (targetStudentYear && aYear && aYear !== targetStudentYear) return false;
+          return true;
+        }
         if (a.student === "all") {
-          if (!isUniversalDiv(a.targetDivision) && studentDiv && a.targetDivision !== studentDiv) return false;
+          if (!allowAllStudentBroadcast) return false;
+          const aYear = String(a.academicYear || "").trim();
+          if (targetStudentYear && aYear && aYear !== targetStudentYear) return false;
+          if (!isUniversalDiv(a.targetDivision) && (!studentDiv || !doesDivisionRuleAllow(a.targetDivision, studentDiv))) return false;
+          const aSem = String(a.semester || "").trim();
+          if (aSem && !isUniversalSemesterValue(aSem) && (!studentSem || aSem.toLowerCase().replace(/[\s_-]+/g, "") !== studentSem.replace(/[\s_-]+/g, ""))) return false;
           return true;
         }
         return false;
       });
 
       const scopedNotes = (store.notes || []).filter(n => {
-        if (isUniversalDiv(n.division) || (studentDiv && n.division === studentDiv)) return true;
+        if (!allowAllStudentBroadcast) return false;
+        if (targetStudentYear && String(n.academicYear || "").trim() && String(n.academicYear).trim() !== targetStudentYear) return false;
+        const nSem = String(n.semester || "").trim();
+        if (nSem && !isUniversalSemesterValue(nSem) && (!studentSem || nSem.toLowerCase().replace(/[\s_-]+/g, "") !== studentSem.replace(/[\s_-]+/g, ""))) return false;
+        if (isUniversalDiv(n.division) || (studentDiv && doesDivisionRuleAllow(n.division, studentDiv))) return true;
         return false;
       });
 
-      // Redact other students' records from daily attendance logs
+      // Redact other students' records from daily attendance logs and require explicit student participation + year/placement match
+      const isCurrentPlacementYear = !hasYearQuery || targetStudentYear === activeYearCode || (stuScope.academicYear && targetStudentYear === stuScope.academicYear);
       const scopedAttendance = (store.dailyAttendance || [])
         .filter(att => {
-          if (!att) return false;
+          if (!att || !historicalAllowed) return false;
           const hasStudentInRecords = att.records && typeof att.records === "object" &&
             Object.keys(att.records).some(k => String(k).toLowerCase() === normUsername);
-          if (hasStudentInRecords) return true;
-          if (att.studentUsername && String(att.studentUsername).toLowerCase() === normUsername) return true;
-          if (studentDiv && att.division && !isUniversalDiv(att.division) && att.division !== studentDiv) return false;
-          if (req.user.semester && att.semester && att.semester !== req.user.semester) return false;
+          const hasDirectStudent = Boolean(att.studentUsername && String(att.studentUsername).toLowerCase() === normUsername);
+          if (!hasStudentInRecords && !hasDirectStudent) return false;
+          if (targetStudentYear) {
+            const attYear = String(att.academicYear || "").trim();
+            if (!attYear || attYear !== targetStudentYear) return false;
+          }
+          if (isCurrentPlacementYear && !isGraduatedStudent) {
+            if (studentDiv && att.division && !isUniversalDiv(att.division) && !doesDivisionRuleAllow(att.division, studentDiv)) return false;
+            if (studentSem && att.semester && String(att.semester).trim().toLowerCase().replace(/[\s_-]+/g, "") !== studentSem.replace(/[\s_-]+/g, "")) return false;
+          }
           return true;
         })
         .map(att => {
@@ -5675,12 +8768,25 @@ app.get("/api/academic/data", requireAuth(), async (req, res) => {
           return logObj;
         });
 
+      const scopedLegacyTimetable = (store.timetable || []).filter(t => {
+        if (!t || typeof t !== "object") return false;
+        if (!historicalAllowed) return false;
+        if (isGraduatedStudent && !hasYearQuery) return false;
+        if (targetStudentYear) {
+          const tYear = String(t.academicYear || "").trim();
+          if (!tYear || tYear !== targetStudentYear) return false;
+        }
+        if (studentDiv && t.division && !isUniversalDiv(t.division) && !doesDivisionRuleAllow(t.division, studentDiv)) return false;
+        if (studentSem && t.semester && String(t.semester).trim().toLowerCase().replace(/[\s_-]+/g, "") !== studentSem.replace(/[\s_-]+/g, "")) return false;
+        return true;
+      });
+
       return res.json({
         success: true,
         data: {
           students: studentRec,
           notices: scopedNotices,
-          timetable: store.timetable || [],
+          timetable: scopedLegacyTimetable,
           timetableHeader: store.timetableHeader || {},
           customBreakRows: store.customBreakRows || {},
           assignments: scopedAssignments,
@@ -5695,29 +8801,162 @@ app.get("/api/academic/data", requireAuth(), async (req, res) => {
       });
     }
 
-    // Faculty role: scope dailyAttendance to authorized subjects & divisions
+    // Faculty role: strictly scope all returned academic data to authorized subjects, divisions, semesters & ownership
     if (req.user.role === "faculty") {
       const targetYear = req.query.academicYear ? stripHtmlTags(String(req.query.academicYear)).trim() : activeYearCode;
       const scope = getFacultyAuthorizedScope(req.user, targetYear);
+      const hasVersionedAllocs = Array.isArray(req.user.facultyAllocations) && req.user.facultyAllocations.length > 0;
+      const facultyUserLower = String(req.user.username || "").trim().toLowerCase();
+
+      const studentUsers = await User.find({ role: "student" })
+        .select("username name division semester courseYear academicYear officialPlacement placementState")
+        .lean();
+      const studentUserMap = new Map(
+        studentUsers.map(u => [String(u.username || "").trim().toLowerCase(), u])
+      );
+
+      const isStudentInFacultyDivScope = (stuDiv, stuSem) => {
+        if (!scope.isAuthorized || !scope.subjects || scope.subjects.length === 0) return false;
+        return scope.subjects.some(sub => {
+          const effSem = stuSem || (!hasVersionedAllocs ? (getSubjectSemester(sub) || "") : "");
+          return validateFacultyAttendanceAuthorization(req.user, sub, stuDiv, effSem, targetYear).authorized;
+        });
+      };
+
+      const facultyStudents = {};
+      for (const [stuUsername, rawStuRec] of Object.entries(store.students || {})) {
+        if (!rawStuRec || typeof rawStuRec !== "object") continue;
+        const dbStu = studentUserMap.get(String(stuUsername).trim().toLowerCase()) || null;
+        const dbStuScope = dbStu ? placementService.resolveAuthoritativeStudentScope(dbStu) : null;
+        if (!dbStuScope || !dbStuScope.isVerifiedOfficial || !dbStuScope.division || !dbStuScope.semester) continue;
+        const stuDiv = dbStuScope.division;
+        const stuSem = dbStuScope.semester;
+        const stuYear = dbStuScope.academicYear || "";
+
+        const scopedMarks = {};
+        if (rawStuRec.marks && typeof rawStuRec.marks === "object") {
+          for (const [subId, markObj] of Object.entries(rawStuRec.marks)) {
+            if (!markObj || typeof markObj !== "object") continue;
+            const effSem = stuSem || (!hasVersionedAllocs ? (getSubjectSemester(subId) || "") : "");
+            const effYear = (markObj.academicYear && String(markObj.academicYear).trim()) || stuYear || targetYear;
+            if (validateFacultyAttendanceAuthorization(req.user, subId, stuDiv, effSem, effYear).authorized) {
+              scopedMarks[subId] = markObj;
+            }
+          }
+        }
+
+        const scopedStuAttendance = {};
+        if (rawStuRec.attendance && typeof rawStuRec.attendance === "object") {
+          for (const [subId, attPct] of Object.entries(rawStuRec.attendance)) {
+            const effSem = stuSem || (!hasVersionedAllocs ? (getSubjectSemester(subId) || "") : "");
+            const effYear = stuYear || targetYear;
+            if (validateFacultyAttendanceAuthorization(req.user, subId, stuDiv, effSem, effYear).authorized) {
+              scopedStuAttendance[subId] = attPct;
+            }
+          }
+        }
+
+        if (Object.keys(scopedMarks).length > 0 || Object.keys(scopedStuAttendance).length > 0) {
+          facultyStudents[stuUsername] = {
+            ...rawStuRec,
+            division: stuDiv || rawStuRec.division,
+            semester: stuSem || rawStuRec.semester,
+            marks: scopedMarks,
+            attendance: scopedStuAttendance
+          };
+        }
+      }
+
       const facultyAttendance = (store.dailyAttendance || []).filter(att => {
         if (!att || !att.subject) return false;
-        return canFacultySetSubject(req.user, att.subject, att.semester, att.division, targetYear);
+        const effSem = att.semester || (!hasVersionedAllocs ? (getSubjectSemester(att.subject) || "") : "");
+        const effYear = att.academicYear || targetYear;
+        return validateFacultyAttendanceAuthorization(req.user, att.subject, att.division, effSem, effYear).authorized;
+      });
+
+      const facultyAssignments = (store.assignments || []).filter(asgn => {
+        if (!asgn || typeof asgn !== "object") return false;
+        const owner = String(asgn.facultyUsername || asgn.authorUsername || asgn.createdBy || "").trim().toLowerCase();
+        const isOwner = Boolean(owner && owner === facultyUserLower);
+        if (!asgn.subject) return isOwner;
+
+        const isSpecificStu = Boolean(asgn.student && String(asgn.student).trim().toLowerCase() !== "all");
+        const targetStu = isSpecificStu
+          ? studentUserMap.get(String(asgn.student).trim().toLowerCase()) || null
+          : null;
+        const targetStuScope = targetStu ? placementService.resolveAuthoritativeStudentScope(targetStu) : null;
+        if (isSpecificStu && (!targetStuScope || !targetStuScope.isVerifiedOfficial)) {
+          return false;
+        }
+        const effDiv = (targetStuScope && targetStuScope.division) || asgn.targetDivision || asgn.division || "";
+        const effSem = (targetStuScope && targetStuScope.semester) || asgn.semester || (!hasVersionedAllocs ? (getSubjectSemester(asgn.subject) || "") : "");
+        const effYear = asgn.academicYear || targetYear;
+        const scopeOk = validateFacultyAttendanceAuthorization(req.user, asgn.subject, effDiv, effSem, effYear).authorized;
+        return scopeOk || (isOwner && (!effDiv || isStudentInFacultyDivScope(effDiv, effSem)));
+      });
+
+      const facultyNotes = (store.notes || []).filter(note => {
+        if (!note || typeof note !== "object") return false;
+        const owner = String(note.uploadedBy || note.authorUsername || "").trim().toLowerCase();
+        const isOwner = Boolean(owner && owner === facultyUserLower);
+        if (!note.subject) return isOwner;
+
+        const effDiv = note.division || "";
+        const effSem = note.semester || (!hasVersionedAllocs ? (getSubjectSemester(note.subject) || "") : "");
+        const effYear = note.academicYear || targetYear;
+        return validateFacultyAttendanceAuthorization(req.user, note.subject, effDiv, effSem, effYear).authorized;
+      });
+
+      const facultyNotices = (store.notices || []).filter(n => {
+        if (!n || typeof n !== "object") return false;
+        if (targetYear && String(n.academicYear || "").trim() !== targetYear) return false;
+        const tgt = String(n.target || "all").trim().toLowerCase();
+        const owner = String(n.authorUsername || n.postedBy || "").trim().toLowerCase();
+        if (owner && owner === facultyUserLower) return true;
+        return tgt === "all" || tgt === "faculty";
+      });
+
+      const facultySubjectMarksConfig = {};
+      if (scope.isAuthorized && Array.isArray(scope.subjects)) {
+        for (const [cfgSub, cfgVal] of Object.entries(store.subjectMarksConfig || {})) {
+          if (scope.subjects.some(s => isSameSubject(s, cfgSub))) {
+            facultySubjectMarksConfig[cfgSub] = cfgVal;
+          }
+        }
+      }
+
+      const facultyTimetable = (store.timetable || []).filter(t => {
+        if (!t || typeof t !== "object") return false;
+        if (!t.subject) return false;
+        if (!scope.isAuthorized || !scope.subjects.some(s => isSameSubject(s, t.subject))) return false;
+        return isFacultyAuthorizedForTimetable(req.user, t.semester, t.division, t.academicYear || targetYear);
+      });
+
+      const facultyDeletedAssignments = (store.deletedAssignments || []).filter(key => {
+        const strKey = String(key || "");
+        if (!strKey.includes("___")) return false;
+        const stuPart = strKey.split("___")[0].trim().toLowerCase();
+        const dbStu = studentUserMap.get(stuPart);
+        if (!dbStu) return false;
+        const dbStuScope = placementService.resolveAuthoritativeStudentScope(dbStu);
+        if (!dbStuScope.isVerifiedOfficial) return false;
+        return isStudentInFacultyDivScope(dbStuScope.division || "", dbStuScope.semester || "");
       });
 
       return res.json({
         success: true,
         data: {
-          students: store.students || {},
-          notices: store.notices || [],
-          timetable: store.timetable || [],
+          students: facultyStudents,
+          notices: facultyNotices,
+          timetable: facultyTimetable,
           timetableHeader: store.timetableHeader || {},
           customBreakRows: store.customBreakRows || {},
-          assignments: store.assignments || [],
-          notes: store.notes || [],
-          deletedAssignments: store.deletedAssignments || [],
-          deletedDailyAttendance: store.deletedDailyAttendance || [],
+          assignments: facultyAssignments,
+          notes: facultyNotes,
+          deletedAssignments: facultyDeletedAssignments,
+          deletedDailyAttendance: [],
           dailyAttendance: facultyAttendance,
-          subjectMarksConfig: store.subjectMarksConfig || {},
+          subjectMarksConfig: facultySubjectMarksConfig,
           subjects: store.subjects || [],
           divisions: normalizeStoreDivisions(store.divisions),
           activeAcademicYear: activeYearCode
@@ -5937,11 +9176,18 @@ async function syncCollectionsFromAcademicData(payload = {}, options = {}) {
                   continue;
                 }
                 const markId = `${markAcademicYear}_${username}_${subId}`;
-                const totalVal = typeof m.total === "number" ? m.total : (
-                  (typeof m.internal1 === "number" ? m.internal1 : 0) +
-                  (typeof m.internal2 === "number" ? m.internal2 : 0) +
-                  (typeof m.assignment === "number" ? m.assignment : 0)
-                );
+                const hasNumericMarkComponent =
+                  typeof m.internal1 === "number" ||
+                  typeof m.internal2 === "number" ||
+                  typeof m.assignment === "number" ||
+                  typeof m.final === "number";
+                const totalVal = hasNumericMarkComponent
+                  ? (typeof m.total === "number" ? m.total : (
+                      (typeof m.internal1 === "number" ? m.internal1 : 0) +
+                      (typeof m.internal2 === "number" ? m.internal2 : 0) +
+                      (typeof m.assignment === "number" ? m.assignment : 0)
+                    ))
+                  : null;
                 markOps.push({
                   updateOne: {
                     filter: { markId, academicYear: markAcademicYear, studentUsername: username, subject: subId },
@@ -6163,10 +9409,90 @@ async function prepareAndValidateAcademicSync(req, payload, existingStore, sessi
     }
   }
 
+  // 0.5 Subject CIE Marks Configuration (validate BEFORE marks so authoritative max marks apply in same sync)
+  const mergedSubjectMarksConfig = { ...(existingStore?.subjectMarksConfig || {}) };
+  if (Object.prototype.hasOwnProperty.call(payload, "subjectMarksConfig") && payload.subjectMarksConfig !== undefined) {
+    if (!payload.subjectMarksConfig || typeof payload.subjectMarksConfig !== "object" || Array.isArray(payload.subjectMarksConfig) || hasMongoOperators(payload.subjectMarksConfig)) {
+      return makeSyncRejection(400, "INVALID_MARKS_CONFIG", "Invalid subjectMarksConfig payload: Expected a plain object.");
+    }
+
+    const configEntries = Object.entries(payload.subjectMarksConfig);
+    let facultyConfigScope = null;
+    if (req.user.role === "faculty" && configEntries.length > 0) {
+      facultyConfigScope = getFacultyAuthorizedScope(req.user, defaultAcademicYear);
+      if (!facultyConfigScope.isAuthorized) {
+        return makeSyncRejection(403, facultyConfigScope.code || "FACULTY_UNAUTHORIZED", facultyConfigScope.reason || "Faculty is not authorized for the target academic year.");
+      }
+    }
+
+    for (const [cfgSubId, rawCfg] of configEntries) {
+      const cleanCfgSub = stripHtmlTags(String(cfgSubId || "")).trim();
+      if (!cleanCfgSub || !rawCfg || typeof rawCfg !== "object" || Array.isArray(rawCfg) || hasMongoOperators(rawCfg)) {
+        return makeSyncRejection(400, "INVALID_MARKS_CONFIG", `Invalid marks configuration entry for subject '${cfgSubId}'.`);
+      }
+
+      if (req.user.role === "faculty") {
+        const isAllowedCfgSub = facultyConfigScope.subjects.some(assigned => isSameSubject(assigned, cleanCfgSub));
+        if (!isAllowedCfgSub) {
+          return makeSyncRejection(
+            403,
+            "FACULTY_UNAUTHORIZED",
+            `Forbidden: Faculty cannot modify marks configuration for unassigned subject '${cleanCfgSub}'.`
+          );
+        }
+      }
+
+      const prevCfg = mergedSubjectMarksConfig[cfgSubId] || {};
+      const m1 = Object.prototype.hasOwnProperty.call(rawCfg, "maxInternal1") ? rawCfg.maxInternal1 : (prevCfg.maxInternal1 ?? 20);
+      const m2 = Object.prototype.hasOwnProperty.call(rawCfg, "maxInternal2") ? rawCfg.maxInternal2 : (prevCfg.maxInternal2 ?? 20);
+      if (typeof m1 !== "number" || !Number.isInteger(m1) || (m1 !== 20 && m1 !== 40)) {
+        return makeSyncRejection(400, "INVALID_MARKS_CONFIG", `Invalid maxInternal1 for '${cleanCfgSub}': Permitted values are 20 or 40.`);
+      }
+      if (typeof m2 !== "number" || !Number.isInteger(m2) || (m2 !== 20 && m2 !== 40)) {
+        return makeSyncRejection(400, "INVALID_MARKS_CONFIG", `Invalid maxInternal2 for '${cleanCfgSub}': Permitted values are 20 or 40.`);
+      }
+
+      if (Object.prototype.hasOwnProperty.call(rawCfg, "maxAssignment") && rawCfg.maxAssignment !== undefined && rawCfg.maxAssignment !== null) {
+        if (typeof rawCfg.maxAssignment !== "number" || !Number.isInteger(rawCfg.maxAssignment) || rawCfg.maxAssignment !== 10) {
+          return makeSyncRejection(400, "INVALID_MARKS_CONFIG", `Invalid maxAssignment for '${cleanCfgSub}': Assignment maximum is fixed at 10.`);
+        }
+      }
+      if (Object.prototype.hasOwnProperty.call(rawCfg, "maxFinal") && rawCfg.maxFinal !== undefined && rawCfg.maxFinal !== null) {
+        return makeSyncRejection(400, "INVALID_MARKS_CONFIG", `Cannot set maxFinal for '${cleanCfgSub}': No authoritative final-marks policy is defined.`);
+      }
+
+      mergedSubjectMarksConfig[cfgSubId] = {
+        maxInternal1: m1,
+        maxInternal2: m2,
+        maxAssignment: 10
+      };
+    }
+    update.subjectMarksConfig = mergedSubjectMarksConfig;
+  }
+
+  function resolveAuthoritativeSubjectMarksConfig(subId) {
+    let matchedCfg = mergedSubjectMarksConfig[subId];
+    if (!matchedCfg) {
+      const matchedKey = Object.keys(mergedSubjectMarksConfig).find(k => isSameSubject(k, subId));
+      if (matchedKey) matchedCfg = mergedSubjectMarksConfig[matchedKey];
+    }
+    return {
+      maxInternal1: Number(matchedCfg?.maxInternal1) === 40 ? 40 : 20,
+      maxInternal2: Number(matchedCfg?.maxInternal2) === 40 ? 40 : 20,
+      maxAssignment: 10
+    };
+  }
+
   // 1. Per-student & CIE Marks validation (all subjects/years fail-closed for BOTH faculty & admin)
   let stagedStudents = null;
   if (payload.students && typeof payload.students === "object") {
     const mergedStudents = { ...(existingStore?.students || {}) };
+    const payloadStudentKeys = Object.keys(payload.students);
+    const dbStudentDocs = payloadStudentKeys.length > 0
+      ? await User.find({ role: "student", username: { $in: payloadStudentKeys } }).setOptions(session ? { session } : {}).lean()
+      : [];
+    const dbStudentMap = new Map(dbStudentDocs.map(u => [u.username, u]));
+
     for (const [studentKey, studentData] of Object.entries(payload.students)) {
       if (!studentData || typeof studentData !== "object") {
         return makeSyncRejection(400, "INVALID_STUDENT_RECORD", `Invalid student entry '${studentKey}' in sync payload.`);
@@ -6175,6 +9501,7 @@ async function prepareAndValidateAcademicSync(req, payload, existingStore, sessi
         return makeSyncRejection(400, "INVALID_PAYLOAD", "MongoDB operators are not permitted in student records.");
       }
       const existingStudent = mergedStudents[studentKey] || { marks: {}, attendance: {} };
+      const dbStudent = dbStudentMap.get(studentKey) || null;
       const updatedStudent = {
         ...existingStudent,
         marks: existingStudent.marks && typeof existingStudent.marks === "object" ? { ...existingStudent.marks } : {},
@@ -6190,6 +9517,7 @@ async function prepareAndValidateAcademicSync(req, payload, existingStore, sessi
         ? stripHtmlTags(String(studentData.academicYear)).trim()
         : defaultAcademicYear;
 
+      let facStuScope = null;
       if (req.user.role === "admin") {
         for (const [prop, val] of Object.entries(studentData)) {
           if (prop !== "marks") {
@@ -6197,15 +9525,39 @@ async function prepareAndValidateAcademicSync(req, payload, existingStore, sessi
           }
         }
       } else {
+        if (!dbStudent) {
+          return makeSyncRejection(404, "STUDENT_NOT_FOUND", `Student '${studentKey}' was not found.`);
+        }
+        facStuScope = placementService.resolveAuthoritativeStudentScope(dbStudent);
+        if (!facStuScope.isVerifiedOfficial || !facStuScope.division || !facStuScope.semester) {
+          return makeSyncRejection(403, "OFFICIAL_PLACEMENT_REQUIRED", `Student '${studentKey}' does not have verified official academic placement.`);
+        }
+        // Faculty must not spoof a student's division or semester to bypass isolation
+        if (studentData.division) {
+          if (String(studentData.division).trim().toLowerCase() !== String(facStuScope.division).trim().toLowerCase()) {
+            return makeSyncRejection(403, "UNAUTHORIZED_DIVISION", `Division mismatch for student '${studentKey}': Cannot override authoritative student division.`);
+          }
+        }
+        if (studentData.semester) {
+          const normPayloadSem = String(studentData.semester).trim().toLowerCase().replace(/[\s_-]+/g, "");
+          const normDbSem = String(facStuScope.semester).trim().toLowerCase().replace(/[\s_-]+/g, "");
+          if (normPayloadSem && normDbSem && normPayloadSem !== normDbSem) {
+            return makeSyncRejection(403, "UNAUTHORIZED_SEMESTER", `Semester mismatch for student '${studentKey}': Cannot override authoritative student semester.`);
+          }
+        }
         if (!updatedStudent.name && studentData.name) updatedStudent.name = stripHtmlTags(String(studentData.name));
-        if (!updatedStudent.division && studentData.division) updatedStudent.division = stripHtmlTags(String(studentData.division));
+        updatedStudent.division = facStuScope.division;
+        updatedStudent.semester = facStuScope.semester;
       }
 
       if (studentData.marks && typeof studentData.marks === "object") {
         updatedStudent.marks = { ...(existingStudent.marks || {}) };
         const stagedMarks = {};
         for (const [subId, markVal] of Object.entries(studentData.marks)) {
-          if (!markVal || typeof markVal !== "object") continue;
+          if (markVal === null || markVal === undefined) continue;
+          if (typeof markVal !== "object" || Array.isArray(markVal) || hasMongoOperators(markVal)) {
+            return makeSyncRejection(400, "INVALID_MARKS", `Malformed marks entry for '${subId}'.`);
+          }
 
           if (Object.prototype.hasOwnProperty.call(markVal, "academicYear")) {
             if (typeof markVal.academicYear !== "string" || !markVal.academicYear.trim()) {
@@ -6219,43 +9571,94 @@ async function prepareAndValidateAcademicSync(req, payload, existingStore, sessi
           const markYearCheck = await requireOperationalYear(rawMarkYear, "Academic marks sync");
           if (!markYearCheck.ok) return markYearCheck.rejection;
 
-          const numericFields = ["internal1", "internal2", "assignment", "final"];
-          for (const nf of numericFields) {
-            if (typeof markVal[nf] === "number" && (Number.isNaN(markVal[nf]) || markVal[nf] < 0)) {
-              return makeSyncRejection(400, "INVALID_MARKS", `Invalid negative or NaN score for '${subId}' (${nf}).`);
+          const authCfg = resolveAuthoritativeSubjectMarksConfig(subId);
+          const prevMark = existingStudent.marks && existingStudent.marks[subId] && typeof existingStudent.marks[subId] === "object"
+            ? existingStudent.marks[subId]
+            : null;
+
+          const cieFields = ["internal1", "internal2", "assignment"];
+          for (const nf of cieFields) {
+            if (markVal[nf] !== undefined && markVal[nf] !== null) {
+              if (typeof markVal[nf] !== "number" || !Number.isFinite(markVal[nf]) || markVal[nf] < 0) {
+                return makeSyncRejection(400, "INVALID_MARKS", `Invalid negative, non-numeric, or malformed score for '${subId}' (${nf}).`);
+              }
             }
           }
-          if (typeof markVal.internal1 === "number" && typeof markVal.maxInternal1 === "number" && markVal.internal1 > markVal.maxInternal1) {
-            return makeSyncRejection(400, "INVALID_MARKS", `Marks for '${subId}' internal1 exceed configured maximum.`);
+          if (typeof markVal.internal1 === "number" && markVal.internal1 > authCfg.maxInternal1) {
+            return makeSyncRejection(400, "INVALID_MARKS", `Marks for '${subId}' internal1 (${markVal.internal1}) exceed authoritative maximum (${authCfg.maxInternal1}).`);
           }
-          if (typeof markVal.internal2 === "number" && typeof markVal.maxInternal2 === "number" && markVal.internal2 > markVal.maxInternal2) {
-            return makeSyncRejection(400, "INVALID_MARKS", `Marks for '${subId}' internal2 exceed configured maximum.`);
+          if (typeof markVal.internal2 === "number" && markVal.internal2 > authCfg.maxInternal2) {
+            return makeSyncRejection(400, "INVALID_MARKS", `Marks for '${subId}' internal2 (${markVal.internal2}) exceed authoritative maximum (${authCfg.maxInternal2}).`);
           }
-          if (typeof markVal.assignment === "number" && typeof markVal.maxAssignment === "number" && markVal.assignment > markVal.maxAssignment) {
-            return makeSyncRejection(400, "INVALID_MARKS", `Marks for '${subId}' assignment exceed configured maximum.`);
+          if (typeof markVal.assignment === "number" && markVal.assignment > authCfg.maxAssignment) {
+            return makeSyncRejection(400, "INVALID_MARKS", `Marks for '${subId}' assignment (${markVal.assignment}) exceed authoritative maximum (${authCfg.maxAssignment}).`);
+          }
+
+          // Final marks policy guard: do not invent an arbitrary cap; reject newly submitted or modified final marks
+          if (markVal.final !== undefined && markVal.final !== null) {
+            if (typeof markVal.final !== "number" || !Number.isFinite(markVal.final) || markVal.final < 0) {
+              return makeSyncRejection(400, "INVALID_MARKS", `Invalid negative, non-numeric, or malformed score for '${subId}' (final).`);
+            }
+            const prevFinal = prevMark && typeof prevMark.final === "number" ? prevMark.final : null;
+            if (prevFinal === null || markVal.final !== prevFinal) {
+              return makeSyncRejection(
+                400,
+                "FINAL_MARKS_POLICY_UNDEFINED",
+                `Marks rejected for '${subId}': CampusSphere enforces CIE components only; no authoritative final examination maximum policy is defined.`
+              );
+            }
+          }
+
+          const hasAnyNumericComponent =
+            typeof markVal.internal1 === "number" ||
+            typeof markVal.internal2 === "number" ||
+            typeof markVal.assignment === "number" ||
+            typeof markVal.final === "number";
+
+          if (markVal.total !== undefined && markVal.total !== null) {
+            if (typeof markVal.total !== "number" || !Number.isFinite(markVal.total) || markVal.total < 0) {
+              return makeSyncRejection(400, "INVALID_MARKS", `Invalid total score for '${subId}'.`);
+            }
+            const cieLimit = authCfg.maxInternal1 + authCfg.maxInternal2 + authCfg.maxAssignment;
+            if ((markVal.final === undefined || markVal.final === null) && markVal.total > cieLimit) {
+              return makeSyncRejection(400, "INVALID_MARKS", `Total CIE score (${markVal.total}) for '${subId}' exceeds authoritative limit (${cieLimit}).`);
+            }
           }
 
           if (req.user.role === "faculty") {
+            const trustedDiv = facStuScope.division;
+            const trustedSem = facStuScope.semester;
             const subAuth = validateFacultyAttendanceAuthorization(
               req.user,
               subId,
-              studentData.division || updatedStudent.division,
-              studentData.semester || updatedStudent.semester,
+              trustedDiv,
+              trustedSem,
               markYearCheck.academicYear
             );
             if (!subAuth.authorized) {
               return makeSyncRejection(
                 403,
                 subAuth.code || "FACULTY_UNAUTHORIZED",
-                `Unauthorized: Faculty cannot modify marks for unassigned subject '${subId}'. ${subAuth.reason}`
+                `Unauthorized: Faculty cannot modify marks for subject '${subId}'. ${subAuth.reason}`
               );
             }
           }
 
-          updatedStudent.marks[subId] = {
+          const sanitizedMark = {
             ...markVal,
+            internal1: typeof markVal.internal1 === "number" ? markVal.internal1 : null,
+            internal2: typeof markVal.internal2 === "number" ? markVal.internal2 : null,
+            assignment: typeof markVal.assignment === "number" ? markVal.assignment : null,
+            final: typeof markVal.final === "number" ? markVal.final : null,
+            maxInternal1: authCfg.maxInternal1,
+            maxInternal2: authCfg.maxInternal2,
+            maxAssignment: authCfg.maxAssignment,
             academicYear: markYearCheck.academicYear
           };
+          if (!hasAnyNumericComponent) {
+            sanitizedMark.total = null;
+          }
+          updatedStudent.marks[subId] = sanitizedMark;
           stagedMarks[subId] = updatedStudent.marks[subId];
         }
         if (Object.keys(stagedMarks).length > 0) {
@@ -6404,6 +9807,18 @@ async function prepareAndValidateAcademicSync(req, payload, existingStore, sessi
 
       const resolvedNoticeId = getDeterministicNoticeId(rawNotice, idx);
       const effectiveAuthorRole = req.user.role === "admin" ? (rawNotice.authorRole || "admin") : "faculty";
+      const noticeTargetCheck = resolveAndValidateNoticeTargeting(req.user, rawNotice, effectiveNoticeYear, existingStore?.divisions);
+      if (!noticeTargetCheck.valid) {
+        return makeSyncRejection(noticeTargetCheck.status, noticeTargetCheck.code, noticeTargetCheck.message);
+      }
+      const noticeAttCheck = validateIncomingAttachmentField(rawNotice.fileData, rawNotice.fileName);
+      if (!noticeAttCheck.valid) {
+        return makeSyncRejection(noticeAttCheck.status, noticeAttCheck.code, noticeAttCheck.message);
+      }
+      if (noticeAttCheck.prepared) {
+        pendingAttachmentWrites.push(noticeAttCheck.prepared);
+      }
+
       const canonicalAuthorUser = req.user.role === "faculty"
         ? req.user.username
         : (stripHtmlTags(rawNotice.authorUsername || rawNotice.postedBy || req.user.username).trim() || req.user.username);
@@ -6418,6 +9833,14 @@ async function prepareAndValidateAcademicSync(req, payload, existingStore, sessi
         title: stripHtmlTags(rawNotice.title),
         text: stripHtmlTags(rawNotice.text),
         content: stripHtmlTags(rawNotice.content || rawNotice.text),
+        target: noticeTargetCheck.target,
+        targetRole: noticeTargetCheck.targetRole,
+        targetDivision: noticeTargetCheck.targetDivision,
+        targetSemester: noticeTargetCheck.targetSemester,
+        ...(noticeTargetCheck.subject ? { subject: noticeTargetCheck.subject } : {}),
+        fileName: noticeAttCheck.fileName,
+        fileData: noticeAttCheck.fileData,
+        ...(noticeAttCheck.prepared ? { attachmentPath: noticeAttCheck.prepared.filename } : {}),
         author: canonicalDisplayName,
         authorName: canonicalDisplayName,
         postedByName: canonicalDisplayName,
@@ -6798,12 +10221,54 @@ async function prepareAndValidateAcademicSync(req, payload, existingStore, sessi
       }
 
       if (req.user.role === "faculty") {
-        const authCheck = validateFacultyAttendanceAuthorization(req.user, raw.subject, raw.division, raw.semester, asgnYearCheck.academicYear);
+        const hasVersionedAllocs = Array.isArray(req.user.facultyAllocations) && req.user.facultyAllocations.length > 0;
+        const targetDivRaw = raw.targetDivision !== undefined && raw.targetDivision !== null ? String(raw.targetDivision).trim() : "";
+        const bodyDivRaw = raw.division !== undefined && raw.division !== null ? String(raw.division).trim() : "";
+
+        // Reject conflicting division & targetDivision fields
+        if (targetDivRaw && bodyDivRaw) {
+          const normTarget = targetDivRaw.toLowerCase().replace(/^(?:division|div)\.?\s*/i, "").trim();
+          const normBody = bodyDivRaw.toLowerCase().replace(/^(?:division|div)\.?\s*/i, "").trim();
+          if (normTarget !== normBody) {
+            return makeSyncRejection(403, "UNAUTHORIZED_DIVISION", "Conflicting division and targetDivision values in assignment payload.");
+          }
+        }
+
+        let resolvedAsgnDiv = targetDivRaw || bodyDivRaw;
+        let resolvedAsgnSem = raw.semester ? String(raw.semester).trim() : "";
+
+        // Validate specific student target against authoritative official placement (never mutable division/semester)
+        if (raw.student && String(raw.student).trim().toLowerCase() !== "all") {
+          const targetStuUser = await User.findOne({ role: "student", username: String(raw.student).trim() })
+            .setOptions(session ? { session } : {})
+            .lean();
+          if (!targetStuUser) {
+            return makeSyncRejection(404, "STUDENT_NOT_FOUND", `Assignment target student '${raw.student}' was not found.`);
+          }
+          const targetScope = placementService.resolveAuthoritativeStudentScope(targetStuUser);
+          if (!targetScope.isVerifiedOfficial || !targetScope.division || !targetScope.semester) {
+            return makeSyncRejection(403, "OFFICIAL_PLACEMENT_REQUIRED", `Assignment target student '${raw.student}' does not have verified official placement.`);
+          }
+          if (resolvedAsgnDiv && !isUniversalDivisionValue(resolvedAsgnDiv) && !doesDivisionRuleAllow(resolvedAsgnDiv, targetScope.division)) {
+            return makeSyncRejection(403, "UNAUTHORIZED_DIVISION", `Assignment target student '${raw.student}' belongs to official division '${targetScope.division}', not '${resolvedAsgnDiv}'.`);
+          }
+          if (resolvedAsgnSem && resolvedAsgnSem.toLowerCase().replace(/[\s_-]+/g, "") !== targetScope.semester.toLowerCase().replace(/[\s_-]+/g, "")) {
+            return makeSyncRejection(403, "UNAUTHORIZED_SEMESTER", `Assignment target student '${raw.student}' belongs to official semester '${targetScope.semester}', not '${resolvedAsgnSem}'.`);
+          }
+          resolvedAsgnDiv = targetScope.division;
+          resolvedAsgnSem = targetScope.semester;
+        }
+
+        if (!resolvedAsgnSem && !hasVersionedAllocs) {
+          resolvedAsgnSem = getSubjectSemester(raw.subject) || "";
+        }
+
+        const authCheck = validateFacultyAttendanceAuthorization(req.user, raw.subject, resolvedAsgnDiv, resolvedAsgnSem, asgnYearCheck.academicYear);
         if (!authCheck.authorized) {
           return makeSyncRejection(
             403,
             authCheck.code || "FACULTY_UNAUTHORIZED",
-            `Unauthorized: Faculty cannot create/modify assignments for unassigned subject '${raw.subject}'. ${authCheck.reason}`
+            `Unauthorized: Faculty cannot create/modify assignments for unassigned scope '${raw.subject}'. ${authCheck.reason}`
           );
         }
         // Fail closed on missing authorship fields for faculty overwrites
@@ -6825,16 +10290,18 @@ async function prepareAndValidateAcademicSync(req, payload, existingStore, sessi
         fileName: stripHtmlTags(raw.fileName),
         academicYear: asgnYearCheck.academicYear
       };
-      if (cleanEntry.fileData && String(cleanEntry.fileData).startsWith("data:")) {
-        const prepared = prepareAttachmentDataUrl(cleanEntry.fileData, cleanEntry.fileName);
-        if (prepared) {
-          pendingAttachmentWrites.push(prepared);
-          cleanEntry.fileData = prepared.url;
-          cleanEntry.attachmentPath = prepared.filename;
-        } else {
-          delete cleanEntry.fileData;
-        }
+      const asgnAttCheck = validateIncomingAttachmentField(cleanEntry.fileData, cleanEntry.fileName);
+      if (!asgnAttCheck.valid) {
+        return makeSyncRejection(asgnAttCheck.status, asgnAttCheck.code, asgnAttCheck.message);
       }
+      if (asgnAttCheck.prepared) {
+        pendingAttachmentWrites.push(asgnAttCheck.prepared);
+        cleanEntry.fileData = asgnAttCheck.fileData;
+        cleanEntry.attachmentPath = asgnAttCheck.prepared.filename;
+      } else {
+        cleanEntry.fileData = asgnAttCheck.fileData;
+      }
+      cleanEntry.fileName = asgnAttCheck.fileName;
       stagedAssignments.push(cleanEntry);
       asgnMap.set(`${asgnYearCheck.academicYear}::${cleanEntry.id}_${cleanEntry.student || ""}`, cleanEntry);
     }
@@ -6888,7 +10355,21 @@ async function prepareAndValidateAcademicSync(req, payload, existingStore, sessi
 
           for (const m of matched) {
             if (req.user.role === "faculty") {
-              const aCheck = validateFacultyAttendanceAuthorization(req.user, m.subject, m.division, m.semester, yCheck.academicYear);
+              let effDiv = m.targetDivision || m.division || "";
+              let effSem = m.semester || getSubjectSemester(m.subject) || "";
+              if (m.student && String(m.student).trim().toLowerCase() !== "all") {
+                const targetStu = await User.findOne({ role: "student", usernameLower: String(m.student).trim().toLowerCase() })
+                  .select("username division semester courseYear academicYear officialPlacement placementState")
+                  .setOptions(session ? { session } : {})
+                  .lean();
+                const tScope = targetStu ? placementService.resolveAuthoritativeStudentScope(targetStu) : null;
+                if (!tScope || !tScope.isVerifiedOfficial) {
+                  return makeSyncRejection(403, "OFFICIAL_PLACEMENT_REQUIRED", `Cannot delete assignment '${k}': Target student '${m.student}' lacks verified official placement.`);
+                }
+                effDiv = tScope.division;
+                effSem = tScope.semester;
+              }
+              const aCheck = validateFacultyAttendanceAuthorization(req.user, m.subject, effDiv, effSem, yCheck.academicYear);
               if (!aCheck.authorized) return makeSyncRejection(403, aCheck.code || "FACULTY_UNAUTHORIZED", aCheck.reason);
               const owner = String(m.facultyUsername || m.authorUsername || m.createdBy || "").trim().toLowerCase();
               if (!owner || owner !== req.user.username.toLowerCase()) {
@@ -7018,12 +10499,15 @@ async function prepareAndValidateAcademicSync(req, payload, existingStore, sessi
       }
 
       if (req.user.role === "faculty") {
-        const authCheck = validateFacultyAttendanceAuthorization(req.user, raw.subject, raw.division, raw.semester, noteYearCheck.academicYear);
+        const hasVersionedAllocs = Array.isArray(req.user.facultyAllocations) && req.user.facultyAllocations.length > 0;
+        const resolvedNoteDiv = raw.division ? String(raw.division).trim() : "";
+        const resolvedNoteSem = raw.semester ? String(raw.semester).trim() : (!hasVersionedAllocs ? (getSubjectSemester(raw.subject) || "") : "");
+        const authCheck = validateFacultyAttendanceAuthorization(req.user, raw.subject, resolvedNoteDiv, resolvedNoteSem, noteYearCheck.academicYear);
         if (!authCheck.authorized) {
           return makeSyncRejection(
             403,
             authCheck.code || "FACULTY_UNAUTHORIZED",
-            `Unauthorized: Faculty cannot create/modify notes for unassigned subject '${raw.subject}'. ${authCheck.reason}`
+            `Unauthorized: Faculty cannot create/modify notes for unassigned scope '${raw.subject}'. ${authCheck.reason}`
           );
         }
         // Fail closed on missing authorship fields for faculty overwrites
@@ -7045,16 +10529,18 @@ async function prepareAndValidateAcademicSync(req, payload, existingStore, sessi
         uploadedByName: stripHtmlTags(raw.uploadedByName),
         academicYear: noteYearCheck.academicYear
       };
-      if (cleanNote.fileData && String(cleanNote.fileData).startsWith("data:")) {
-        const prepared = prepareAttachmentDataUrl(cleanNote.fileData, cleanNote.fileName);
-        if (prepared) {
-          pendingAttachmentWrites.push(prepared);
-          cleanNote.fileData = prepared.url;
-          cleanNote.attachmentPath = prepared.filename;
-        } else {
-          delete cleanNote.fileData;
-        }
+      const noteAttCheck = validateIncomingAttachmentField(cleanNote.fileData, cleanNote.fileName);
+      if (!noteAttCheck.valid) {
+        return makeSyncRejection(noteAttCheck.status, noteAttCheck.code, noteAttCheck.message);
       }
+      if (noteAttCheck.prepared) {
+        pendingAttachmentWrites.push(noteAttCheck.prepared);
+        cleanNote.fileData = noteAttCheck.fileData;
+        cleanNote.attachmentPath = noteAttCheck.prepared.filename;
+      } else {
+        cleanNote.fileData = noteAttCheck.fileData;
+      }
+      cleanNote.fileName = noteAttCheck.fileName;
       stagedNotes.push(cleanNote);
       noteMap.set(`${noteYearCheck.academicYear}::${cleanNote.id}`, cleanNote);
     }
@@ -7110,10 +10596,6 @@ async function prepareAndValidateAcademicSync(req, payload, existingStore, sessi
     if (Array.isArray(payload.notes) || Array.isArray(payload.deletedNotes)) {
       update.notes = Array.from(noteMap.values());
     }
-  }
-
-  if (payload.subjectMarksConfig && typeof payload.subjectMarksConfig === "object") {
-    update.subjectMarksConfig = { ...(existingStore?.subjectMarksConfig || {}), ...payload.subjectMarksConfig };
   }
 
   // Privileged admin-only structural synchronizations with sanitization
@@ -7179,7 +10661,7 @@ async function prepareAndValidateAcademicSync(req, payload, existingStore, sessi
       }
       update.students = clonedStudents;
     }
-    recalculateOverallAttendance(update.dailyAttendance, update.students);
+    recalculateOverallAttendance(update.dailyAttendance, update.students, null, defaultAcademicYear);
   }
 
   return {
@@ -7516,23 +10998,30 @@ app.get("/api/academic/attachments/:filename", requireAuth(), async (req, res) =
           return res.status(400).json({ success: false, code: "ACADEMIC_YEAR_REQUIRED", message: "Invalid academicYear query parameter." });
         }
       }
-      const targetStudentYear = requestedAttYear || activeYearCode;
-      let historicalEntitled = !requestedAttYear || requestedAttYear === activeYearCode;
-      if (!historicalEntitled && targetStudentYear) {
-        const yrDoc = await academicYearService.getAcademicYearByIdOrCode(targetStudentYear);
-        if (yrDoc) {
-          const stuRegex = new RegExp(`^${escapeRegex(user.username)}$`, "i");
-          const [mHit, aHit, asgnHit] = await Promise.all([
-            Mark.exists({ academicYear: yrDoc.yearCode, studentUsername: stuRegex }).then(Boolean),
-            Attendance.exists({ academicYear: yrDoc.yearCode, $or: [{ studentUsername: stuRegex }, { [`records.${user.username}`]: { $exists: true } }] }).then(Boolean),
-            Assignment.exists({ academicYear: yrDoc.yearCode, $or: [{ student: stuRegex }, { "submissions.studentUsername": stuRegex }] }).then(Boolean)
-          ]);
-          historicalEntitled = mHit || aHit || asgnHit || String(user.academicYear || "").trim() === yrDoc.yearCode;
+      const stuScope = placementService.resolveAuthoritativeStudentScope(user);
+      if (!stuScope.isVerifiedOfficial || !stuScope.division || !stuScope.semester) {
+        return res.status(403).json({
+          success: false,
+          code: "OFFICIAL_PLACEMENT_REQUIRED",
+          message: "Access forbidden: Verified official academic placement is required to download attachments."
+        });
+      }
+      const isGraduatedAttStudent = getEffectiveAccountStatus(user) === "graduated";
+      const targetStudentYear = requestedAttYear || (isGraduatedAttStudent ? (user.exitAcademicYear || stuScope.academicYear || "") : activeYearCode);
+      let historicalEntitled = !requestedAttYear && !isGraduatedAttStudent;
+      if (requestedAttYear) {
+        if (!isGraduatedAttStudent && activeYearCode && requestedAttYear === activeYearCode) {
+          historicalEntitled = true;
+        } else {
+          const hist = await hasStudentHistoricalYearEntitlement(user, requestedAttYear);
+          historicalEntitled = hist.entitled;
         }
+      } else if (isGraduatedAttStudent) {
+        historicalEntitled = Boolean(targetStudentYear);
       }
 
-      const userDiv = String(user.division || "").trim().toLowerCase();
-      const userSem = String(user.semester || "").trim().toLowerCase();
+      const userDiv = String(stuScope.division || "").trim().toLowerCase();
+      const userSem = String(stuScope.semester || "").trim().toLowerCase();
       const normUser = String(user.username || "").trim().toLowerCase();
       const matchesFileRef = (rec) => Boolean(
         rec && (rec.attachmentPath === filename || rec.fileData === attachUrl || (typeof rec.fileData === "string" && rec.fileData.endsWith(`/${filename}`)))
@@ -7557,11 +11046,18 @@ app.get("/api/academic/attachments/:filename", requireAuth(), async (req, res) =
             if (!nYear || nYear !== targetStudentYear) return false;
             const tRole = String(n.target || n.targetRole || "all").trim().toLowerCase();
             if (tRole !== "all" && tRole !== "student") return false;
-            const nDiv = String(n.targetDivision || "all").trim().toLowerCase();
-            const isUniversalDiv = !nDiv || nDiv === "all" || nDiv === "all divisions" || nDiv === "both divisions";
-            if (!isUniversalDiv && (!userDiv || nDiv !== userDiv)) return false;
-            const nSem = String(n.targetSemester || "all").trim().toLowerCase();
-            if (nSem && nSem !== "all" && nSem !== "all semesters" && (!userSem || nSem !== userSem)) return false;
+            const isFacultyAuthored = String(n.authorRole || "").trim().toLowerCase() === "faculty";
+            const nDiv = String(n.targetDivision || (isFacultyAuthored ? "" : "all")).trim();
+            const nSemRaw = String(n.targetSemester || (isFacultyAuthored ? "" : "all")).trim();
+            if (isFacultyAuthored) {
+              if (!nDiv || !nSemRaw || isUniversalSemesterValue(nSemRaw)) return false;
+              if (!userSem || nSemRaw.toLowerCase().replace(/[\s_-]+/g, "") !== userSem.replace(/[\s_-]+/g, "")) return false;
+              if (!userDiv || !doesDivisionRuleAllow(nDiv, userDiv)) return false;
+              return true;
+            }
+            const isUniversalDiv = !nDiv || isUniversalDivisionValue(nDiv);
+            if (!isUniversalDiv && (!userDiv || !doesDivisionRuleAllow(nDiv, userDiv))) return false;
+            if (nSemRaw && !isUniversalSemesterValue(nSemRaw) && (!userSem || nSemRaw.toLowerCase().replace(/[\s_-]+/g, "") !== userSem.replace(/[\s_-]+/g, ""))) return false;
             return true;
           };
 
@@ -7961,6 +11457,1321 @@ app.post("/api/academic/assignment-status", rateLimitExpensive, requireAuth(["st
   }
 });
 
+// --- Scoped Faculty & Academic REST Write Endpoints (Round FP2: Replaces Monolithic Sync) ---
+
+function rejectUnexpectedKeys(obj, allowedKeys, contextLabel = "request") {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) {
+    return { valid: false, status: 400, code: "INVALID_PAYLOAD", message: `Malformed ${contextLabel} payload.` };
+  }
+  const allowedSet = new Set(allowedKeys);
+  const extra = Object.keys(obj).filter(k => !allowedSet.has(k));
+  if (extra.length > 0) {
+    return {
+      valid: false,
+      status: 400,
+      code: "MASS_ASSIGNMENT_REJECTED",
+      message: `Disallowed fields in ${contextLabel}: ${extra.join(", ")}.`
+    };
+  }
+  return { valid: true };
+}
+
+async function resolveScopedOperationalYear(req, session, actionLabel) {
+  const hasBodyYear = Boolean(req.body && Object.prototype.hasOwnProperty.call(req.body, "academicYear"));
+  const hasQueryYear = Boolean(req.query && Object.prototype.hasOwnProperty.call(req.query, "academicYear"));
+  let targetYear = "";
+  if (hasBodyYear) {
+    if (typeof req.body.academicYear !== "string" || !stripHtmlTags(req.body.academicYear).trim()) {
+      return { valid: false, status: 400, code: "ACADEMIC_YEAR_REQUIRED", message: `${actionLabel} rejected: Explicit 'academicYear' cannot be empty or invalid.` };
+    }
+    targetYear = stripHtmlTags(req.body.academicYear).trim();
+  } else if (hasQueryYear) {
+    if (typeof req.query.academicYear !== "string" || !stripHtmlTags(req.query.academicYear).trim()) {
+      return { valid: false, status: 400, code: "ACADEMIC_YEAR_REQUIRED", message: `${actionLabel} rejected: Explicit query 'academicYear' cannot be empty or invalid.` };
+    }
+    targetYear = stripHtmlTags(req.query.academicYear).trim();
+  } else {
+    targetYear = await resolveActiveYearCodeWithSession(session);
+  }
+
+  if (!targetYear) {
+    return { valid: false, status: 400, code: "ACADEMIC_YEAR_REQUIRED", message: `${actionLabel} rejected: No active academic year configured.` };
+  }
+
+  const yrCheck = await validateAcademicYearOperationalForWrite(targetYear, {
+    session,
+    bumpEpoch: Boolean(session),
+    actionLabel
+  });
+  if (!yrCheck.valid) {
+    return { valid: false, status: yrCheck.status, code: yrCheck.code, message: yrCheck.message };
+  }
+  return { valid: true, academicYear: yrCheck.academicYear, explicit: hasBodyYear || hasQueryYear };
+}
+
+async function runScopedYearWrite(workFn) {
+  return academicYearService.runWithYearMutationGuard(async () => {
+    if (academicYearService.isTransactionSupported()) {
+      const session = await mongoose.startSession();
+      let txResult = null;
+      try {
+        await session.withTransaction(async () => {
+          txResult = null;
+          txResult = await workFn(session);
+        });
+      } finally {
+        await session.endSession();
+      }
+      return txResult;
+    }
+    return workFn(null);
+  });
+}
+
+function getOrCreateDefaultStore(existingStore, activeYear) {
+  if (existingStore) return existingStore;
+  return new AcademicStore({
+    storeKey: "default_academic_store",
+    activeAcademicYear: activeYear || "",
+    students: {},
+    notices: [],
+    assignments: [],
+    notes: [],
+    dailyAttendance: [],
+    subjectMarksConfig: {}
+  });
+}
+
+function resolveAuthoritativeSubjectMarksCfgFromStore(store, subId) {
+  const cfgMap = (store && store.subjectMarksConfig && typeof store.subjectMarksConfig === "object") ? store.subjectMarksConfig : {};
+  let matchedCfg = cfgMap[subId];
+  if (!matchedCfg) {
+    const matchedKey = Object.keys(cfgMap).find(k => isSameSubject(k, subId));
+    if (matchedKey) matchedCfg = cfgMap[matchedKey];
+  }
+  return {
+    maxInternal1: Number(matchedCfg?.maxInternal1) === 40 ? 40 : 20,
+    maxInternal2: Number(matchedCfg?.maxInternal2) === 40 ? 40 : 20,
+    maxAssignment: 10
+  };
+}
+
+// 1. Scoped Subject CIE Marks Configuration
+app.put("/api/academic/marks-config", rateLimitExpensive, requireAuth(["faculty", "admin"]), async (req, res) => {
+  try {
+    if (hasMongoOperators(req.body)) {
+      return res.status(400).json({ success: false, message: "MongoDB operators are not permitted." });
+    }
+    const allowCheck = rejectUnexpectedKeys(req.body, ["subject", "maxInternal1", "maxInternal2", "maxAssignment", "academicYear"], "marks configuration");
+    if (!allowCheck.valid) {
+      return res.status(allowCheck.status).json({ success: false, code: allowCheck.code, message: allowCheck.message });
+    }
+
+    const cleanSub = req.body.subject && typeof req.body.subject === "string" ? stripHtmlTags(req.body.subject).trim() : "";
+    if (!cleanSub) {
+      return res.status(400).json({ success: false, code: "INVALID_MARKS_CONFIG", message: "Subject is required." });
+    }
+
+    const { maxInternal1, maxInternal2, maxAssignment } = req.body;
+    if (typeof maxInternal1 !== "number" || !Number.isInteger(maxInternal1) || (maxInternal1 !== 20 && maxInternal1 !== 40)) {
+      return res.status(400).json({ success: false, code: "INVALID_MARKS_CONFIG", message: `Invalid maxInternal1 for '${cleanSub}': Permitted values are 20 or 40.` });
+    }
+    if (typeof maxInternal2 !== "number" || !Number.isInteger(maxInternal2) || (maxInternal2 !== 20 && maxInternal2 !== 40)) {
+      return res.status(400).json({ success: false, code: "INVALID_MARKS_CONFIG", message: `Invalid maxInternal2 for '${cleanSub}': Permitted values are 20 or 40.` });
+    }
+    if (maxAssignment !== undefined && maxAssignment !== null && (typeof maxAssignment !== "number" || maxAssignment !== 10)) {
+      return res.status(400).json({ success: false, code: "INVALID_MARKS_CONFIG", message: `Invalid maxAssignment for '${cleanSub}': Assignment maximum is fixed at 10.` });
+    }
+
+    const outcome = await runScopedYearWrite(async (session) => {
+      const yrRes = await resolveScopedOperationalYear(req, session, "Marks configuration update");
+      if (!yrRes.valid) return { earlyResponse: { status: yrRes.status, body: { success: false, code: yrRes.code, message: yrRes.message } } };
+      const cleanYear = yrRes.academicYear;
+
+      if (req.user.role === "faculty") {
+        const scope = getFacultyAuthorizedScope(req.user, cleanYear);
+        if (!scope.isAuthorized || !scope.subjects.some(s => isSameSubject(s, cleanSub))) {
+          return { earlyResponse: { status: 403, body: { success: false, code: "FACULTY_UNAUTHORIZED", message: `Forbidden: Faculty cannot modify marks configuration for unassigned subject '${cleanSub}'.` } } };
+        }
+      }
+
+      const existingStore = await AcademicStore.findOne({ storeKey: "default_academic_store" }).setOptions(session ? { session } : {});
+      const store = getOrCreateDefaultStore(existingStore, cleanYear);
+      const nextCfg = { maxInternal1, maxInternal2, maxAssignment: 10 };
+      store.subjectMarksConfig = { ...(store.subjectMarksConfig || {}), [cleanSub]: nextCfg };
+      store.markModified("subjectMarksConfig");
+      await store.save(session ? { session } : {});
+
+      return { earlyResponse: null, config: nextCfg, academicYear: cleanYear };
+    });
+
+    if (outcome?.earlyResponse) {
+      return res.status(outcome.earlyResponse.status).json(outcome.earlyResponse.body);
+    }
+    fileSyncService.triggerSync();
+    return res.json({ success: true, message: "Subject marks configuration saved.", subject: cleanSub, config: outcome.config, academicYear: outcome.academicYear });
+  } catch (err) {
+    console.error("Save marks config error:", err);
+    return res.status(500).json({ success: false, message: "Failed to save marks configuration." });
+  }
+});
+
+// 2. Scoped CIE Marks Batch Update
+app.put("/api/academic/marks", rateLimitExpensive, requireAuth(["faculty", "admin"]), async (req, res) => {
+  try {
+    if (hasMongoOperators(req.body)) {
+      return res.status(400).json({ success: false, message: "MongoDB operators are not permitted." });
+    }
+    const allowCheck = rejectUnexpectedKeys(req.body, ["subject", "division", "semester", "academicYear", "entries"], "marks update");
+    if (!allowCheck.valid) {
+      return res.status(allowCheck.status).json({ success: false, code: allowCheck.code, message: allowCheck.message });
+    }
+
+    const cleanSub = req.body.subject && typeof req.body.subject === "string" ? stripHtmlTags(req.body.subject).trim() : "";
+    if (!cleanSub) {
+      return res.status(400).json({ success: false, code: "INVALID_MARKS", message: "Subject is required." });
+    }
+    if (!Array.isArray(req.body.entries) || req.body.entries.length === 0 || req.body.entries.length > 500) {
+      return res.status(400).json({ success: false, code: "INVALID_MARKS", message: "Marks entries must be a non-empty array (max 500)." });
+    }
+
+    const filterDiv = req.body.division ? stripHtmlTags(String(req.body.division)).trim() : "";
+    const filterSem = req.body.semester ? stripHtmlTags(String(req.body.semester)).trim() : "";
+
+    const targetUsernames = [];
+    for (const entry of req.body.entries) {
+      const entryAllow = rejectUnexpectedKeys(entry, ["studentUsername", "internal1", "internal2", "assignment", "final"], "mark entry");
+      if (!entryAllow.valid) {
+        return res.status(entryAllow.status).json({ success: false, code: entryAllow.code, message: entryAllow.message });
+      }
+      const stu = entry.studentUsername && typeof entry.studentUsername === "string" ? stripHtmlTags(entry.studentUsername).trim() : "";
+      if (!stu) {
+        return res.status(400).json({ success: false, code: "INVALID_MARKS", message: "Each mark entry requires a valid studentUsername." });
+      }
+      targetUsernames.push(stu);
+    }
+
+    const outcome = await runScopedYearWrite(async (session) => {
+      const yrRes = await resolveScopedOperationalYear(req, session, "Marks save");
+      if (!yrRes.valid) return { earlyResponse: { status: yrRes.status, body: { success: false, code: yrRes.code, message: yrRes.message } } };
+      const cleanYear = yrRes.academicYear;
+
+      const existingStore = await AcademicStore.findOne({ storeKey: "default_academic_store" }).setOptions(session ? { session } : {});
+      const store = getOrCreateDefaultStore(existingStore, cleanYear);
+      const authCfg = resolveAuthoritativeSubjectMarksCfgFromStore(store, cleanSub);
+
+      const dbStudents = await User.find({ role: "student", username: { $in: targetUsernames } }).setOptions(session ? { session } : {}).lean();
+      const dbStudentMap = new Map(dbStudents.map(u => [u.username, u]));
+
+      const hasVersionedAllocs = req.user.role === "faculty" && Array.isArray(req.user.facultyAllocations) && req.user.facultyAllocations.length > 0;
+      const storeStudents = store.students && typeof store.students === "object" ? { ...store.students } : {};
+      const updatedMarks = {};
+      const markOps = [];
+      const pushItems = [];
+
+      for (const entry of req.body.entries) {
+        const stuUsername = stripHtmlTags(entry.studentUsername).trim();
+        const dbStudent = dbStudentMap.get(stuUsername) || null;
+        if (!dbStudent && req.user.role === "faculty") {
+          return { earlyResponse: { status: 404, body: { success: false, code: "STUDENT_NOT_FOUND", message: `Student '${stuUsername}' was not found.` } } };
+        }
+
+        const existingStudent = storeStudents[stuUsername] && typeof storeStudents[stuUsername] === "object"
+          ? { ...storeStudents[stuUsername], marks: { ...(storeStudents[stuUsername].marks || {}) }, attendance: { ...(storeStudents[stuUsername].attendance || {}) } }
+          : { name: dbStudent?.name || stuUsername, division: dbStudent?.division || "", semester: dbStudent?.semester || "", marks: {}, attendance: {} };
+
+        const prevMark = existingStudent.marks && existingStudent.marks[cleanSub] && typeof existingStudent.marks[cleanSub] === "object"
+          ? existingStudent.marks[cleanSub]
+          : null;
+
+        if (req.user.role === "faculty") {
+          const stuScope = dbStudent ? placementService.resolveAuthoritativeStudentScope(dbStudent) : null;
+          if (!stuScope || !stuScope.isVerifiedOfficial || !stuScope.division || !stuScope.semester) {
+            return { earlyResponse: { status: 403, body: { success: false, code: "OFFICIAL_PLACEMENT_REQUIRED", message: `Student '${stuUsername}' does not have verified official placement.` } } };
+          }
+          const trustedDiv = stuScope.division;
+          if (filterDiv && !isUniversalDivisionValue(filterDiv) && !doesDivisionRuleAllow(filterDiv, trustedDiv)) {
+            return { earlyResponse: { status: 403, body: { success: false, code: "UNAUTHORIZED_DIVISION", message: `Student '${stuUsername}' belongs to '${trustedDiv}', not requested division '${filterDiv}'.` } } };
+          }
+          const trustedSem = stuScope.semester;
+          if (filterSem && trustedSem.toLowerCase().replace(/[\s_-]+/g, "") !== filterSem.toLowerCase().replace(/[\s_-]+/g, "")) {
+            return { earlyResponse: { status: 403, body: { success: false, code: "UNAUTHORIZED_SEMESTER", message: `Student '${stuUsername}' belongs to '${trustedSem}', not requested semester '${filterSem}'.` } } };
+          }
+          const subAuth = validateFacultyAttendanceAuthorization(req.user, cleanSub, trustedDiv, trustedSem, cleanYear);
+          if (!subAuth.authorized) {
+            return { earlyResponse: { status: 403, body: { success: false, code: subAuth.code || "FACULTY_UNAUTHORIZED", message: subAuth.reason } } };
+          }
+        }
+
+        for (const nf of ["internal1", "internal2", "assignment"]) {
+          if (entry[nf] !== undefined && entry[nf] !== null) {
+            if (typeof entry[nf] !== "number" || !Number.isFinite(entry[nf]) || entry[nf] < 0) {
+              return { earlyResponse: { status: 400, body: { success: false, code: "INVALID_MARKS", message: `Invalid negative or non-numeric score for '${stuUsername}' (${nf}).` } } };
+            }
+          }
+        }
+        if (typeof entry.internal1 === "number" && entry.internal1 > authCfg.maxInternal1) {
+          return { earlyResponse: { status: 400, body: { success: false, code: "INVALID_MARKS", message: `1st Internal mark (${entry.internal1}) for '${stuUsername}' exceeds maximum (${authCfg.maxInternal1}).` } } };
+        }
+        if (typeof entry.internal2 === "number" && entry.internal2 > authCfg.maxInternal2) {
+          return { earlyResponse: { status: 400, body: { success: false, code: "INVALID_MARKS", message: `2nd Internal mark (${entry.internal2}) for '${stuUsername}' exceeds maximum (${authCfg.maxInternal2}).` } } };
+        }
+        if (typeof entry.assignment === "number" && entry.assignment > authCfg.maxAssignment) {
+          return { earlyResponse: { status: 400, body: { success: false, code: "INVALID_MARKS", message: `Assignment mark (${entry.assignment}) for '${stuUsername}' exceeds maximum (${authCfg.maxAssignment}).` } } };
+        }
+
+        if (entry.final !== undefined && entry.final !== null) {
+          if (typeof entry.final !== "number" || !Number.isFinite(entry.final) || entry.final < 0) {
+            return { earlyResponse: { status: 400, body: { success: false, code: "INVALID_MARKS", message: `Invalid score for '${stuUsername}' (final).` } } };
+          }
+          const prevFinal = prevMark && typeof prevMark.final === "number" ? prevMark.final : null;
+          if (prevFinal === null || entry.final !== prevFinal) {
+            return {
+              earlyResponse: {
+                status: 400,
+                body: {
+                  success: false,
+                  code: "FINAL_MARKS_POLICY_UNDEFINED",
+                  message: `Marks rejected for '${cleanSub}': CampusSphere enforces CIE components only; no authoritative final examination maximum policy is defined.`
+                }
+              }
+            };
+          }
+        }
+
+        const i1 = typeof entry.internal1 === "number" ? entry.internal1 : null;
+        const i2 = typeof entry.internal2 === "number" ? entry.internal2 : null;
+        const asgn = typeof entry.assignment === "number" ? entry.assignment : null;
+        const fin = typeof entry.final === "number" ? entry.final : (prevMark && typeof prevMark.final === "number" ? prevMark.final : null);
+        const hasAnyNumeric = i1 !== null || i2 !== null || asgn !== null || fin !== null;
+        const totalVal = hasAnyNumeric ? ((i1 ?? 0) + (i2 ?? 0) + (asgn ?? 0) + (fin ?? 0)) : null;
+
+        const sanitizedMark = {
+          internal1: i1,
+          internal2: i2,
+          assignment: asgn,
+          ...(fin !== null ? { final: fin } : {}),
+          maxInternal1: authCfg.maxInternal1,
+          maxInternal2: authCfg.maxInternal2,
+          maxAssignment: authCfg.maxAssignment,
+          total: totalVal,
+          academicYear: cleanYear
+        };
+
+        existingStudent.marks[cleanSub] = sanitizedMark;
+        storeStudents[stuUsername] = existingStudent;
+        updatedMarks[stuUsername] = sanitizedMark;
+
+        const markId = `${cleanYear}_${stuUsername}_${cleanSub}`;
+        markOps.push({
+          updateOne: {
+            filter: { markId, academicYear: cleanYear, studentUsername: stuUsername, subject: cleanSub },
+            update: {
+              $set: {
+                markId,
+                studentUsername: stuUsername,
+                studentName: existingStudent.name || dbStudent?.name || stuUsername,
+                subject: cleanSub,
+                internal1: i1,
+                internal2: i2,
+                assignment: asgn,
+                final: fin,
+                maxInternal1: authCfg.maxInternal1,
+                maxInternal2: authCfg.maxInternal2,
+                maxAssignment: authCfg.maxAssignment,
+                maxFinal: 70,
+                total: totalVal,
+                grade: (prevMark && prevMark.grade) || "",
+                marksObtained: totalVal,
+                academicYear: cleanYear
+              }
+            },
+            upsert: true
+          }
+        });
+
+        if (hasAnyNumericCieMark(sanitizedMark) && !areNumericMarksEqual(sanitizedMark, prevMark)) {
+          pushItems.push({ studentUsername: stuUsername, subject: cleanSub, mark: sanitizedMark, prevMark });
+        }
+      }
+
+      const prevDbMarks = !session
+        ? await Mark.find({ academicYear: cleanYear, subject: cleanSub, studentUsername: { $in: targetUsernames } }).lean()
+        : [];
+      const prevDbMap = new Map(prevDbMarks.map(d => [d.markId, d]));
+
+      if (markOps.length > 0) {
+        await Mark.bulkWrite(markOps, { ordered: true, ...(session ? { session } : {}) });
+      }
+
+      store.students = storeStudents;
+      store.markModified("students");
+      try {
+        await store.save(session ? { session } : {});
+      } catch (storeErr) {
+        if (!session && markOps.length > 0) {
+          try {
+            const rbOps = [];
+            for (const op of markOps) {
+              const mId = op.updateOne.filter.markId;
+              const prev = prevDbMap.get(mId);
+              if (prev) {
+                const clone = { ...prev };
+                delete clone._id;
+                rbOps.push({ replaceOne: { filter: { _id: prev._id }, replacement: clone } });
+              } else {
+                rbOps.push({ deleteOne: { filter: { markId: mId, academicYear: cleanYear } } });
+              }
+            }
+            if (rbOps.length > 0) await Mark.bulkWrite(rbOps, { ordered: false });
+          } catch (rbErr) {
+            console.error("[Marks] Standalone rollback failed:", rbErr.message);
+          }
+        }
+        throw storeErr;
+      }
+
+      return { earlyResponse: null, updatedMarks, academicYear: cleanYear, pushItems };
+    });
+
+    if (outcome?.earlyResponse) {
+      return res.status(outcome.earlyResponse.status).json(outcome.earlyResponse.body);
+    }
+
+    for (const p of (outcome.pushItems || [])) {
+      pushService.notifyMarks(p).catch(err => console.warn("[WebPush] Scoped marks push error:", err.message));
+    }
+
+    fileSyncService.triggerSync();
+    return res.json({
+      success: true,
+      message: "Marks saved successfully.",
+      subject: cleanSub,
+      academicYear: outcome.academicYear,
+      updatedMarks: outcome.updatedMarks
+    });
+  } catch (err) {
+    console.error("Save scoped marks error:", err);
+    return res.status(500).json({ success: false, message: "Failed to save marks." });
+  }
+});
+
+// 3. Scoped Assignments Create / Bulk Publish
+app.post("/api/academic/assignments", rateLimitExpensive, requireAuth(["faculty", "admin"]), async (req, res) => {
+  const writtenAttachmentPaths = [];
+  try {
+    if (hasMongoOperators(req.body)) {
+      return res.status(400).json({ success: false, message: "MongoDB operators are not permitted." });
+    }
+    const allowCheck = rejectUnexpectedKeys(
+      req.body,
+      ["id", "assignmentId", "title", "description", "subject", "targetDivision", "division", "semester", "due", "fileName", "fileData", "status", "submittedDate", "student", "students", "entries", "academicYear"],
+      "assignment"
+    );
+    if (!allowCheck.valid) {
+      return res.status(allowCheck.status).json({ success: false, code: allowCheck.code, message: allowCheck.message });
+    }
+
+    const cleanSub = req.body.subject && typeof req.body.subject === "string" ? stripHtmlTags(req.body.subject).trim() : "";
+    const cleanTitle = req.body.title && typeof req.body.title === "string" ? stripHtmlTags(req.body.title).trim() : "";
+    const cleanDue = req.body.due && typeof req.body.due === "string" ? stripHtmlTags(req.body.due).trim() : "";
+    if (!cleanSub || !cleanTitle || !cleanDue) {
+      return res.status(400).json({ success: false, code: "INVALID_ASSIGNMENT", message: "Subject, title, and due date are required." });
+    }
+
+    const cleanDesc = req.body.description ? stripHtmlTags(String(req.body.description)).trim() : "";
+    const cleanFileName = req.body.fileName ? stripHtmlTags(String(req.body.fileName)).trim() : "";
+    const targetDivRaw = req.body.targetDivision !== undefined && req.body.targetDivision !== null ? stripHtmlTags(String(req.body.targetDivision)).trim() : "";
+    const bodyDivRaw = req.body.division !== undefined && req.body.division !== null ? stripHtmlTags(String(req.body.division)).trim() : "";
+
+    if (targetDivRaw && bodyDivRaw) {
+      const nTgt = targetDivRaw.toLowerCase().replace(/^(?:division|div)\.?\s*/i, "").trim();
+      const nBody = bodyDivRaw.toLowerCase().replace(/^(?:division|div)\.?\s*/i, "").trim();
+      if (nTgt !== nBody) {
+        return res.status(403).json({ success: false, code: "UNAUTHORIZED_DIVISION", message: "Conflicting division and targetDivision values in assignment payload." });
+      }
+    }
+
+    const cleanStatus = req.body.status ? stripHtmlTags(String(req.body.status)).trim() : "Pending";
+    if (!["Pending", "Submitted"].includes(cleanStatus)) {
+      return res.status(400).json({ success: false, code: "INVALID_ASSIGNMENT", message: "Status must be 'Pending' or 'Submitted'." });
+    }
+
+    let targets = [];
+    if (Array.isArray(req.body.entries) && req.body.entries.length > 0) {
+      if (req.body.entries.length > 500) {
+        return res.status(400).json({ success: false, code: "INVALID_ASSIGNMENT", message: "Assignment entries exceed maximum batch limit (500)." });
+      }
+      for (const item of req.body.entries) {
+        const itemAllow = rejectUnexpectedKeys(item, ["id", "assignmentId", "student", "status", "submittedDate"], "assignment target");
+        if (!itemAllow.valid) return res.status(itemAllow.status).json({ success: false, code: itemAllow.code, message: itemAllow.message });
+        const stu = item.student ? stripHtmlTags(String(item.student)).trim() : "";
+        if (!stu) return res.status(400).json({ success: false, code: "INVALID_ASSIGNMENT", message: "Each assignment target requires student username." });
+        targets.push({
+          id: item.id ? stripHtmlTags(String(item.id)).trim() : "",
+          assignmentId: item.assignmentId ? stripHtmlTags(String(item.assignmentId)).trim() : "",
+          student: stu,
+          status: item.status ? stripHtmlTags(String(item.status)).trim() : cleanStatus,
+          submittedDate: item.submittedDate ? stripHtmlTags(String(item.submittedDate)).trim() : ""
+        });
+      }
+    } else if (Array.isArray(req.body.students) && req.body.students.length > 0) {
+      if (req.body.students.length > 500) {
+        return res.status(400).json({ success: false, code: "INVALID_ASSIGNMENT", message: "Assignment student list exceeds maximum batch limit (500)." });
+      }
+      const baseId = req.body.id ? stripHtmlTags(String(req.body.id)).trim() : `assign_${Date.now()}`;
+      req.body.students.forEach((s, idx) => {
+        const stu = stripHtmlTags(String(s || "")).trim();
+        if (stu) {
+          targets.push({ id: `${baseId}_${encodeURIComponent(stu || idx)}`, assignmentId: "", student: stu, status: cleanStatus, submittedDate: "" });
+        }
+      });
+    } else {
+      const singleStu = req.body.student ? stripHtmlTags(String(req.body.student)).trim() : "all";
+      targets.push({
+        id: req.body.id ? stripHtmlTags(String(req.body.id)).trim() : `assign_${Date.now()}`,
+        assignmentId: req.body.assignmentId ? stripHtmlTags(String(req.body.assignmentId)).trim() : "",
+        student: singleStu,
+        status: cleanStatus,
+        submittedDate: req.body.submittedDate ? stripHtmlTags(String(req.body.submittedDate)).trim() : ""
+      });
+    }
+
+    if (targets.length === 0) {
+      return res.status(400).json({ success: false, code: "INVALID_ASSIGNMENT", message: "At least one valid target student or 'all' is required." });
+    }
+
+    const outcome = await runScopedYearWrite(async (session) => {
+      const yrRes = await resolveScopedOperationalYear(req, session, "Assignment publish");
+      if (!yrRes.valid) return { earlyResponse: { status: yrRes.status, body: { success: false, code: yrRes.code, message: yrRes.message } } };
+      const cleanYear = yrRes.academicYear;
+
+      const specificStuNames = Array.from(new Set(targets.map(t => t.student).filter(s => s && s.toLowerCase() !== "all")));
+      const dbStudents = specificStuNames.length > 0
+        ? await User.find({ role: "student", username: { $in: specificStuNames } }).setOptions(session ? { session } : {}).lean()
+        : [];
+      const dbStudentMap = new Map(dbStudents.map(u => [u.username.toLowerCase(), u]));
+
+      const hasVersionedAllocs = req.user.role === "faculty" && Array.isArray(req.user.facultyAllocations) && req.user.facultyAllocations.length > 0;
+      let resolvedDiv = targetDivRaw || bodyDivRaw;
+      let resolvedSem = req.body.semester ? stripHtmlTags(String(req.body.semester)).trim() : "";
+
+      if (targets.length === 1 && targets[0].student.toLowerCase() !== "all") {
+        const singleStuDoc = dbStudentMap.get(targets[0].student.toLowerCase());
+        if (singleStuDoc) {
+          const singleScope = placementService.resolveAuthoritativeStudentScope(singleStuDoc);
+          if (!resolvedDiv && singleScope.division) resolvedDiv = String(singleScope.division).trim();
+          if (!resolvedSem && singleScope.semester) resolvedSem = String(singleScope.semester).trim();
+        }
+      }
+      if (!resolvedSem && !hasVersionedAllocs) {
+        resolvedSem = getSubjectSemester(cleanSub) || "";
+      }
+
+      if (req.user.role === "faculty") {
+        const topAuth = validateFacultyAttendanceAuthorization(req.user, cleanSub, resolvedDiv, resolvedSem, cleanYear);
+        if (!topAuth.authorized) {
+          return { earlyResponse: { status: 403, body: { success: false, code: topAuth.code || "FACULTY_UNAUTHORIZED", message: topAuth.reason } } };
+        }
+        for (const t of targets) {
+          if (t.student.toLowerCase() === "all") continue;
+          const dbStu = dbStudentMap.get(t.student.toLowerCase());
+          if (!dbStu) {
+            return { earlyResponse: { status: 403, body: { success: false, code: "FACULTY_UNAUTHORIZED", message: `Target student '${t.student}' does not exist.` } } };
+          }
+          const stuScope = placementService.resolveAuthoritativeStudentScope(dbStu);
+          const stuSem = stuScope.semester || resolvedSem;
+          const stuAuth = validateFacultyAttendanceAuthorization(req.user, cleanSub, stuScope.division || "", stuSem, cleanYear);
+          if (!stuAuth.authorized) {
+            return { earlyResponse: { status: 403, body: { success: false, code: stuAuth.code || "FACULTY_UNAUTHORIZED", message: `Target student '${t.student}' (${stuScope.division || "unassigned"}) is outside your authorized scope.` } } };
+          }
+          if (resolvedDiv && !isUniversalDivisionValue(resolvedDiv) && !doesDivisionRuleAllow(resolvedDiv, stuScope.division || "")) {
+            return { earlyResponse: { status: 403, body: { success: false, code: "UNAUTHORIZED_DIVISION", message: `Target student '${t.student}' belongs to '${stuScope.division}', not '${resolvedDiv}'.` } } };
+          }
+        }
+      }
+
+      const attCheck = validateIncomingAttachmentField(req.body.fileData, cleanFileName);
+      if (!attCheck.valid) {
+        return { earlyResponse: { status: attCheck.status, body: { success: false, code: attCheck.code, message: attCheck.message } } };
+      }
+      const preparedAtt = attCheck.prepared;
+      const storedFileData = attCheck.fileData;
+      const finalFileName = attCheck.fileName;
+
+      const existingStore = await AcademicStore.findOne({ storeKey: "default_academic_store" }).setOptions(session ? { session } : {});
+      const store = getOrCreateDefaultStore(existingStore, cleanYear);
+      const existingAssignments = Array.isArray(store.assignments) ? [...store.assignments] : [];
+
+      const createdEntries = [];
+      const dbOps = [];
+      const targetAssignIds = [];
+      const delKeysToRemove = new Set();
+
+      for (let i = 0; i < targets.length; i++) {
+        const t = targets[i];
+        const candidateObj = { id: t.id, assignmentId: t.assignmentId, subject: cleanSub, title: cleanTitle, due: cleanDue, student: t.student, targetDivision: resolvedDiv };
+        const detId = getDeterministicAssignmentId(candidateObj, i);
+        targetAssignIds.push(detId);
+
+        const existingDb = await Assignment.findOne({ $or: [{ assignmentId: detId }, { id: t.id || detId }] }).setOptions(session ? { session } : {}).lean();
+        const existingStoreIdx = existingAssignments.findIndex(a => a && ((a.assignmentId && a.assignmentId === detId) || (a.id && a.id === t.id && a.student === t.student)));
+        const existingMatches = [existingDb, existingStoreIdx >= 0 ? existingAssignments[existingStoreIdx] : null].filter(Boolean);
+
+        for (const ex of existingMatches) {
+          const exYear = String(ex.academicYear || "").trim();
+          if (!exYear || exYear !== cleanYear) {
+            return { earlyResponse: { status: 409, body: { success: false, code: "IMMUTABLE_RECORD", message: `Assignment '${detId}' cannot overwrite ${exYear || "unversioned"} historical record.` } } };
+          }
+          if (req.user.role === "faculty") {
+            const owner = String(ex.facultyUsername || ex.authorUsername || ex.createdBy || "").trim().toLowerCase();
+            if (!owner || owner !== req.user.username.toLowerCase()) {
+              return { earlyResponse: { status: 403, body: { success: false, code: "FACULTY_UNAUTHORIZED", message: "Forbidden: Faculty cannot overwrite assignments created by other faculty or lacking authorship metadata." } } };
+            }
+          }
+        }
+
+        const todayISO = new Date().toISOString().slice(0, 10);
+        const cleanEntry = {
+          id: t.id || detId,
+          assignmentId: detId,
+          title: cleanTitle,
+          description: cleanDesc,
+          subject: cleanSub,
+          semester: resolvedSem || getSubjectSemester(cleanSub) || "",
+          targetDivision: resolvedDiv,
+          student: t.student,
+          fileName: finalFileName,
+          fileData: storedFileData,
+          ...(preparedAtt ? { attachmentPath: preparedAtt.filename } : {}),
+          due: cleanDue,
+          status: t.status,
+          submittedDate: t.status === "Submitted" ? (t.submittedDate || todayISO) : "",
+          facultyUsername: req.user.username,
+          authorUsername: req.user.username,
+          createdBy: req.user.username,
+          academicYear: cleanYear
+        };
+
+        if (existingStoreIdx >= 0) {
+          existingAssignments[existingStoreIdx] = cleanEntry;
+        } else {
+          existingAssignments.push(cleanEntry);
+        }
+        delKeysToRemove.add(`${t.student.toLowerCase()}___${cleanSub}___${cleanTitle}___${cleanDue}`);
+        createdEntries.push(cleanEntry);
+
+        dbOps.push({
+          updateOne: {
+            filter: { assignmentId: detId, academicYear: cleanYear },
+            update: {
+              $set: {
+                id: cleanEntry.id,
+                assignmentId: detId,
+                title: cleanEntry.title,
+                description: cleanEntry.description,
+                subject: cleanEntry.subject,
+                semester: cleanEntry.semester,
+                student: cleanEntry.student,
+                targetDivision: cleanEntry.targetDivision,
+                fileName: cleanEntry.fileName,
+                fileData: cleanEntry.fileData,
+                due: cleanEntry.due,
+                status: cleanEntry.status,
+                submittedDate: cleanEntry.submittedDate,
+                facultyUsername: req.user.username,
+                academicYear: cleanYear
+              }
+            },
+            upsert: true
+          }
+        });
+      }
+
+      if (preparedAtt) {
+        fs.writeFileSync(preparedAtt.filePath, preparedAtt.buffer);
+        writtenAttachmentPaths.push(preparedAtt.filePath);
+      }
+
+      const prevDbAsgns = !session ? await Assignment.find({ academicYear: cleanYear, assignmentId: { $in: targetAssignIds } }).lean() : [];
+      const prevDbMap = new Map(prevDbAsgns.map(d => [d.assignmentId, d]));
+
+      if (dbOps.length > 0) {
+        await Assignment.bulkWrite(dbOps, { ordered: true, ...(session ? { session } : {}) });
+      }
+
+      store.assignments = existingAssignments;
+      if (Array.isArray(store.deletedAssignments) && delKeysToRemove.size > 0) {
+        store.deletedAssignments = store.deletedAssignments.filter(k => !delKeysToRemove.has(String(k || "")));
+        store.markModified("deletedAssignments");
+      }
+      store.markModified("assignments");
+
+      try {
+        await store.save(session ? { session } : {});
+      } catch (storeErr) {
+        if (!session && dbOps.length > 0) {
+          try {
+            const rbOps = [];
+            for (const op of dbOps) {
+              const aId = op.updateOne.filter.assignmentId;
+              const prev = prevDbMap.get(aId);
+              if (prev) {
+                const clone = { ...prev };
+                delete clone._id;
+                rbOps.push({ replaceOne: { filter: { _id: prev._id }, replacement: clone } });
+              } else {
+                rbOps.push({ deleteOne: { filter: { assignmentId: aId, academicYear: cleanYear } } });
+              }
+            }
+            if (rbOps.length > 0) await Assignment.bulkWrite(rbOps, { ordered: false });
+          } catch (rbErr) {
+            console.error("[Assignments] Standalone rollback failed:", rbErr.message);
+          }
+        }
+        throw storeErr;
+      }
+
+      return { earlyResponse: null, createdEntries, academicYear: cleanYear };
+    });
+
+    if (outcome?.earlyResponse) {
+      cleanupAttachmentFiles(writtenAttachmentPaths);
+      return res.status(outcome.earlyResponse.status).json(outcome.earlyResponse.body);
+    }
+
+    for (const asgn of (outcome.createdEntries || [])) {
+      pushService.notifyAssignment(asgn).catch(err => console.warn("[WebPush] Assignment push error:", err.message));
+    }
+
+    fileSyncService.triggerSync();
+    return res.json({ success: true, message: "Assignment published successfully.", assignments: outcome.createdEntries, academicYear: outcome.academicYear });
+  } catch (err) {
+    cleanupAttachmentFiles(writtenAttachmentPaths);
+    console.error("Save assignment error:", err);
+    return res.status(500).json({ success: false, message: "Failed to save assignment." });
+  }
+});
+
+// 4. Bulk Delete Authorized Assignments for Subject (Must appear BEFORE /:id route)
+app.delete("/api/academic/assignments/subject/:subject", rateLimitExpensive, requireAuth(["faculty", "admin"]), async (req, res) => {
+  try {
+    if (hasMongoOperators(req.body) || hasMongoOperators(req.query)) {
+      return res.status(400).json({ success: false, message: "MongoDB operators are not permitted." });
+    }
+    const rawSub = req.params?.subject ? stripHtmlTags(String(req.params.subject)).trim() : "";
+    if (!rawSub) {
+      return res.status(400).json({ success: false, message: "Subject is required." });
+    }
+    const filterDiv = req.query?.division ? stripHtmlTags(String(req.query.division)).trim() : (req.body?.division ? stripHtmlTags(String(req.body.division)).trim() : "");
+
+    const outcome = await runScopedYearWrite(async (session) => {
+      const yrRes = await resolveScopedOperationalYear(req, session, "Assignment bulk clear");
+      if (!yrRes.valid) return { earlyResponse: { status: yrRes.status, body: { success: false, code: yrRes.code, message: yrRes.message } } };
+      const cleanYear = yrRes.academicYear;
+
+      if (req.user.role === "faculty") {
+        const scope = getFacultyAuthorizedScope(req.user, cleanYear);
+        if (!scope.isAuthorized || !scope.subjects.some(s => isSameSubject(s, rawSub))) {
+          return { earlyResponse: { status: 403, body: { success: false, code: "UNAUTHORIZED_SUBJECT", message: `Faculty is not authorized for subject '${rawSub}'.` } } };
+        }
+        if (filterDiv && !isUniversalDivisionValue(filterDiv)) {
+          const dCheck = validateFacultyAttendanceAuthorization(req.user, rawSub, filterDiv, "", cleanYear, { allowOmittedSemester: true });
+          if (!dCheck.authorized) {
+            return { earlyResponse: { status: 403, body: { success: false, code: dCheck.code || "UNAUTHORIZED_DIVISION", message: dCheck.reason } } };
+          }
+        }
+      }
+
+      const [dbStudents, dbAsgns, store] = await Promise.all([
+        User.find({ role: "student" }).select("username division semester courseYear academicYear officialPlacement placementState").setOptions(session ? { session } : {}).lean(),
+        Assignment.find({ academicYear: cleanYear }).setOptions(session ? { session } : {}).lean(),
+        AcademicStore.findOne({ storeKey: "default_academic_store" }).setOptions(session ? { session } : {})
+      ]);
+      const stuMap = new Map(dbStudents.map(u => [u.username.toLowerCase(), u]));
+      const facLower = req.user.username.toLowerCase();
+
+      const matchesClear = (a) => {
+        if (!a || String(a.academicYear || "").trim() !== cleanYear) return false;
+        if (!isSameSubject(a.subject, rawSub)) return false;
+        const isSpecificStu = Boolean(a.student && String(a.student).trim().toLowerCase() !== "all");
+        const stuDoc = isSpecificStu ? stuMap.get(String(a.student).trim().toLowerCase()) : null;
+        const stuScope = stuDoc ? placementService.resolveAuthoritativeStudentScope(stuDoc) : null;
+        if (req.user.role === "faculty" && isSpecificStu && (!stuScope || !stuScope.isVerifiedOfficial)) {
+          return false;
+        }
+        const effDiv = (stuScope && stuScope.isVerifiedOfficial ? stuScope.division : "") || a.targetDivision || a.division || "";
+        const effSem = (stuScope && stuScope.isVerifiedOfficial ? stuScope.semester : "") || a.semester || getSubjectSemester(a.subject) || "";
+        if (filterDiv && !isUniversalDivisionValue(filterDiv) && !doesDivisionRuleAllow(filterDiv, effDiv)) return false;
+        if (req.user.role === "faculty") {
+          const owner = String(a.facultyUsername || a.authorUsername || a.createdBy || "").trim().toLowerCase();
+          if (!owner || owner !== facLower) return false;
+          if (!validateFacultyAttendanceAuthorization(req.user, a.subject, effDiv, effSem, cleanYear).authorized) return false;
+        }
+        return true;
+      };
+
+      const dbToDelete = dbAsgns.filter(matchesClear);
+      const storeAsgns = Array.isArray(store?.assignments) ? store.assignments : [];
+      const storeToDelete = storeAsgns.filter(matchesClear);
+
+      if (dbToDelete.length > 0) {
+        await Assignment.deleteMany({ academicYear: cleanYear, _id: { $in: dbToDelete.map(d => d._id) } }, session ? { session } : {});
+      }
+
+      if (store && storeToDelete.length > 0) {
+        const delSet = new Set(Array.isArray(store.deletedAssignments) ? store.deletedAssignments : []);
+        storeToDelete.forEach(a => delSet.add(`${String(a.student || "").toLowerCase()}___${a.subject || ""}___${a.title || ""}___${a.due || ""}`));
+        store.deletedAssignments = Array.from(delSet);
+        store.assignments = storeAsgns.filter(a => !matchesClear(a));
+        store.markModified("deletedAssignments");
+        store.markModified("assignments");
+        try {
+          await store.save(session ? { session } : {});
+        } catch (storeErr) {
+          if (!session && dbToDelete.length > 0) {
+            try { await Assignment.insertMany(dbToDelete, { ordered: false }); } catch (_) {}
+          }
+          throw storeErr;
+        }
+      }
+
+      const deletedIds = Array.from(new Set(
+        [...dbToDelete, ...storeToDelete]
+          .map(d => String(d.assignmentId || d.id || "").trim())
+          .filter(Boolean)
+      ));
+      return { earlyResponse: null, deletedCount: Math.max(dbToDelete.length, storeToDelete.length), deletedIds, academicYear: cleanYear };
+    });
+
+    if (outcome?.earlyResponse) {
+      return res.status(outcome.earlyResponse.status).json(outcome.earlyResponse.body);
+    }
+    fileSyncService.triggerSync();
+    return res.json({ success: true, message: "Assignments cleared.", deletedCount: outcome.deletedCount, deletedIds: outcome.deletedIds || [], academicYear: outcome.academicYear });
+  } catch (err) {
+    console.error("Bulk clear assignments error:", err);
+    return res.status(500).json({ success: false, message: "Failed to clear assignments." });
+  }
+});
+
+// 5. Delete Single Scoped Assignment
+app.delete("/api/academic/assignments/:id", rateLimitExpensive, requireAuth(["faculty", "admin"]), async (req, res) => {
+  try {
+    if (hasMongoOperators(req.body) || hasMongoOperators(req.query)) {
+      return res.status(400).json({ success: false, message: "MongoDB operators are not permitted." });
+    }
+    const targetId = req.params?.id ? stripHtmlTags(decodeURIComponent(String(req.params.id))).trim() : "";
+    if (!targetId) {
+      return res.status(400).json({ success: false, message: "Assignment ID is required." });
+    }
+    const targetStudent = req.query?.student ? stripHtmlTags(String(req.query.student)).trim().toLowerCase() : "";
+
+    const outcome = await runScopedYearWrite(async (session) => {
+      const yrRes = await resolveScopedOperationalYear(req, session, "Assignment deletion");
+      if (!yrRes.valid) return { earlyResponse: { status: yrRes.status, body: { success: false, code: yrRes.code, message: yrRes.message } } };
+      const cleanYear = yrRes.academicYear;
+
+      const [dbHits, store] = await Promise.all([
+        Assignment.find({ $or: [{ assignmentId: targetId }, { id: targetId }] }).setOptions(session ? { session } : {}).lean(),
+        AcademicStore.findOne({ storeKey: "default_academic_store" }).setOptions(session ? { session } : {})
+      ]);
+      const storeAsgns = Array.isArray(store?.assignments) ? store.assignments : [];
+      const storeHits = storeAsgns.filter(a => a && ((a.assignmentId === targetId || a.id === targetId) && (!targetStudent || String(a.student || "").toLowerCase() === targetStudent)));
+
+      const allHits = [...dbHits, ...storeHits];
+      if (allHits.length === 0) {
+        return { earlyResponse: { status: 404, body: { success: false, code: "ASSIGNMENT_NOT_FOUND", message: "Assignment not found." } } };
+      }
+      if (allHits.some(m => !m.academicYear || String(m.academicYear).trim() !== cleanYear)) {
+        return { earlyResponse: { status: 409, body: { success: false, code: "IMMUTABLE_RECORD", message: "Assignment deletion rejected: Unversioned or cross-year assignment is immutable." } } };
+      }
+
+      if (req.user.role === "faculty") {
+        for (const m of allHits) {
+          let effDiv = m.targetDivision || m.division || "";
+          let effSem = m.semester || getSubjectSemester(m.subject) || "";
+          if (m.student && String(m.student).trim().toLowerCase() !== "all") {
+            const stuDoc = await User.findOne({ role: "student", usernameLower: String(m.student).trim().toLowerCase() })
+              .select("username division semester courseYear academicYear officialPlacement placementState")
+              .setOptions(session ? { session } : {})
+              .lean();
+            const stuScope = stuDoc ? placementService.resolveAuthoritativeStudentScope(stuDoc) : null;
+            if (!stuScope || !stuScope.isVerifiedOfficial) {
+              return { earlyResponse: { status: 403, body: { success: false, code: "OFFICIAL_PLACEMENT_REQUIRED", message: `Student '${m.student}' does not have verified official placement.` } } };
+            }
+            effDiv = stuScope.division;
+            effSem = stuScope.semester;
+          }
+          const authCheck = validateFacultyAttendanceAuthorization(req.user, m.subject, effDiv, effSem, cleanYear);
+          if (!authCheck.authorized) {
+            return { earlyResponse: { status: 403, body: { success: false, code: authCheck.code || "FACULTY_UNAUTHORIZED", message: authCheck.reason } } };
+          }
+          const owner = String(m.facultyUsername || m.authorUsername || m.createdBy || "").trim().toLowerCase();
+          if (!owner || owner !== req.user.username.toLowerCase()) {
+            return { earlyResponse: { status: 403, body: { success: false, code: "FACULTY_UNAUTHORIZED", message: "Forbidden: Faculty cannot delete assignments created by other faculty or lacking authorship metadata." } } };
+          }
+        }
+      }
+
+      if (dbHits.length > 0) {
+        await Assignment.deleteMany({ academicYear: cleanYear, _id: { $in: dbHits.map(d => d._id) } }, session ? { session } : {});
+      }
+      if (store && storeHits.length > 0) {
+        const hitSet = new Set(storeHits);
+        const delSet = new Set(Array.isArray(store.deletedAssignments) ? store.deletedAssignments : []);
+        storeHits.forEach(a => delSet.add(`${String(a.student || "").toLowerCase()}___${a.subject || ""}___${a.title || ""}___${a.due || ""}`));
+        store.deletedAssignments = Array.from(delSet);
+        store.assignments = storeAsgns.filter(a => !hitSet.has(a));
+        store.markModified("deletedAssignments");
+        store.markModified("assignments");
+        try {
+          await store.save(session ? { session } : {});
+        } catch (storeErr) {
+          if (!session && dbHits.length > 0) {
+            try { await Assignment.insertMany(dbHits, { ordered: false }); } catch (_) {}
+          }
+          throw storeErr;
+        }
+      }
+
+      return { earlyResponse: null, academicYear: cleanYear };
+    });
+
+    if (outcome?.earlyResponse) {
+      return res.status(outcome.earlyResponse.status).json(outcome.earlyResponse.body);
+    }
+    fileSyncService.triggerSync();
+    return res.json({ success: true, message: "Assignment deleted.", academicYear: outcome.academicYear });
+  } catch (err) {
+    console.error("Delete assignment error:", err);
+    return res.status(500).json({ success: false, message: "Failed to delete assignment." });
+  }
+});
+
+// 6. Scoped Study Notes Create / Update & Delete
+app.post("/api/academic/notes", rateLimitExpensive, requireAuth(["faculty", "admin"]), async (req, res) => {
+  const writtenAttachmentPaths = [];
+  try {
+    if (hasMongoOperators(req.body)) {
+      return res.status(400).json({ success: false, message: "MongoDB operators are not permitted." });
+    }
+    const allowCheck = rejectUnexpectedKeys(
+      req.body,
+      ["id", "noteId", "subject", "title", "division", "semester", "fileName", "fileData", "date", "academicYear"],
+      "study note"
+    );
+    if (!allowCheck.valid) {
+      return res.status(allowCheck.status).json({ success: false, code: allowCheck.code, message: allowCheck.message });
+    }
+
+    const cleanSub = req.body.subject && typeof req.body.subject === "string" ? stripHtmlTags(req.body.subject).trim() : "";
+    const cleanTitle = req.body.title && typeof req.body.title === "string" ? stripHtmlTags(req.body.title).trim() : "";
+    const cleanDiv = req.body.division && typeof req.body.division === "string" ? stripHtmlTags(req.body.division).trim() : "";
+    if (!cleanSub || !cleanTitle) {
+      return res.status(400).json({ success: false, code: "INVALID_NOTE", message: "Subject and note title are required." });
+    }
+
+    const cleanFileName = req.body.fileName ? stripHtmlTags(String(req.body.fileName)).trim() : "";
+    const cleanDate = req.body.date ? stripHtmlTags(String(req.body.date)).trim() : new Date().toISOString().slice(0, 10);
+    const explicitId = req.body.id ? stripHtmlTags(String(req.body.id)).trim() : (req.body.noteId ? stripHtmlTags(String(req.body.noteId)).trim() : "");
+
+    const outcome = await runScopedYearWrite(async (session) => {
+      const yrRes = await resolveScopedOperationalYear(req, session, "Study note save");
+      if (!yrRes.valid) return { earlyResponse: { status: yrRes.status, body: { success: false, code: yrRes.code, message: yrRes.message } } };
+      const cleanYear = yrRes.academicYear;
+
+      const hasVersionedAllocs = req.user.role === "faculty" && Array.isArray(req.user.facultyAllocations) && req.user.facultyAllocations.length > 0;
+      const resolvedSem = req.body.semester ? stripHtmlTags(String(req.body.semester)).trim() : (!hasVersionedAllocs ? (getSubjectSemester(cleanSub) || "") : "");
+
+      if (req.user.role === "faculty") {
+        const authCheck = validateFacultyAttendanceAuthorization(req.user, cleanSub, cleanDiv, resolvedSem, cleanYear);
+        if (!authCheck.authorized) {
+          return { earlyResponse: { status: 403, body: { success: false, code: authCheck.code || "FACULTY_UNAUTHORIZED", message: authCheck.reason } } };
+        }
+      }
+
+      const rawId = explicitId || `note_${Date.now()}`;
+      const detId = getDeterministicNoteId({ id: rawId, noteId: rawId, subject: cleanSub, title: cleanTitle, division: cleanDiv }, 0);
+      const [existingDb, existingStore] = await Promise.all([
+        Note.findOne({ $or: [{ noteId: detId }, { id: rawId }] }).setOptions(session ? { session } : {}).lean(),
+        AcademicStore.findOne({ storeKey: "default_academic_store" }).setOptions(session ? { session } : {})
+      ]);
+      const store = getOrCreateDefaultStore(existingStore, cleanYear);
+      const storeNotes = Array.isArray(store.notes) ? [...store.notes] : [];
+      const storeIdx = storeNotes.findIndex(n => n && (n.id === rawId || n.noteId === detId));
+      const existingMatches = [existingDb, storeIdx >= 0 ? storeNotes[storeIdx] : null].filter(Boolean);
+
+      for (const ex of existingMatches) {
+        const exYear = String(ex.academicYear || "").trim();
+        if (!exYear || exYear !== cleanYear) {
+          return { earlyResponse: { status: 409, body: { success: false, code: "IMMUTABLE_RECORD", message: `Study note '${detId}' cannot overwrite ${exYear || "unversioned"} historical record.` } } };
+        }
+        if (req.user.role === "faculty") {
+          const owner = String(ex.uploadedBy || ex.authorUsername || "").trim().toLowerCase();
+          if (!owner || owner !== req.user.username.toLowerCase()) {
+            return { earlyResponse: { status: 403, body: { success: false, code: "FACULTY_UNAUTHORIZED", message: "Forbidden: Faculty cannot overwrite notes uploaded by other faculty." } } };
+          }
+        }
+      }
+
+      const attCheck = validateIncomingAttachmentField(req.body.fileData, cleanFileName);
+      if (!attCheck.valid) {
+        return { earlyResponse: { status: attCheck.status, body: { success: false, code: attCheck.code, message: attCheck.message } } };
+      }
+      const preparedAtt = attCheck.prepared;
+      const storedFileData = attCheck.fileData;
+      const finalFileName = attCheck.fileName;
+
+      const cleanNote = {
+        id: rawId,
+        noteId: detId,
+        subject: cleanSub,
+        semester: resolvedSem || getSubjectSemester(cleanSub) || "",
+        title: cleanTitle,
+        division: cleanDiv,
+        fileName: finalFileName,
+        fileData: storedFileData,
+        ...(preparedAtt ? { attachmentPath: preparedAtt.filename } : {}),
+        uploadedBy: req.user.username,
+        authorUsername: req.user.username,
+        uploadedByName: stripHtmlTags(req.user.name || req.user.username),
+        date: cleanDate,
+        academicYear: cleanYear
+      };
+
+      if (preparedAtt) {
+        fs.writeFileSync(preparedAtt.filePath, preparedAtt.buffer);
+        writtenAttachmentPaths.push(preparedAtt.filePath);
+      }
+
+      const dbRes = await Note.findOneAndUpdate(
+        { noteId: detId, academicYear: cleanYear },
+        { $set: cleanNote },
+        { upsert: true, returnDocument: "after", ...(session ? { session } : {}) }
+      );
+
+      if (storeIdx >= 0) {
+        storeNotes[storeIdx] = cleanNote;
+      } else {
+        storeNotes.unshift(cleanNote);
+      }
+      store.notes = storeNotes;
+      store.markModified("notes");
+
+      try {
+        await store.save(session ? { session } : {});
+      } catch (storeErr) {
+        if (!session) {
+          try {
+            if (existingDb) {
+              const clone = { ...existingDb };
+              delete clone._id;
+              await Note.replaceOne({ _id: existingDb._id }, clone);
+            } else if (dbRes?._id) {
+              await Note.deleteOne({ _id: dbRes._id });
+            }
+          } catch (_) {}
+        }
+        throw storeErr;
+      }
+
+      return { earlyResponse: null, note: cleanNote, isNew: existingMatches.length === 0, academicYear: cleanYear };
+    });
+
+    if (outcome?.earlyResponse) {
+      cleanupAttachmentFiles(writtenAttachmentPaths);
+      return res.status(outcome.earlyResponse.status).json(outcome.earlyResponse.body);
+    }
+
+    if (outcome.isNew) {
+      pushService.notifyNote(outcome.note).catch(err => console.warn("[WebPush] Notes push error:", err.message));
+    }
+    fileSyncService.triggerSync();
+    return res.json({ success: true, message: "Study notes saved successfully.", note: outcome.note, academicYear: outcome.academicYear });
+  } catch (err) {
+    cleanupAttachmentFiles(writtenAttachmentPaths);
+    console.error("Save note error:", err);
+    return res.status(500).json({ success: false, message: "Failed to save study notes." });
+  }
+});
+
+app.delete("/api/academic/notes/:id", rateLimitExpensive, requireAuth(["faculty", "admin"]), async (req, res) => {
+  try {
+    if (hasMongoOperators(req.body) || hasMongoOperators(req.query)) {
+      return res.status(400).json({ success: false, message: "MongoDB operators are not permitted." });
+    }
+    const delId = req.params?.id ? stripHtmlTags(decodeURIComponent(String(req.params.id))).trim() : "";
+    if (!delId) return res.status(400).json({ success: false, message: "Note ID is required." });
+
+    const outcome = await runScopedYearWrite(async (session) => {
+      const yrRes = await resolveScopedOperationalYear(req, session, "Study note deletion");
+      if (!yrRes.valid) return { earlyResponse: { status: yrRes.status, body: { success: false, code: yrRes.code, message: yrRes.message } } };
+      const cleanYear = yrRes.academicYear;
+
+      const [dbHits, store] = await Promise.all([
+        Note.find({ $or: [{ noteId: delId }, { id: delId }] }).setOptions(session ? { session } : {}).lean(),
+        AcademicStore.findOne({ storeKey: "default_academic_store" }).setOptions(session ? { session } : {})
+      ]);
+      const storeNotes = Array.isArray(store?.notes) ? store.notes : [];
+      const storeHits = storeNotes.filter(n => n && (n.id === delId || n.noteId === delId));
+      const allHits = [...dbHits, ...storeHits];
+
+      if (allHits.length === 0) {
+        return { earlyResponse: { status: 404, body: { success: false, code: "NOTE_NOT_FOUND", message: "Study note not found." } } };
+      }
+      if (allHits.some(m => !m.academicYear || String(m.academicYear).trim() !== cleanYear)) {
+        return { earlyResponse: { status: 409, body: { success: false, code: "IMMUTABLE_RECORD", message: "Note deletion rejected: Unversioned or cross-year note is immutable." } } };
+      }
+      if (req.user.role === "faculty") {
+        for (const m of allHits) {
+          const effSem = m.semester || getSubjectSemester(m.subject) || "";
+          const authCheck = validateFacultyAttendanceAuthorization(req.user, m.subject, m.division || "", effSem, cleanYear);
+          if (!authCheck.authorized) {
+            return { earlyResponse: { status: 403, body: { success: false, code: authCheck.code || "FACULTY_UNAUTHORIZED", message: authCheck.reason } } };
+          }
+          const owner = String(m.uploadedBy || m.authorUsername || "").trim().toLowerCase();
+          if (!owner || owner !== req.user.username.toLowerCase()) {
+            return { earlyResponse: { status: 403, body: { success: false, code: "FACULTY_UNAUTHORIZED", message: "Forbidden: Faculty cannot delete notes uploaded by other faculty." } } };
+          }
+        }
+      }
+
+      if (dbHits.length > 0) {
+        await Note.deleteMany({ academicYear: cleanYear, _id: { $in: dbHits.map(d => d._id) } }, session ? { session } : {});
+      }
+      if (store && storeHits.length > 0) {
+        store.notes = storeNotes.filter(n => !(n && (n.id === delId || n.noteId === delId)));
+        store.markModified("notes");
+        try {
+          await store.save(session ? { session } : {});
+        } catch (storeErr) {
+          if (!session && dbHits.length > 0) {
+            try { await Note.insertMany(dbHits, { ordered: false }); } catch (_) {}
+          }
+          throw storeErr;
+        }
+      }
+      return { earlyResponse: null, academicYear: cleanYear };
+    });
+
+    if (outcome?.earlyResponse) {
+      return res.status(outcome.earlyResponse.status).json(outcome.earlyResponse.body);
+    }
+    fileSyncService.triggerSync();
+    return res.json({ success: true, message: "Study note deleted.", academicYear: outcome.academicYear });
+  } catch (err) {
+    console.error("Delete note error:", err);
+    return res.status(500).json({ success: false, message: "Failed to delete study note." });
+  }
+});
+
+// 7. Scoped Notices Create & Delete (H-3 Server-Authoritative Notice Targeting & Magic-Byte Attachments)
+app.post("/api/academic/notices", rateLimitExpensive, requireAuth(["faculty", "admin"]), async (req, res) => {
+  const writtenAttachmentPaths = [];
+  try {
+    if (hasMongoOperators(req.body)) {
+      return res.status(400).json({ success: false, message: "MongoDB operators are not permitted." });
+    }
+    const allowCheck = rejectUnexpectedKeys(
+      req.body,
+      ["id", "noticeId", "title", "text", "date", "category", "target", "targetDivision", "targetSemester", "subject", "fileName", "fileData", "isImportant", "academicYear"],
+      "notice"
+    );
+    if (!allowCheck.valid) {
+      return res.status(allowCheck.status).json({ success: false, code: allowCheck.code, message: allowCheck.message });
+    }
+
+    const cleanTitle = req.body.title && typeof req.body.title === "string" ? stripHtmlTags(req.body.title).trim() : "";
+    const cleanText = req.body.text && typeof req.body.text === "string" ? stripHtmlTags(req.body.text).trim() : "";
+    if (!cleanTitle || !cleanText) {
+      return res.status(400).json({ success: false, code: "INVALID_NOTICE", message: "Notice title and text are required." });
+    }
+
+    const rawId = req.body.id ? stripHtmlTags(String(req.body.id)).trim() : (req.body.noticeId ? stripHtmlTags(String(req.body.noticeId)).trim() : `notice-${Date.now()}`);
+
+    const outcome = await runScopedYearWrite(async (session) => {
+      const yrRes = await resolveScopedOperationalYear(req, session, "Notice publish");
+      if (!yrRes.valid) return { earlyResponse: { status: yrRes.status, body: { success: false, code: yrRes.code, message: yrRes.message } } };
+      const cleanYear = yrRes.academicYear;
+
+      const [existingDb, existingStore] = await Promise.all([
+        Notice.findOne({ $or: [{ noticeId: rawId }, { id: rawId }] }).setOptions(session ? { session } : {}).lean(),
+        AcademicStore.findOne({ storeKey: "default_academic_store" }).setOptions(session ? { session } : {})
+      ]);
+      const store = getOrCreateDefaultStore(existingStore, cleanYear);
+
+      const targetCheck = resolveAndValidateNoticeTargeting(req.user, req.body, cleanYear, store.divisions);
+      if (!targetCheck.valid) {
+        return { earlyResponse: { status: targetCheck.status, body: { success: false, code: targetCheck.code, message: targetCheck.message } } };
+      }
+
+      const attCheck = validateIncomingAttachmentField(req.body.fileData, req.body.fileName);
+      if (!attCheck.valid) {
+        return { earlyResponse: { status: attCheck.status, body: { success: false, code: attCheck.code, message: attCheck.message } } };
+      }
+
+      const storeNotices = Array.isArray(store.notices) ? [...store.notices] : [];
+      const storeIdx = storeNotices.findIndex(n => n && (n.id === rawId || n.noticeId === rawId));
+      const existingMatches = [existingDb, storeIdx >= 0 ? storeNotices[storeIdx] : null].filter(Boolean);
+
+      for (const ex of existingMatches) {
+        const exYear = String(ex.academicYear || "").trim();
+        if (!exYear || exYear !== cleanYear) {
+          return { earlyResponse: { status: 409, body: { success: false, code: "IMMUTABLE_RECORD", message: `Notice '${rawId}' cannot overwrite ${exYear || "unversioned"} historical record.` } } };
+        }
+        if (req.user.role === "faculty") {
+          const owner = String(ex.authorUsername || ex.postedBy || "").trim().toLowerCase();
+          if (String(ex.authorRole || "").toLowerCase() === "admin" || !owner || owner !== req.user.username.toLowerCase()) {
+            return { earlyResponse: { status: 403, body: { success: false, code: "FACULTY_UNAUTHORIZED", message: "Forbidden: Faculty cannot modify another author's notice." } } };
+          }
+        }
+      }
+
+      const canonicalAuthorRole = req.user.role === "admin" ? "admin" : "faculty";
+      const cleanNotice = {
+        id: rawId,
+        noticeId: rawId,
+        title: cleanTitle,
+        text: cleanText,
+        date: req.body.date ? stripHtmlTags(String(req.body.date)).trim() : new Date().toISOString().slice(0, 10),
+        category: req.body.category ? stripHtmlTags(String(req.body.category)).trim() : "general",
+        target: targetCheck.target,
+        targetRole: targetCheck.targetRole,
+        targetDivision: targetCheck.targetDivision,
+        targetSemester: targetCheck.targetSemester,
+        ...(targetCheck.subject ? { subject: targetCheck.subject } : {}),
+        authorRole: canonicalAuthorRole,
+        authorUsername: req.user.username,
+        postedBy: req.user.username,
+        authorName: stripHtmlTags(req.user.name || (canonicalAuthorRole === "admin" ? "Admin" : "Faculty")),
+        fileName: attCheck.fileName,
+        fileData: attCheck.fileData,
+        ...(attCheck.prepared ? { attachmentPath: attCheck.prepared.filename } : {}),
+        isImportant: Boolean(req.body.isImportant),
+        academicYear: cleanYear
+      };
+
+      if (attCheck.prepared) {
+        fs.writeFileSync(attCheck.prepared.filePath, attCheck.prepared.buffer);
+        writtenAttachmentPaths.push(attCheck.prepared.filePath);
+      }
+
+      const dbRes = await Notice.findOneAndUpdate(
+        { noticeId: rawId, academicYear: cleanYear },
+        { $set: cleanNotice },
+        { upsert: true, returnDocument: "after", ...(session ? { session } : {}) }
+      );
+
+      if (storeIdx >= 0) {
+        storeNotices[storeIdx] = cleanNotice;
+      } else {
+        storeNotices.push(cleanNotice);
+      }
+      store.notices = storeNotices;
+      store.markModified("notices");
+
+      try {
+        await store.save(session ? { session } : {});
+      } catch (storeErr) {
+        if (!session) {
+          try {
+            if (existingDb) {
+              const clone = { ...existingDb };
+              delete clone._id;
+              await Notice.replaceOne({ _id: existingDb._id }, clone);
+            } else if (dbRes?._id) {
+              await Notice.deleteOne({ _id: dbRes._id });
+            }
+          } catch (_) {}
+        }
+        throw storeErr;
+      }
+
+      return { earlyResponse: null, notice: cleanNotice, isNew: existingMatches.length === 0, academicYear: cleanYear };
+    });
+
+    if (outcome?.earlyResponse) {
+      cleanupAttachmentFiles(writtenAttachmentPaths);
+      return res.status(outcome.earlyResponse.status).json(outcome.earlyResponse.body);
+    }
+    if (outcome.isNew) {
+      pushService.notifyNotice(outcome.notice, req.user).catch(err => console.warn("[WebPush] Notice push error:", err.message));
+    }
+    fileSyncService.triggerSync();
+    return res.json({ success: true, message: "Notice published successfully.", notice: outcome.notice, academicYear: outcome.academicYear });
+  } catch (err) {
+    cleanupAttachmentFiles(writtenAttachmentPaths);
+    console.error("Save notice error:", err);
+    return res.status(500).json({ success: false, message: "Failed to publish notice." });
+  }
+});
+
+app.delete("/api/academic/notices/:id", rateLimitExpensive, requireAuth(["faculty", "admin"]), async (req, res) => {
+  try {
+    if (hasMongoOperators(req.body) || hasMongoOperators(req.query)) {
+      return res.status(400).json({ success: false, message: "MongoDB operators are not permitted." });
+    }
+    const delId = req.params?.id ? stripHtmlTags(decodeURIComponent(String(req.params.id))).trim() : "";
+    if (!delId) return res.status(400).json({ success: false, message: "Notice ID is required." });
+
+    const outcome = await runScopedYearWrite(async (session) => {
+      const yrRes = await resolveScopedOperationalYear(req, session, "Notice deletion");
+      if (!yrRes.valid) return { earlyResponse: { status: yrRes.status, body: { success: false, code: yrRes.code, message: yrRes.message } } };
+      const cleanYear = yrRes.academicYear;
+
+      const [dbHits, store] = await Promise.all([
+        Notice.find({ $or: [{ noticeId: delId }, { id: delId }] }).setOptions(session ? { session } : {}).lean(),
+        AcademicStore.findOne({ storeKey: "default_academic_store" }).setOptions(session ? { session } : {})
+      ]);
+      const storeNotices = Array.isArray(store?.notices) ? store.notices : [];
+      const storeHits = storeNotices.filter(n => n && (n.id === delId || n.noticeId === delId));
+      const allHits = [...dbHits, ...storeHits];
+
+      if (allHits.length === 0) {
+        return { earlyResponse: { status: 404, body: { success: false, code: "NOTICE_NOT_FOUND", message: "Notice not found." } } };
+      }
+      if (allHits.some(m => !m.academicYear || String(m.academicYear).trim() !== cleanYear)) {
+        return { earlyResponse: { status: 409, body: { success: false, code: "IMMUTABLE_RECORD", message: "Notice deletion rejected: Unversioned or cross-year notice is immutable." } } };
+      }
+      if (req.user.role === "faculty") {
+        for (const m of allHits) {
+          const owner = String(m.authorUsername || m.postedBy || "").trim().toLowerCase();
+          if (String(m.authorRole || "").toLowerCase() === "admin" || !owner || owner !== req.user.username.toLowerCase()) {
+            return { earlyResponse: { status: 403, body: { success: false, code: "FACULTY_UNAUTHORIZED", message: "Forbidden: Faculty cannot delete admin or peer faculty notices." } } };
+          }
+        }
+      }
+
+      if (dbHits.length > 0) {
+        await Notice.deleteMany({ academicYear: cleanYear, _id: { $in: dbHits.map(d => d._id) } }, session ? { session } : {});
+      }
+      if (store && storeHits.length > 0) {
+        store.notices = storeNotices.filter(n => !(n && (n.id === delId || n.noticeId === delId)));
+        store.markModified("notices");
+        try {
+          await store.save(session ? { session } : {});
+        } catch (storeErr) {
+          if (!session && dbHits.length > 0) {
+            try { await Notice.insertMany(dbHits, { ordered: false }); } catch (_) {}
+          }
+          throw storeErr;
+        }
+      }
+      return { earlyResponse: null, academicYear: cleanYear };
+    });
+
+    if (outcome?.earlyResponse) {
+      return res.status(outcome.earlyResponse.status).json(outcome.earlyResponse.body);
+    }
+    fileSyncService.triggerSync();
+    return res.json({ success: true, message: "Notice deleted.", academicYear: outcome.academicYear });
+  } catch (err) {
+    console.error("Delete notice error:", err);
+    return res.status(500).json({ success: false, message: "Failed to delete notice." });
+  }
+});
+
 // --- Administrator Academic Divisions Cascade Synchronization (Year-Scoped & Lifecycle-Fenced) ---
 app.post("/api/academic/divisions/cascade", rateLimitExpensive, requireAuth(["admin"]), async (req, res) => {
   try {
@@ -8147,15 +12958,20 @@ app.post("/api/academic/divisions/cascade", rateLimitExpensive, requireAuth(["ad
 
         const oldDivRegex = new RegExp(`^${escapeRegex(cleanOldDiv)}$`, "i");
 
-        // 3. Cascade Students belonging strictly to cleanYear
+        // 3. Cascade Active Students belonging strictly to cleanYear (preserve historical division snapshots on exited students)
         await User.updateMany(
           {
             role: "student",
             academicYear: cleanYear,
             division: oldDivRegex,
-            $or: [
-              { courseYear: { $in: targetYears } },
-              { semester: { $in: targetSemesters } }
+            $and: [
+              ACTIVE_STATUS_FILTER,
+              {
+                $or: [
+                  { courseYear: { $in: targetYears } },
+                  { semester: { $in: targetSemesters } }
+                ]
+              }
             ]
           },
           { $set: { division: cleanNewDiv } },
@@ -8333,13 +13149,16 @@ app.post("/api/academic/divisions/cascade", rateLimitExpensive, requireAuth(["ad
 
       const oldDivRegex = new RegExp(`^${escapeRegex(cleanOldDiv)}$`, "i");
 
-      // 3. Cascade Students strictly in cleanYear
+      // 3. Cascade Active Students strictly in cleanYear (preserve historical division snapshots on exited students)
       await User.updateMany(
         {
           role: "student",
           academicYear: cleanYear,
           division: oldDivRegex,
-          $or: [{ courseYear: { $in: targetYears } }, { semester: { $in: targetSemesters } }]
+          $and: [
+            ACTIVE_STATUS_FILTER,
+            { $or: [{ courseYear: { $in: targetYears } }, { semester: { $in: targetSemesters } }] }
+          ]
         },
         { $set: { division: effectiveFallback } },
         writeOpts
@@ -8564,10 +13383,186 @@ function formatSyllabus(doc) {
   };
 }
 
+function unlinkSafeSyllabusFile(targetPath) {
+  if (!targetPath) return;
+  try {
+    const resolved = path.resolve(targetPath);
+    const baseDirWithSep = SYLLABUS_BASE_DIR.endsWith(path.sep) ? SYLLABUS_BASE_DIR : SYLLABUS_BASE_DIR + path.sep;
+    if ((resolved === SYLLABUS_BASE_DIR || resolved.startsWith(baseDirWithSep)) && fs.existsSync(resolved)) {
+      fs.unlinkSync(resolved);
+    }
+  } catch (err) {
+    console.warn("Could not unlink syllabus file:", err.message);
+  }
+}
+
+async function isSyllabusStoragePathReferenced(targetPath, excludeDocId = null) {
+  if (!targetPath) return false;
+  const resolved = path.resolve(targetPath);
+  const query = excludeDocId ? { _id: { $ne: excludeDocId } } : {};
+  const docs = await Syllabus.find(query).select("storagePath").lean();
+  return docs.some(d => d && d.storagePath && path.resolve(d.storagePath) === resolved);
+}
+
+async function safelyUnlinkSyllabusIfUnreferenced(targetPath, excludeDocId = null) {
+  if (!targetPath) return { removed: false, skippedReferenced: false, error: null };
+  try {
+    const resolved = path.resolve(targetPath);
+    const baseDirWithSep = SYLLABUS_BASE_DIR.endsWith(path.sep) ? SYLLABUS_BASE_DIR : SYLLABUS_BASE_DIR + path.sep;
+    if (resolved !== SYLLABUS_BASE_DIR && !resolved.startsWith(baseDirWithSep)) {
+      return { removed: false, skippedReferenced: false, error: "Path outside syllabus storage directory." };
+    }
+    if (await isSyllabusStoragePathReferenced(resolved, excludeDocId)) {
+      return { removed: false, skippedReferenced: true, error: null };
+    }
+    if (fs.existsSync(resolved)) {
+      fs.unlinkSync(resolved);
+      return { removed: true, skippedReferenced: false, error: null };
+    }
+    return { removed: false, skippedReferenced: false, error: null };
+  } catch (err) {
+    console.warn("Could not unlink syllabus file:", err.message);
+    return { removed: false, skippedReferenced: false, error: err.message };
+  }
+}
+
+/**
+ * Shared atomic persistence, rollback, and reference-checked cleanup for POST and PUT /api/syllabus.
+ */
+async function saveOrReplaceSyllabusDoc({ req, res, yearLevel, courseMeta, yrRes, uploadedFilePath, successVerb }) {
+  const targetAcademicYear = yrRes.academicYear;
+  const existing = await Syllabus.findOne({ yearLevel, academicYear: targetAcademicYear });
+  const prevSnapshot = existing ? existing.toObject() : null;
+  const wasNewDoc = !existing;
+  let oldPathToDelete = null;
+  let savedDoc = null;
+
+  try {
+    const payloadFields = {
+      yearLevel,
+      semester: yearLevel,
+      yearTitle: courseMeta.yearTitle,
+      academicYear: targetAcademicYear,
+      academicYearId: yrRes.academicYearId,
+      semesterLabel: courseMeta.semesterLabel,
+      originalFilename: req.file.originalname,
+      storedFilename: req.file.filename,
+      storagePath: req.file.path,
+      fileSize: req.file.size,
+      mimeType: "application/pdf",
+      uploadedBy: req.user.username || "admin",
+      updatedAt: new Date()
+    };
+
+    if (existing) {
+      oldPathToDelete = existing.storagePath;
+      savedDoc = await Syllabus.findOneAndUpdate(
+        {
+          _id: existing._id,
+          yearLevel,
+          academicYear: targetAcademicYear,
+          storedFilename: prevSnapshot.storedFilename
+        },
+        { $set: payloadFields },
+        { returnDocument: "after", runValidators: true }
+      );
+      if (!savedDoc) {
+        await safelyUnlinkSyllabusIfUnreferenced(uploadedFilePath);
+        return res.status(409).json({
+          success: false,
+          code: "CONCURRENT_SYLLABUS_CONFLICT",
+          message: "Syllabus record was modified or deleted concurrently. Please refresh and retry."
+        });
+      }
+    } else {
+      savedDoc = await Syllabus.create(payloadFields);
+    }
+
+    const formattedSyllabus = formatSyllabus(savedDoc);
+
+    // Post-commit cleanup: only remove the displaced file if no other Syllabus document references it.
+    // Disk unlink errors are logged without altering committed DB state or claiming rollback.
+    let cleanupWarning = null;
+    if (oldPathToDelete && path.resolve(oldPathToDelete) !== path.resolve(req.file.path)) {
+      const cleanupRes = await safelyUnlinkSyllabusIfUnreferenced(oldPathToDelete, savedDoc._id);
+      if (cleanupRes.error) cleanupWarning = cleanupRes.error;
+    }
+
+    fileSyncService.triggerSync();
+    return res.status(200).json({
+      success: true,
+      message: `${courseMeta.yearTitle} syllabus ${successVerb} successfully.`,
+      syllabus: formattedSyllabus,
+      ...(cleanupWarning ? { fileCleanupWarning: cleanupWarning } : {})
+    });
+  } catch (dbWriteErr) {
+    if (!savedDoc && dbWriteErr && dbWriteErr.code === 11000) {
+      await safelyUnlinkSyllabusIfUnreferenced(uploadedFilePath);
+      return res.status(409).json({
+        success: false,
+        code: "CONCURRENT_SYLLABUS_CONFLICT",
+        message: "Syllabus record was created concurrently. Please refresh and retry."
+      });
+    }
+    if (savedDoc) {
+      try {
+        if (wasNewDoc) {
+          await Syllabus.deleteOne({ _id: savedDoc._id });
+        } else if (prevSnapshot) {
+          await Syllabus.replaceOne({ _id: prevSnapshot._id }, prevSnapshot);
+        }
+      } catch (rbErr) {
+        console.error("Syllabus DB rollback error:", rbErr.message);
+      }
+    }
+    throw dbWriteErr;
+  }
+}
+
+async function resolveSyllabusAcademicYear(rawInput, hasExplicit, { rejectArchived = false } = {}) {
+  if (hasExplicit) {
+    if (typeof rawInput !== "string" || !stripHtmlTags(rawInput).trim()) {
+      return { valid: false, status: 400, code: "ACADEMIC_YEAR_REQUIRED", message: "Academic year query or field cannot be empty." };
+    }
+    const cleanInput = stripHtmlTags(rawInput).trim();
+    const yrDoc = await academicYearService.getAcademicYearByIdOrCode(cleanInput);
+    if (!yrDoc) {
+      return { valid: false, status: 400, code: "INVALID_ACADEMIC_YEAR", message: `Academic year '${cleanInput}' is not configured.` };
+    }
+    if (rejectArchived && yrDoc.status === "archived") {
+      return { valid: false, status: 409, code: "ARCHIVED_ACADEMIC_YEAR", message: `Academic year '${yrDoc.yearCode}' is archived and read-only.` };
+    }
+    return { valid: true, academicYear: yrDoc.yearCode, academicYearId: yrDoc._id || null, yearDoc: yrDoc };
+  }
+
+  const activeDoc = await academicYearService.getActiveAcademicYear();
+  if (!activeDoc || !activeDoc.yearCode) {
+    return {
+      valid: false,
+      status: 400,
+      code: "ACADEMIC_YEAR_REQUIRED",
+      message: "An academic year must be specified or an active academic year must be configured."
+    };
+  }
+  return { valid: true, academicYear: activeDoc.yearCode, academicYearId: activeDoc._id || null, yearDoc: activeDoc };
+}
+
 // GET /api/syllabus - Returns 3 year cards syllabus metadata dynamically scoped by academicYear
 app.get("/api/syllabus", async (req, res) => {
   try {
-    const requestedYear = req.query.academicYear ? stripHtmlTags(String(req.query.academicYear)).trim() : "";
+    const hasYearQuery = Boolean(req.query && Object.prototype.hasOwnProperty.call(req.query, "academicYear"));
+    let requestedYear = "";
+    if (hasYearQuery) {
+      if (typeof req.query.academicYear !== "string" || !stripHtmlTags(req.query.academicYear).trim()) {
+        return res.status(400).json({ success: false, code: "ACADEMIC_YEAR_REQUIRED", message: "Invalid or empty academicYear query parameter." });
+      }
+      requestedYear = stripHtmlTags(req.query.academicYear).trim();
+      const yrDoc = await academicYearService.getAcademicYearByIdOrCode(requestedYear);
+      if (!yrDoc) {
+        return res.status(400).json({ success: false, code: "INVALID_ACADEMIC_YEAR", message: `Academic year '${requestedYear}' is not configured.` });
+      }
+      requestedYear = yrDoc.yearCode;
+    }
     const activeCode = await academicYearService.getActiveYearCode();
     const targetAcademicYear = requestedYear || activeCode || "";
 
@@ -8616,7 +13611,7 @@ app.get("/api/syllabus", async (req, res) => {
   }
 });
 
-// GET /api/syllabus/:yearLevel - Returns single year syllabus metadata
+// GET /api/syllabus/:yearLevel - Returns single year syllabus metadata scoped by academicYear
 app.get("/api/syllabus/:yearLevel", requireAuth(), async (req, res) => {
   try {
     const yearLevel = resolveYearLevel(req.params.yearLevel);
@@ -8624,9 +13619,15 @@ app.get("/api/syllabus/:yearLevel", requireAuth(), async (req, res) => {
       return res.status(400).json({ success: false, message: "Invalid year level. Must be 1 (First Year), 2 (Second Year), or 3 (Third Year)." });
     }
 
-    const doc = await Syllabus.findOne({ yearLevel }).lean();
+    const hasYearQuery = Boolean(req.query && Object.prototype.hasOwnProperty.call(req.query, "academicYear"));
+    const yrRes = await resolveSyllabusAcademicYear(req.query ? req.query.academicYear : undefined, hasYearQuery);
+    if (!yrRes.valid) {
+      return res.status(yrRes.status).json({ success: false, code: yrRes.code, message: yrRes.message });
+    }
+
+    const doc = await Syllabus.findOne({ yearLevel, academicYear: yrRes.academicYear }).lean();
     if (!doc) {
-      return res.status(404).json({ success: false, message: `Syllabus not found for Year ${yearLevel}.` });
+      return res.status(404).json({ success: false, message: `Syllabus not found for Year ${yearLevel} in academic year ${yrRes.academicYear}.` });
     }
 
     res.json({
@@ -8639,7 +13640,7 @@ app.get("/api/syllabus/:yearLevel", requireAuth(), async (req, res) => {
   }
 });
 
-// GET /api/syllabus/:yearLevel/download - Authenticated safe streaming of syllabus PDF
+// GET /api/syllabus/:yearLevel/download - Authenticated safe streaming of syllabus PDF scoped by academicYear
 app.get("/api/syllabus/:yearLevel/download", requireAuth(), async (req, res) => {
   try {
     const yearLevel = resolveYearLevel(req.params.yearLevel);
@@ -8647,9 +13648,15 @@ app.get("/api/syllabus/:yearLevel/download", requireAuth(), async (req, res) => 
       return res.status(400).json({ success: false, message: "Invalid year level. Must be 1 (First Year), 2 (Second Year), or 3 (Third Year)." });
     }
 
-    const doc = await Syllabus.findOne({ yearLevel }).lean();
+    const hasYearQuery = Boolean(req.query && Object.prototype.hasOwnProperty.call(req.query, "academicYear"));
+    const yrRes = await resolveSyllabusAcademicYear(req.query ? req.query.academicYear : undefined, hasYearQuery);
+    if (!yrRes.valid) {
+      return res.status(yrRes.status).json({ success: false, code: yrRes.code, message: yrRes.message });
+    }
+
+    const doc = await Syllabus.findOne({ yearLevel, academicYear: yrRes.academicYear }).lean();
     if (!doc) {
-      return res.status(404).json({ success: false, message: `Syllabus not found for Year ${yearLevel}.` });
+      return res.status(404).json({ success: false, message: `Syllabus not found for Year ${yearLevel} in academic year ${yrRes.academicYear}.` });
     }
 
     const resolved = path.resolve(doc.storagePath);
@@ -8740,73 +13747,23 @@ app.post("/api/syllabus", requireAuth(["admin"]), (req, res) => {
         });
       }
 
-      const targetAcademicYear = req.body.academicYear
-        ? stripHtmlTags(String(req.body.academicYear).trim())
-        : (await academicYearService.getActiveYearCode());
-
-      if (!targetAcademicYear) {
-        if (fs.existsSync(uploadedFilePath)) fs.unlinkSync(uploadedFilePath);
-        return res.status(400).json({
-          success: false,
-          message: "An academic year must be specified or an active academic year must be configured before uploading syllabus."
-        });
+      const hasBodyYear = Boolean(req.body && Object.prototype.hasOwnProperty.call(req.body, "academicYear") && req.body.academicYear !== "");
+      const yrRes = await resolveSyllabusAcademicYear(req.body ? req.body.academicYear : undefined, hasBodyYear, { rejectArchived: true });
+      if (!yrRes.valid) {
+        await safelyUnlinkSyllabusIfUnreferenced(uploadedFilePath);
+        return res.status(yrRes.status).json({ success: false, code: yrRes.code, message: yrRes.message });
       }
-
-      let existing = await Syllabus.findOne({ yearLevel, academicYear: targetAcademicYear });
-      let oldPathToDelete = null;
-
-      if (existing) {
-        oldPathToDelete = existing.storagePath;
-        existing.yearTitle = courseMeta.yearTitle;
-        existing.academicYear = targetAcademicYear;
-        existing.semesterLabel = courseMeta.semesterLabel;
-        existing.semester = yearLevel;
-        existing.originalFilename = req.file.originalname;
-        existing.storedFilename = req.file.filename;
-        existing.storagePath = req.file.path;
-        existing.fileSize = req.file.size;
-        existing.mimeType = "application/pdf";
-        existing.uploadedBy = req.user.username || "admin";
-        existing.updatedAt = new Date();
-        await existing.save();
-      } else {
-        existing = await Syllabus.create({
-          yearLevel,
-          semester: yearLevel,
-          yearTitle: courseMeta.yearTitle,
-          academicYear: targetAcademicYear,
-          semesterLabel: courseMeta.semesterLabel,
-          originalFilename: req.file.originalname,
-          storedFilename: req.file.filename,
-          storagePath: req.file.path,
-          fileSize: req.file.size,
-          mimeType: "application/pdf",
-          uploadedBy: req.user.username || "admin"
-        });
-      }
-
-      // Safely delete old physical file if it differs from the newly uploaded file
-      if (oldPathToDelete && oldPathToDelete !== req.file.path && fs.existsSync(oldPathToDelete)) {
-        try {
-          const resolvedOld = path.resolve(oldPathToDelete);
-          if (resolvedOld.startsWith(SYLLABUS_BASE_DIR)) {
-            fs.unlinkSync(resolvedOld);
-          }
-        } catch (cleanupErr) {
-          console.warn("Could not delete old syllabus file:", cleanupErr.message);
-        }
-      }
-
-      fileSyncService.triggerSync();
-      return res.status(200).json({
-        success: true,
-        message: `${config.yearTitle} syllabus uploaded successfully.`,
-        syllabus: formatSyllabus(existing)
+      return await saveOrReplaceSyllabusDoc({
+        req,
+        res,
+        yearLevel,
+        courseMeta,
+        yrRes,
+        uploadedFilePath,
+        successVerb: "uploaded"
       });
     } catch (saveErr) {
-      if (fs.existsSync(uploadedFilePath)) {
-        try { fs.unlinkSync(uploadedFilePath); } catch (_) {}
-      }
+      await safelyUnlinkSyllabusIfUnreferenced(uploadedFilePath);
       console.error("Save syllabus error:", saveErr);
       return res.status(500).json({ success: false, message: "Failed to save syllabus." });
     }
@@ -8863,72 +13820,23 @@ app.put("/api/syllabus/:yearLevel", requireAuth(["admin"]), (req, res) => {
         });
       }
 
-      const targetAcademicYear = req.body.academicYear
-        ? stripHtmlTags(String(req.body.academicYear).trim())
-        : (await academicYearService.getActiveYearCode());
-
-      if (!targetAcademicYear) {
-        if (fs.existsSync(uploadedFilePath)) fs.unlinkSync(uploadedFilePath);
-        return res.status(400).json({
-          success: false,
-          message: "An academic year must be specified or an active academic year must be configured before replacing syllabus."
-        });
+      const hasBodyYear = Boolean(req.body && Object.prototype.hasOwnProperty.call(req.body, "academicYear") && req.body.academicYear !== "");
+      const yrRes = await resolveSyllabusAcademicYear(req.body ? req.body.academicYear : undefined, hasBodyYear, { rejectArchived: true });
+      if (!yrRes.valid) {
+        await safelyUnlinkSyllabusIfUnreferenced(uploadedFilePath);
+        return res.status(yrRes.status).json({ success: false, code: yrRes.code, message: yrRes.message });
       }
-
-      let existing = await Syllabus.findOne({ yearLevel, academicYear: targetAcademicYear });
-      let oldPathToDelete = null;
-
-      if (existing) {
-        oldPathToDelete = existing.storagePath;
-        existing.yearTitle = courseMeta.yearTitle;
-        existing.academicYear = targetAcademicYear;
-        existing.semesterLabel = courseMeta.semesterLabel;
-        existing.originalFilename = req.file.originalname;
-        existing.storedFilename = req.file.filename;
-        existing.storagePath = req.file.path;
-        existing.fileSize = req.file.size;
-        existing.mimeType = "application/pdf";
-        existing.uploadedBy = req.user.username || "admin";
-        existing.updatedAt = new Date();
-        await existing.save();
-      } else {
-        existing = await Syllabus.create({
-          yearLevel,
-          semester: yearLevel,
-          yearTitle: courseMeta.yearTitle,
-          academicYear: targetAcademicYear,
-          semesterLabel: courseMeta.semesterLabel,
-          originalFilename: req.file.originalname,
-          storedFilename: req.file.filename,
-          storagePath: req.file.path,
-          fileSize: req.file.size,
-          mimeType: "application/pdf",
-          uploadedBy: req.user.username || "admin"
-        });
-      }
-
-      if (oldPathToDelete && oldPathToDelete !== req.file.path && fs.existsSync(oldPathToDelete)) {
-        try {
-          const resolvedOld = path.resolve(oldPathToDelete);
-          const baseDirWithSep = SYLLABUS_BASE_DIR.endsWith(path.sep) ? SYLLABUS_BASE_DIR : SYLLABUS_BASE_DIR + path.sep;
-          if (resolvedOld === SYLLABUS_BASE_DIR || resolvedOld.startsWith(baseDirWithSep)) {
-            fs.unlinkSync(resolvedOld);
-          }
-        } catch (cleanupErr) {
-          console.warn("Could not delete old syllabus file:", cleanupErr.message);
-        }
-      }
-
-      fileSyncService.triggerSync();
-      return res.status(200).json({
-        success: true,
-        message: `${courseMeta.yearTitle} syllabus replaced successfully.`,
-        syllabus: formatSyllabus(existing)
+      return await saveOrReplaceSyllabusDoc({
+        req,
+        res,
+        yearLevel,
+        courseMeta,
+        yrRes,
+        uploadedFilePath,
+        successVerb: "replaced"
       });
     } catch (saveErr) {
-      if (fs.existsSync(uploadedFilePath)) {
-        try { fs.unlinkSync(uploadedFilePath); } catch (_) {}
-      }
+      await safelyUnlinkSyllabusIfUnreferenced(uploadedFilePath);
       console.error("Replace syllabus error:", saveErr);
       return res.status(500).json({ success: false, message: "Failed to replace syllabus." });
     }
@@ -8943,41 +13851,46 @@ app.delete("/api/syllabus/:yearLevel", requireAuth(["admin"]), async (req, res) 
       return res.status(400).json({ success: false, message: "Invalid year level: Must be 1, 2, or 3." });
     }
 
-    const targetAcademicYear = req.query.academicYear
-      ? stripHtmlTags(String(req.query.academicYear)).trim()
-      : (await academicYearService.getActiveYearCode());
-
-    const query = { yearLevel };
-    if (targetAcademicYear) {
-      query.academicYear = targetAcademicYear;
+    const hasYearQuery = Boolean(req.query && Object.prototype.hasOwnProperty.call(req.query, "academicYear"));
+    const yrRes = await resolveSyllabusAcademicYear(req.query ? req.query.academicYear : undefined, hasYearQuery, { rejectArchived: true });
+    if (!yrRes.valid) {
+      return res.status(yrRes.status).json({ success: false, code: yrRes.code, message: yrRes.message });
     }
+    const targetAcademicYear = yrRes.academicYear;
 
-    const doc = await Syllabus.findOne(query);
+    const doc = await Syllabus.findOne({ yearLevel, academicYear: targetAcademicYear });
     if (!doc) {
       return res.status(404).json({
         success: false,
-        message: `Syllabus not found for Year ${yearLevel}${targetAcademicYear ? ` in academic year ${targetAcademicYear}` : ""}.`
+        message: `Syllabus not found for Year ${yearLevel} in academic year ${targetAcademicYear}.`
       });
     }
 
-    if (doc.storagePath) {
-      try {
-        const resolved = path.resolve(doc.storagePath);
-        const baseDirWithSep = SYLLABUS_BASE_DIR.endsWith(path.sep) ? SYLLABUS_BASE_DIR : SYLLABUS_BASE_DIR + path.sep;
-        if ((resolved === SYLLABUS_BASE_DIR || resolved.startsWith(baseDirWithSep)) && fs.existsSync(resolved)) {
-          fs.unlinkSync(resolved);
-        }
-      } catch (err) {
-        console.warn("Could not unlink syllabus file:", err.message);
-      }
+    const delRes = await Syllabus.deleteOne({
+      _id: doc._id,
+      yearLevel,
+      academicYear: targetAcademicYear,
+      storedFilename: doc.storedFilename
+    });
+    if (!delRes || delRes.deletedCount !== 1) {
+      return res.status(409).json({
+        success: false,
+        code: "CONCURRENT_SYLLABUS_CONFLICT",
+        message: "Syllabus record was modified or deleted concurrently. Please refresh and retry."
+      });
     }
 
-    await Syllabus.deleteOne({ yearLevel });
+    let cleanupWarning = null;
+    if (doc.storagePath) {
+      const cleanupRes = await safelyUnlinkSyllabusIfUnreferenced(doc.storagePath, doc._id);
+      if (cleanupRes.error) cleanupWarning = cleanupRes.error;
+    }
     fileSyncService.triggerSync();
 
     return res.status(200).json({
       success: true,
-      message: `${doc.yearTitle || `Year ${yearLevel}`} syllabus deleted successfully.`
+      message: `${doc.yearTitle || `Year ${yearLevel}`} syllabus deleted successfully.`,
+      ...(cleanupWarning ? { fileCleanupWarning: cleanupWarning } : {})
     });
   } catch (error) {
     console.error("Delete syllabus error:", error);
@@ -9051,39 +13964,104 @@ app.use((err, req, res, next) => {
   });
 });
 
-const server = app.listen(PORT, "0.0.0.0", () => {
-  console.log(`CampusSphere backend running on port ${PORT}`);
-  const maskedUri = MONGODB_URI.replace(/\/\/([^:]+):([^@]+)@/, "//***:***@");
-  console.log(`Database Mode: MongoDB (${maskedUri})`);
-});
+const server = NO_RUNTIME_SIDE_EFFECTS
+  ? null
+  : app.listen(PORT, "0.0.0.0", () => {
+      console.log(`CampusSphere backend running on port ${PORT}`);
+      const maskedUri = MONGODB_URI.replace(/\/\/([^:]+):([^@]+)@/, "//***:***@");
+      console.log(`Database Mode: MongoDB (${maskedUri})`);
+    });
 
-const gracefulShutdown = (signal) => {
-  console.log(`Received ${signal}. Closing server gracefully...`);
-  server.close(async () => {
-    try {
-      if (mongoose.connection.readyState !== 0) {
-        await mongoose.disconnect();
-      }
-    } catch (_) {}
-    process.exit(0);
-  });
-  if (typeof setTimeout === "function") {
-    setTimeout(() => {
-      process.exit(0);
-    }, 10000).unref();
+const gracefulShutdown = (signal, exitCode = 0, options = {}) => {
+  if (shutdownPromise) {
+    return shutdownPromise;
   }
+
+  isShuttingDown = true;
+  isDatabaseInitialized = false;
+  databaseInitStatus = "failed";
+  databaseInitError = `Process shutting down (${signal})`;
+
+  const exitFn = typeof options.exit === "function" ? options.exit : (code) => process.exit(code);
+  const timeoutMs = Number.isFinite(options.timeoutMs) && options.timeoutMs > 0 ? options.timeoutMs : 10000;
+  const syncTimeoutMs = Number.isFinite(options.syncTimeoutMs) && options.syncTimeoutMs > 0 ? options.syncTimeoutMs : 3000;
+  const httpServer = options.server !== undefined ? options.server : server;
+  const disconnectFn = typeof options.disconnect === "function"
+    ? options.disconnect
+    : async () => {
+        if (mongoose.connection.readyState !== 0) {
+          await mongoose.disconnect();
+        }
+      };
+
+  console.log(`Received ${signal}. Closing server gracefully...`);
+
+  shutdownPromise = new Promise((resolve) => {
+    let settled = false;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(forceTimer);
+      try {
+        exitFn(exitCode);
+      } finally {
+        resolve({ signal, exitCode });
+      }
+    };
+
+    const forceTimer = setTimeout(() => {
+      console.error(`[SHUTDOWN] Bounded timeout (${timeoutMs}ms) reached during ${signal}; forcing termination.`);
+      finish();
+    }, timeoutMs);
+    if (typeof forceTimer.unref === "function") forceTimer.unref();
+
+    const drainResources = async () => {
+      try {
+        if (fileSyncService && typeof fileSyncService.flushAndWait === "function") {
+          await fileSyncService.flushAndWait(syncTimeoutMs);
+        } else if (fileSyncService && typeof fileSyncService.waitForSync === "function") {
+          await fileSyncService.waitForSync(syncTimeoutMs);
+        }
+      } catch (_) {}
+      try {
+        await disconnectFn();
+      } catch (_) {}
+      finish();
+    };
+
+    if (httpServer && typeof httpServer.close === "function" && httpServer.listening !== false) {
+      try {
+        httpServer.close(() => {
+          drainResources();
+        });
+        if (typeof httpServer.closeIdleConnections === "function") {
+          httpServer.closeIdleConnections();
+        }
+      } catch (_) {
+        drainResources();
+      }
+    } else {
+      drainResources();
+    }
+  });
+
+  return shutdownPromise;
 };
 
-process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
-process.on("SIGINT", () => gracefulShutdown("SIGINT"));
+if (!NO_RUNTIME_SIDE_EFFECTS) {
+  process.on("SIGTERM", () => gracefulShutdown("SIGTERM", 0));
+  process.on("SIGINT", () => gracefulShutdown("SIGINT", 0));
 
-process.on("unhandledRejection", (reason, promise) => {
-  console.error("Unhandled Rejection:", reason);
-});
+  process.on("unhandledRejection", (reason) => {
+    console.error("[FATAL] Unhandled Rejection:", reason);
+    gracefulShutdown("unhandledRejection", 1);
+  });
 
-process.on("uncaughtException", (error) => {
-  console.error("Uncaught Exception:", error);
-});
+  process.on("uncaughtException", (error) => {
+    console.error("[FATAL] Uncaught Exception:", error);
+    gracefulShutdown("uncaughtException", 1);
+  });
+}
 
 app.validateAuthConfig = validateAuthConfig;
 app.validateStartupConfig = validateStartupConfig;
@@ -9091,6 +14069,26 @@ app.getFacultyAuthorizedScope = getFacultyAuthorizedScope;
 app.isFacultyAuthorizedForTimetable = isFacultyAuthorizedForTimetable;
 app.canFacultySetSubject = canFacultySetSubject;
 app.validateFacultyAttendanceAuthorization = validateFacultyAttendanceAuthorization;
+app.isRecordStrictAcademicYearMatch = isRecordStrictAcademicYearMatch;
+app.filterDailyAttendanceFallback = filterDailyAttendanceFallback;
+app.resolveAttendanceQueryYear = resolveAttendanceQueryYear;
+app.resolveExpectedAcademicYearId = resolveExpectedAcademicYearId;
+app.getReadinessSnapshot = getReadinessSnapshot;
+app.verifyDatabaseIndexesReadOnly = verifyDatabaseIndexesReadOnly;
+app.initDatabase = () => ensureDatabaseInitialized({ explicit: true });
+app.gracefulShutdown = gracefulShutdown;
+app._resetLifecycleStateForTest = () => {
+  isDatabaseInitialized = false;
+  databaseInitStatus = "pending";
+  databaseInitError = null;
+  databaseIndexReady = false;
+  databaseIndexStatus = "unverified";
+  databaseIndexErrors = [];
+  databaseIndexWarnings = [];
+  isShuttingDown = false;
+  initInFlightPromise = null;
+  shutdownPromise = null;
+};
 
 module.exports = app;
 

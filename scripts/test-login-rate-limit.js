@@ -2,7 +2,8 @@
 // Dedicated automated test suite for CampusSphere Local Login API Rate-Limit Fix
 // Tests: Single Submission, Duplicate Prevention, Isolated Limiters, 429 Responses & Brute-Force Security
 
-require("dotenv").config();
+process.env.NODE_ENV = "test";
+process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/LoginRateLimit_bootstrap_test";
 const http = require("http");
 const mongoose = require("mongoose");
 const crypto = require("crypto");

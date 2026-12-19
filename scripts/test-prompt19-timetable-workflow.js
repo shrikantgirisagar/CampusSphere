@@ -28,7 +28,8 @@
  * U: PDF Export Division Resolution Integrity
  */
 
-require("dotenv").config();
+process.env.NODE_ENV = "test";
+process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/Prompt19_bootstrap_test";
 const http = require("http");
 const crypto = require("crypto");
 const fs = require("fs");

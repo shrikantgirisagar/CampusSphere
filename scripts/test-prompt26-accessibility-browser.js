@@ -46,7 +46,7 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
 
   const htmlFiles = ['index.html', 'courses.html', 'about.html', 'students.html'];
   htmlFiles.forEach(file => {
-    const fPath = path.join(rootDir, file);
+    const fPath = path.join(assetDir, file);
     if (!fs.existsSync(fPath)) return;
     const content = fs.readFileSync(fPath, 'utf-8');
 
@@ -135,9 +135,11 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
   const hasLoginTabs = indexHtml.includes('role="tab"') && indexHtml.includes('aria-selected="true"');
   logTest('index.html Login role buttons have role="tab" and aria-selected state', hasLoginTabs);
 
-  const hasSignupTablist = indexHtml.includes('class="role-tabs signup-role-tabs" role="tablist"') ||
-    (indexHtml.includes('signup-role-tabs') && indexHtml.includes('role="tablist"'));
-  logTest('index.html Signup role-tabs container has role="tablist"', hasSignupTablist);
+  // Public signup is intentionally student-only (no role tablist); verify accessible student-only markup & live regions.
+  const hasStudentOnlySignupA11y = indexHtml.includes('<input type="hidden" id="pageSignupRole" value="student">') &&
+    indexHtml.includes('id="pageSignupAcademicYearBanner" role="status" aria-live="polite"') &&
+    indexHtml.includes('id="pageSignupMessage" class="message auth-error-summary" role="alert" aria-live="polite"');
+  logTest('index.html Student-only signup form defines hidden role and accessible live-region status/alert elements', hasStudentOnlySignupA11y);
 
   // Modals in index.html have role="dialog" and aria-modal="true"
   const aiModalDialog = indexHtml.includes('id="aiAnalysisModal"') && indexHtml.includes('role="dialog"') && indexHtml.includes('aria-modal="true"');
@@ -264,9 +266,10 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
     const server = http.createServer((req, res) => {
       let reqPath = req.url.split('?')[0].split('#')[0];
       if (reqPath === '/') reqPath = '/index.html';
-      const filePath = path.join(rootDir, reqPath);
+      const safePath = path.normalize(reqPath).replace(/^(\.\.[\/\\])+/, '');
+      const filePath = path.resolve(assetDir, safePath.replace(/^[\\\/]+/, ''));
 
-      if (!fs.existsSync(filePath)) {
+      if (!filePath.startsWith(assetDir) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
         res.writeHead(404, { 'Content-Type': 'text/plain' });
         res.end('Not Found');
         return;

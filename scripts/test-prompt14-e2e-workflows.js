@@ -11,7 +11,9 @@
  * - Error Recovery & Security Bounds
  */
 
-require("dotenv").config();
+process.env.NODE_ENV = "test";
+process.env.CAMPUSSPHERE_SKIP_STARTUP = "1";
+process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/Prompt14_bootstrap_test";
 const http = require("http");
 const crypto = require("crypto");
 const mongoose = require("mongoose");
@@ -105,6 +107,7 @@ async function runE2EAudit() {
 
   // 1. Initialize isolated in-memory database & local test server
   await setupTestDb("Prompt14_test");
+  process.env.CAMPUSSPHERE_SKIP_STARTUP = "1";
   const app = require("../server");
   await new Promise(resolve => {
     server = app.listen(TEST_PORT, "127.0.0.1", () => {
@@ -113,10 +116,9 @@ async function runE2EAudit() {
     });
   });
 
-  // 2. Ensure MongoDB connected
+  // Ensure MongoDB connected cleanly on isolated test DB
   if (mongoose.connection.readyState !== 1) {
     await mongoose.connect(process.env.MONGODB_URI, {
-      dbName: "CampusSphere",
       serverSelectionTimeoutMS: 15000
     });
   }

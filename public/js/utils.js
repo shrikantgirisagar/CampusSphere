@@ -20,6 +20,7 @@
       window.validatePasswordStrength = window.validatePasswordStrength || utils.validatePasswordStrength;
       window.isValidEmailAddress = window.isValidEmailAddress || utils.isValidEmailAddress;
       window.getCourseYearForSemester = window.getCourseYearForSemester || utils.getCourseYearForSemester;
+      window.validateStudentBcaPlacement = window.validateStudentBcaPlacement || utils.validateStudentBcaPlacement;
       window.getAcademicYearForSemester = window.getAcademicYearForSemester || utils.getAcademicYearForSemester;
       window.getAcademicYearForCourseYear = window.getAcademicYearForCourseYear || utils.getAcademicYearForCourseYear;
     }
@@ -171,6 +172,24 @@
     return "1st Year";
   }
 
+  function validateStudentBcaPlacement(courseYear, semester) {
+    const cleanYear = String(courseYear || "").trim();
+    const cleanSem = String(semester || "").trim();
+    const validPairs = {
+      "1st Year": ["1st Semester", "2nd Semester"],
+      "2nd Year": ["3rd Semester", "4th Semester"],
+      "3rd Year": ["5th Semester", "6th Semester"]
+    };
+    const allowedSems = validPairs[cleanYear];
+    if (!allowedSems) {
+      return "Please select a valid BCA Course Year (1st Year, 2nd Year, or 3rd Year).";
+    }
+    if (!allowedSems.includes(cleanSem)) {
+      return `Invalid placement combination: ${cleanYear} only permits ${allowedSems.join(" or ")}.`;
+    }
+    return null;
+  }
+
   function getAcademicYearForSemester(sem) {
     // A semester number alone does not determine an academic year (Phase 8 Section 3.3.3.3)
     return (typeof window !== "undefined" && window.activeInstitutionalAcademicYear) ? window.activeInstitutionalAcademicYear : null;
@@ -190,6 +209,7 @@
     validateUsername,
     isValidEmailAddress,
     getCourseYearForSemester,
+    validateStudentBcaPlacement,
     getAcademicYearForSemester,
     getAcademicYearForCourseYear
   };

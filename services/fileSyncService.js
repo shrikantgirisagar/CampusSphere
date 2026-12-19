@@ -11,7 +11,9 @@ const EventEmitter = require("events");
 const syncEvents = new EventEmitter();
 syncEvents.setMaxListeners(50);
 
-const DATA_DIR = path.join(__dirname, "..", "data");
+const DATA_DIR = (process.env.NODE_ENV === "test" && process.env.CAMPUSSPHERE_TEST_DATA_DIR)
+  ? path.resolve(process.env.CAMPUSSPHERE_TEST_DATA_DIR)
+  : path.join(__dirname, "..", "data");
 const DB_FILE = path.join(DATA_DIR, "database.json");
 const USERS_FILE = path.join(DATA_DIR, "users.json");
 const ACADEMIC_FILE = path.join(DATA_DIR, "academic.json");
@@ -77,14 +79,23 @@ function sanitizeUserForExport(u, index = 0) {
 
   const syntheticEmail = `${cleanUsername || `user_${index + 1}`}@demo.campussphere.local`;
 
-  // Explicit allowlist construction
+  const validStatus = typeof u.status === "string" && u.status.trim()
+    ? u.status.trim().toLowerCase()
+    : "active";
+
+  // Explicit allowlist construction (never export statusReason, statusHistory, statusChangedBy, or credentials)
   const sanitized = {
     id,
     role,
+    status: validStatus,
     name: syntheticName,
     username: rawUsername,
     email: syntheticEmail
   };
+
+  if (typeof u.exitAcademicYear === "string" && u.exitAcademicYear.trim()) {
+    sanitized.exitAcademicYear = u.exitAcademicYear.trim();
+  }
 
   if (typeof u.department === "string" && u.department.trim()) sanitized.department = u.department.trim();
   if (typeof u.course === "string" && u.course.trim()) sanitized.course = u.course.trim();
@@ -94,6 +105,20 @@ function sanitizeUserForExport(u, index = 0) {
   if (typeof u.subject === "string" && u.subject.trim()) sanitized.subject = u.subject.trim();
   if (typeof u.academicYear === "string" && u.academicYear.trim()) sanitized.academicYear = u.academicYear.trim();
   if (typeof u.admissionYear === "string" && u.admissionYear.trim()) sanitized.admissionYear = u.admissionYear.trim();
+  if (role === "student") {
+    if (typeof u.placementState === "string" && u.placementState.trim()) {
+      sanitized.placementState = u.placementState.trim().toLowerCase();
+    }
+    if (u.officialPlacement && typeof u.officialPlacement === "object") {
+      sanitized.officialPlacement = {
+        courseYear: String(u.officialPlacement.courseYear || "").trim(),
+        semester: String(u.officialPlacement.semester || "").trim(),
+        division: String(u.officialPlacement.division || "").trim(),
+        academicYear: String(u.officialPlacement.academicYear || "").trim(),
+        source: String(u.officialPlacement.source || "").trim()
+      };
+    }
+  }
   if (Array.isArray(u.facultyAllocations)) sanitized.facultyAllocations = u.facultyAllocations;
 
   if (Array.isArray(u.subjects)) {
@@ -250,11 +275,12 @@ async function safeWriteJson(filePath, data) {
  * Synchronize authoritative MongoDB collections directly to local code/data files
  */
 async function syncFromMongoToFiles() {
-  if (process.env.NODE_ENV === "test") {
+  const hasIsolatedTestDir = Boolean(process.env.CAMPUSSPHERE_TEST_DATA_DIR);
+  if (process.env.NODE_ENV === "test" && !hasIsolatedTestDir) {
     return;
   }
   const mongoose = require("mongoose");
-  if (mongoose.connection && mongoose.connection.name && mongoose.connection.name.endsWith("_test")) {
+  if (!hasIsolatedTestDir && mongoose.connection && mongoose.connection.name && mongoose.connection.name.endsWith("_test")) {
     return;
   }
 
@@ -318,7 +344,7 @@ async function syncFromMongoToFiles() {
       counts: {
         totalUsers: sanitizedUsers.length,
         students: sanitizedUsers.filter(u => u.role === "student").length,
-        faculty: sanitizedUsers.filter(u => u.role === "faculty").length,
+        faculty: sanitizedUsers.filter(u => u.role === "faculty" && (u.status || "active") === "active").length,
         admins: sanitizedUsers.filter(u => u.role === "admin").length,
         timetables: (timetables || []).length,
         syllabi: (syllabi || []).length
@@ -394,10 +420,24 @@ function waitForSync(timeoutMs = 5000) {
   });
 }
 
+async function flushAndWait(timeoutMs = 3000) {
+  if (syncDebounceTimer) {
+    clearTimeout(syncDebounceTimer);
+    syncDebounceTimer = null;
+    await Promise.race([
+      syncFromMongoToFiles().catch(() => {}),
+      new Promise(resolve => setTimeout(resolve, timeoutMs))
+    ]);
+    return;
+  }
+  await waitForSync(timeoutMs);
+}
+
 module.exports = {
   syncFromMongoToFiles,
   triggerSync,
   waitForSync,
+  flushAndWait,
   syncEvents,
   safeWriteJson,
   cleanStaleTempFiles,

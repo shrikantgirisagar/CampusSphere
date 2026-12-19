@@ -2,12 +2,20 @@ const http = require('http');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const mongoose = require('mongoose');
-require('dotenv').config();
-const { setupTestDb, stopTestDb } = require('./lib/test-db');
+process.env.NODE_ENV = 'test';
+process.env.CAMPUSSPHERE_SKIP_STARTUP = '1';
+process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/AcademicSecurity_bootstrap_test';
+const { MongoMemoryReplSet, MongoMemoryServer } = require('mongodb-memory-server');
 
 const User = require('../models/User');
 const AcademicStore = require('../models/AcademicStore');
 const Timetable = require('../models/Timetable');
+const Assignment = require('../models/Assignment');
+const Note = require('../models/Note');
+const Notice = require('../models/Notice');
+const Attendance = require('../models/Attendance');
+const Mark = require('../models/Mark');
+const AcademicYear = require('../models/AcademicYear');
 
 const TEST_PORT = 3099;
 const BASE_URL = `http://localhost:${TEST_PORT}`;
@@ -45,15 +53,26 @@ function wait(ms) {
 async function run() {
   console.log('=== Academic Data APIs Security Test Suite ===\n');
 
-  // 1. Connect to isolated in-memory MongoDB
-  const mongoUri = await setupTestDb('AcademicSecurity_test');
-  console.log('✓ Connected to isolated in-memory MongoDB at:', mongoUri);
+  // 1. Connect to isolated replica-set in-memory MongoDB (enables ACID transaction routes)
+  const replSet = await MongoMemoryReplSet.create({
+    replSet: { count: 1, dbName: 'AcademicSecurity_test', storageEngine: 'wiredTiger' }
+  });
+  const baseUri = replSet.getUri();
+  const parsedUri = new URL(baseUri);
+  if (parsedUri.hostname !== '127.0.0.1' && parsedUri.hostname !== 'localhost') {
+    throw new Error('Refusing non-local test URI');
+  }
+  parsedUri.pathname = '/AcademicSecurity_test';
+  const mongoUri = parsedUri.toString();
+  process.env.MONGODB_URI = mongoUri;
+  await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 10000 });
+  console.log('✓ Connected to isolated replica-set MongoDB at:', mongoUri);
 
   // 2. Start server instance on test port
   console.log(`Starting test server on port ${TEST_PORT}...`);
   const serverProc = spawn('node', ['server.js'], {
     cwd: process.cwd(),
-    env: { ...process.env, PORT: String(TEST_PORT) },
+    env: { ...process.env, PORT: String(TEST_PORT), CAMPUSSPHERE_SKIP_STARTUP: '0' },
     stdio: 'pipe'
   });
 
@@ -116,8 +135,18 @@ async function run() {
     const hashedPwd = await hashPass(testPassword);
 
     await User.create([
-      { id: `id-${aliceUser}`, role: 'student', username: aliceUser, name: 'Alice Student', email: `${aliceUser}@test.edu`, passwordHash: hashedPwd, division: 'Div A', courseYear: '1st Year' },
-      { id: `id-${bobUser}`, role: 'student', username: bobUser, name: 'Bob Student', email: `${bobUser}@test.edu`, passwordHash: hashedPwd, division: 'Div B', courseYear: '1st Year' },
+      {
+        id: `id-${aliceUser}`, role: 'student', username: aliceUser, name: 'Alice Student', email: `${aliceUser}@test.edu`, passwordHash: hashedPwd,
+        division: 'Div A', semester: '1st Semester', courseYear: '1st Year', academicYear: '2026–27',
+        placementState: 'aligned',
+        officialPlacement: { courseYear: '1st Year', semester: '1st Semester', division: 'Div A', academicYear: '2026–27', source: 'admin_verified' }
+      },
+      {
+        id: `id-${bobUser}`, role: 'student', username: bobUser, name: 'Bob Student', email: `${bobUser}@test.edu`, passwordHash: hashedPwd,
+        division: 'Div B', semester: '1st Semester', courseYear: '1st Year', academicYear: '2026–27',
+        placementState: 'aligned',
+        officialPlacement: { courseYear: '1st Year', semester: '1st Semester', division: 'Div B', academicYear: '2026–27', source: 'admin_verified' }
+      },
       { id: `id-${facultyUser}`, role: 'faculty', username: facultyUser, name: 'Carol Faculty', email: `${facultyUser}@test.edu`, passwordHash: hashedPwd, subject: 'sub-bca101' },
       { id: `id-${adminUser}`, role: 'admin', username: adminUser, name: 'Dave Admin', email: `${adminUser}@test.edu`, passwordHash: hashedPwd }
     ]);
@@ -308,11 +337,15 @@ async function run() {
     const idorPrevented = !d11.students?.[bobUser] && !!d11.students?.[aliceUser] && targetAtt11.records?.[bobUser] === undefined;
     assertTest(idorPrevented, 'IDOR attack blocked: Client query parameters (?username=bob) completely ignored');
 
-    // Test 12: GET /api/academic/data with faculty token -> full operational data
+    // Test 12: GET /api/academic/data with faculty token -> privacy-scoped data (S-6)
     const t12 = await request('GET', '/api/academic/data', { Authorization: `Bearer ${facultyToken}` });
     const d12 = t12.body?.data || {};
-    const facultyFullAccess = t12.status === 200 && !!d12.students?.[aliceUser] && !!d12.students?.[bobUser];
-    assertTest(facultyFullAccess, 'Faculty receives complete operational academic store data');
+    const facSeesUnassignedMath = Boolean(d12.students?.[aliceUser]?.marks?.math || d12.students?.[bobUser]?.marks?.math);
+    const facSeesUnassignedAsgn = (d12.assignments || []).some(a => a.id === `asgn-alice-${timeTag}` || a.id === `asgn-bob-${timeTag}` || a.id === `asgn-broadcast-divb-${timeTag}`);
+    const facSeesStudentOnlyNotice = (d12.notices || []).some(n => n.id === `not-diva-${timeTag}`);
+    const facSeesCampusNotice = (d12.notices || []).some(n => n.id === `not-all-${timeTag}`) && (d12.notices || []).some(n => n.id === `not-fac-${timeTag}`);
+    const facultyPrivacyScoped = t12.status === 200 && !facSeesUnassignedMath && !facSeesUnassignedAsgn && !facSeesStudentOnlyNotice && facSeesCampusNotice;
+    assertTest(facultyPrivacyScoped, 'Faculty GET /api/academic/data redacts unassigned marks, assignments & student-only notices while keeping faculty/all notices');
 
     // Test 13: GET /api/academic/data with admin token -> full operational data
     const t13 = await request('GET', '/api/academic/data', { Authorization: `Bearer ${adminToken}` });
@@ -320,24 +353,48 @@ async function run() {
     const adminFullAccess = t13.status === 200 && !!d13.students?.[aliceUser] && !!d13.students?.[bobUser];
     assertTest(adminFullAccess, 'Admin receives complete operational academic store data');
 
+    let activeYrDoc = await AcademicYear.findOne({ status: 'active' }).lean();
+    if (!activeYrDoc) {
+      activeYrDoc = await AcademicYear.create({
+        yearCode: '2026–27',
+        title: 'Academic Year 2026–27',
+        startDate: new Date('2026-06-01'),
+        endDate: new Date('2027-05-31'),
+        status: 'active'
+      });
+    }
+    const activeYear = activeYrDoc.yearCode;
+    const academicYear = activeYear;
+    await User.updateOne({ username: facultyUser }, { $set: { academicYear: activeYear } });
+
     // Test 14: POST /api/timetable/sync RBAC
-    const t14_noAuth = await request('POST', '/api/timetable/sync', {}, { timetable: [] });
-    const t14_student = await request('POST', '/api/timetable/sync', { Authorization: `Bearer ${aliceToken}` }, { timetable: [] });
-    const t14_faculty = await request('POST', '/api/timetable/sync', { Authorization: `Bearer ${facultyToken}` }, { timetable: [] });
-    const t14_admin = await request('POST', '/api/timetable/sync', { Authorization: `Bearer ${adminToken}` }, { timetable: [] });
+    const t14_noAuth = await request('POST', '/api/timetable/sync', {}, { timetable: [], academicYear: activeYear });
+    const t14_student = await request('POST', '/api/timetable/sync', { Authorization: `Bearer ${aliceToken}` }, { timetable: [], academicYear: activeYear });
+    const t14_faculty = await request('POST', '/api/timetable/sync', { Authorization: `Bearer ${facultyToken}` }, { timetable: [], academicYear: activeYear });
+    const t14_admin = await request('POST', '/api/timetable/sync', { Authorization: `Bearer ${adminToken}` }, { timetable: [], academicYear: activeYear });
 
     const timetableRbacPass = t14_noAuth.status === 401 && t14_student.status === 403 && t14_faculty.status === 200 && t14_admin.status === 200;
-    assertTest(timetableRbacPass, 'POST /api/timetable/sync RBAC (Unauth=401, Student=403, Faculty=200, Admin=200)');
+    assertTest(timetableRbacPass, 'POST /api/timetable/sync RBAC (Unauth=401, Student=403, Faculty=200, Admin=200)', `fac=${t14_faculty.status}:${t14_faculty.body?.code || t14_faculty.body?.message} adm=${t14_admin.status}`);
 
     // Test 15: POST /api/academic/sync RBAC & Notice Author Sanitization
     const t15_noAuth = await request('POST', '/api/academic/sync', {}, { data: {} });
     const t15_student = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${aliceToken}` }, { data: {} });
     const t15_faculty = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${facultyToken}` }, {
       data: {
-        notices: [{ id: `not-spoof-${timeTag}`, title: 'Spoofed Admin Notice', authorRole: 'admin', postedBy: facultyUser }]
+        academicYear: activeYear,
+        notices: [{
+          id: `not-spoof-${timeTag}`,
+          title: 'Spoofed Admin Notice',
+          authorRole: 'admin',
+          postedBy: facultyUser,
+          target: 'student',
+          targetDivision: 'Div A',
+          targetSemester: '1st Semester',
+          academicYear: activeYear
+        }]
       }
     });
-    const t15_admin = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${adminToken}` }, { data: {} });
+    const t15_admin = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${adminToken}` }, { data: { academicYear: activeYear } });
 
     // Verify spoofed notice in store was sanitized
     const verifyStore = await AcademicStore.findOne({ storeKey: 'default_academic_store' });
@@ -345,25 +402,962 @@ async function run() {
     const authorRoleSanitized = spoofNotice ? spoofNotice.authorRole === 'faculty' : true;
 
     const academicSyncPass = t15_noAuth.status === 401 && t15_student.status === 403 && t15_faculty.status === 200 && t15_admin.status === 200 && authorRoleSanitized;
-    assertTest(academicSyncPass, 'POST /api/academic/sync RBAC & Faculty Notice authorRole spoof prevention');
+    assertTest(academicSyncPass, 'POST /api/academic/sync RBAC & Faculty Notice authorRole spoof prevention', `fac=${t15_faculty.status}:${t15_faculty.body?.code || t15_faculty.body?.message} adm=${t15_admin.status}`);
+
+    // =========================================================================
+    // FP1 Security Hardening Regression Checks (S-2 through S-7)
+    // =========================================================================
+    console.log('\n--- Running FP1 Faculty Security Hardening Checks ---');
+
+    const stuDivCUser = `charlie_divc_${timeTag}`;
+    const facDivAUser = `fac_diva_fp1_${timeTag}`;
+    const facDivCUser = `fac_divc_fp1_${timeTag}`;
+
+    await User.updateOne({ username: aliceUser }, {
+      $set: {
+        semester: '1st Semester',
+        division: 'Div A',
+        academicYear: activeYear,
+        placementState: 'aligned',
+        officialPlacement: { courseYear: '1st Year', semester: '1st Semester', division: 'Div A', academicYear: activeYear, source: 'admin_verified' }
+      }
+    });
+    await User.updateOne({ username: bobUser }, {
+      $set: {
+        semester: '1st Semester',
+        division: 'Div B',
+        academicYear: activeYear,
+        placementState: 'aligned',
+        officialPlacement: { courseYear: '1st Year', semester: '1st Semester', division: 'Div B', academicYear: activeYear, source: 'admin_verified' }
+      }
+    });
+    await User.create([
+      {
+        id: `id-${stuDivCUser}`, role: 'student', username: stuDivCUser, name: 'Charlie Div C', email: `${stuDivCUser}@test.edu`, passwordHash: hashedPwd,
+        division: 'Div C', semester: '1st Semester', courseYear: '1st Year', academicYear: activeYear,
+        placementState: 'aligned',
+        officialPlacement: { courseYear: '1st Year', semester: '1st Semester', division: 'Div C', academicYear: activeYear, source: 'admin_verified' }
+      },
+      {
+        id: `id-${facDivAUser}`,
+        role: 'faculty',
+        username: facDivAUser,
+        name: 'Div A Multi-Subject Faculty',
+        email: `${facDivAUser}@test.edu`,
+        passwordHash: hashedPwd,
+        division: 'Div A',
+        subject: 'sub-bca101',
+        subjects: ['sub-bca101', 'sub-bca201'],
+        subjectDivisions: { 'sub-bca101': 'Div A', 'sub-bca201': 'Div A' },
+        facultyAllocations: [
+          { academicYear: activeYear, subject: 'sub-bca101', semester: '1st Semester', division: 'Div A' },
+          { academicYear: activeYear, subject: 'sub-bca201', semester: '2nd Semester', division: 'Div A' }
+        ]
+      },
+      {
+        id: `id-${facDivCUser}`,
+        role: 'faculty',
+        username: facDivCUser,
+        name: 'Div C Dynamic Faculty',
+        email: `${facDivCUser}@test.edu`,
+        passwordHash: hashedPwd,
+        division: 'Div C',
+        subject: 'sub-bca101',
+        subjects: ['sub-bca101'],
+        facultyAllocations: [
+          { academicYear: activeYear, subject: 'sub-bca101', semester: '1st Semester', division: 'Div C' }
+        ]
+      }
+    ]);
+
+    const facDivALogin = await request('POST', '/api/auth/login', {}, { role: 'faculty', username: facDivAUser, password: testPassword });
+    const facDivCLogin = await request('POST', '/api/auth/login', {}, { role: 'faculty', username: facDivCUser, password: testPassword });
+    const facDivAToken = facDivALogin.body?.token;
+    const facDivCToken = facDivCLogin.body?.token;
+
+    // Test 16 (S-2): subjectMarksConfig authorization & validation
+    const t16_unassigned = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${facDivAToken}` }, {
+      data: {
+        academicYear: activeYear,
+        subjectMarksConfig: { 'sub-bca102': { maxInternal1: 40, maxInternal2: 20 } }
+      }
+    });
+    const t16_malformed = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${facDivAToken}` }, {
+      data: {
+        academicYear: activeYear,
+        subjectMarksConfig: { 'sub-bca101': { maxInternal1: 35, maxInternal2: 20 } }
+      }
+    });
+    const t16_valid = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${facDivAToken}` }, {
+      data: {
+        academicYear: activeYear,
+        subjectMarksConfig: { 'sub-bca101': { maxInternal1: 40, maxInternal2: 20 } }
+      }
+    });
+    assertTest(
+      t16_unassigned.status === 403 && t16_malformed.status === 400 && t16_valid.status === 200,
+      'S-2: subjectMarksConfig blocks unassigned subjects (403), invalid max marks (400), and permits own subject 20/40 config (200)',
+      `unassigned=${t16_unassigned.status}:${t16_unassigned.body?.code || t16_unassigned.body?.message} malformed=${t16_malformed.status}:${t16_malformed.body?.code || t16_malformed.body?.message} valid=${t16_valid.status}:${t16_valid.body?.code || t16_valid.body?.message}`
+    );
+
+    // Test 17 (S-3): Server-side marks bounds & final policy enforcement
+    const t17_spoofCap = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${facDivAToken}` }, {
+      data: {
+        academicYear: activeYear,
+        students: {
+          [aliceUser]: {
+            marks: { 'sub-bca101': { internal1: 45, maxInternal1: 100, internal2: 10, maxInternal2: 20, assignment: 8, maxAssignment: 10, academicYear } }
+          }
+        }
+      }
+    });
+    const t17_negAssign = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${facDivAToken}` }, {
+      data: {
+        academicYear: activeYear,
+        students: {
+          [aliceUser]: {
+            marks: { 'sub-bca101': { internal1: 25, internal2: 10, assignment: 11, academicYear } }
+          }
+        }
+      }
+    });
+    const t17_finalMark = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${facDivAToken}` }, {
+      data: {
+        academicYear: activeYear,
+        students: {
+          [aliceUser]: {
+            marks: { 'sub-bca101': { internal1: 25, final: 60, academicYear } }
+          }
+        }
+      }
+    });
+    assertTest(
+      t17_spoofCap.status === 400 && t17_negAssign.status === 400 && t17_finalMark.status === 400 && t17_finalMark.body?.code === 'FINAL_MARKS_POLICY_UNDEFINED',
+      'S-3: CIE bounds reject spoofed maxInternal1 (400), over-max assignment >10 (400), and undefined final mark policy (400)',
+      `spoof=${t17_spoofCap.status}:${t17_spoofCap.body?.code} assign=${t17_negAssign.status}:${t17_negAssign.body?.code} final=${t17_finalMark.status}:${t17_finalMark.body?.code}`
+    );
+
+    // Test 18 (S-3 null preservation): Missing marks remain null (never fabricated 0)
+    const t18_nullMarks = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${facDivAToken}` }, {
+      data: {
+        academicYear: activeYear,
+        students: {
+          [aliceUser]: {
+            marks: { 'sub-bca101': { internal1: null, internal2: null, assignment: null, academicYear } }
+          }
+        }
+      }
+    });
+    const storeNullCheck = await AcademicStore.findOne({ storeKey: 'default_academic_store' }).lean();
+    const dbNullMark = await Mark.findOne({ studentUsername: aliceUser, subject: 'sub-bca101', academicYear }).lean();
+    const storeMarkEntry = storeNullCheck?.students?.[aliceUser]?.marks?.['sub-bca101'];
+    assertTest(
+      t18_nullMarks.status === 200 &&
+      storeMarkEntry?.internal1 === null && storeMarkEntry?.total === null &&
+      dbNullMark?.internal1 === null && dbNullMark?.total === null,
+      'S-3: Missing/cleared marks preserve null without fabricating 0 in AcademicStore or Mark collection'
+    );
+
+    // Test 19 (S-4 targetDivision): Div A faculty cannot publish assignment to Div B via targetDivision
+    const t19_targetDivB = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${facDivAToken}` }, {
+      data: {
+        academicYear: activeYear,
+        assignments: [{
+          id: `asgn_crossdiv_${timeTag}`,
+          title: 'Cross Division Leak',
+          subject: 'sub-bca101',
+          semester: '1st Semester',
+          division: 'Div A',
+          targetDivision: 'Div B',
+          student: 'all',
+          academicYear
+        }]
+      }
+    });
+    const t19_onlyTargetDivB = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${facDivAToken}` }, {
+      data: {
+        academicYear: activeYear,
+        assignments: [{
+          id: `asgn_onlytarget_${timeTag}`,
+          title: 'Target Div B Only',
+          subject: 'sub-bca101',
+          semester: '1st Semester',
+          targetDivision: 'Div B',
+          student: 'all',
+          academicYear
+        }]
+      }
+    });
+    assertTest(
+      t19_targetDivB.status === 403 && t19_onlyTargetDivB.status === 403,
+      'S-4: Div A faculty cannot publish assignments targeting Div B via targetDivision (403)'
+    );
+
+    // Test 20 (S-5 cross-semester & omitted params): Subject X cannot borrow Subject Y's semester; omitted div/sem cannot bypass
+    const t20_borrowSem = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${facDivAToken}` }, {
+      data: {
+        academicYear: activeYear,
+        assignments: [{
+          id: `asgn_borrowsem_${timeTag}`,
+          title: 'Cross Semester Borrow',
+          subject: 'sub-bca101',
+          semester: '2nd Semester',
+          targetDivision: 'Div A',
+          student: 'all',
+          academicYear
+        }]
+      }
+    });
+    const t20_omitDiv = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${facDivAToken}` }, {
+      data: {
+        academicYear: activeYear,
+        assignments: [{
+          id: `asgn_omitdiv_${timeTag}`,
+          title: 'Missing Division Bypass',
+          subject: 'sub-bca101',
+          semester: '1st Semester',
+          student: 'all',
+          academicYear
+        }]
+      }
+    });
+    const t20_omitSem = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${facDivAToken}` }, {
+      data: {
+        academicYear: activeYear,
+        notes: [{
+          id: `note_omitsem_${timeTag}`,
+          title: 'Missing Semester Bypass',
+          subject: 'sub-bca101',
+          division: 'Div A',
+          academicYear
+        }]
+      }
+    });
+    assertTest(
+      t20_borrowSem.status === 403 && t20_omitDiv.status === 403 && t20_omitSem.status === 403,
+      'S-5: Subject X cannot borrow Subject Y semester (403) and omitted division/semester cannot bypass (403)'
+    );
+
+    // Test 21 (S-5 dynamic divisions + S-6 cross-division redaction):
+    const t21_divCMarks = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${facDivCToken}` }, {
+      data: {
+        academicYear: activeYear,
+        students: {
+          [stuDivCUser]: {
+            marks: { 'sub-bca101': { internal1: 16, internal2: 17, assignment: 9, academicYear } }
+          }
+        }
+      }
+    });
+    const t21_divCCross = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${facDivCToken}` }, {
+      data: {
+        academicYear: activeYear,
+        students: {
+          [aliceUser]: {
+            marks: { 'sub-bca101': { internal1: 18, academicYear } }
+          }
+        }
+      }
+    });
+    const t21_facDivAFetch = await request('GET', '/api/academic/data', { Authorization: `Bearer ${facDivAToken}` });
+    const d21 = t21_facDivAFetch.body?.data || {};
+    const seesOwnAlice = !!d21.students?.[aliceUser]?.marks?.['sub-bca101'];
+    const seesDivCCharlie = !!d21.students?.[stuDivCUser];
+    assertTest(
+      t21_divCMarks.status === 200 && t21_divCCross.status === 403 && seesOwnAlice && !seesDivCCharlie,
+      'S-5/S-6: Dynamic Div C allocation permitted for Div C student, blocked for Div A student (403), and Div C marks redacted from Div A faculty'
+    );
+
+    // Test 22 (S-7 timetable whole-document deletion): Faculty blocked (403), Admin permitted (200)
+    await Timetable.create({
+      division: 'Div A',
+      semester: '1st Semester',
+      academicYear: activeYear,
+      cells: [{ dayIndex: 0, slotIndex: 0, subject: 'sub-bca101' }]
+    });
+    const t22_facDelete = await request('DELETE', `/api/timetable?semester=${encodeURIComponent('1st Semester')}&division=${encodeURIComponent('Div A')}&academicYear=${encodeURIComponent(activeYear)}`, {
+      Authorization: `Bearer ${facDivAToken}`
+    });
+    const t22_admDelete = await request('DELETE', `/api/timetable?semester=${encodeURIComponent('1st Semester')}&division=${encodeURIComponent('Div A')}&academicYear=${encodeURIComponent(activeYear)}`, {
+      Authorization: `Bearer ${adminToken}`
+    });
+    const remainingTt = await Timetable.findOne({ semester: '1st Semester', division: 'Div A', academicYear: activeYear }).lean();
+    assertTest(
+      t22_facDelete.status === 403 && t22_admDelete.status === 200 && !remainingTt,
+      'S-7: Faculty blocked from deleting shared timetable (403) while Admin retains deletion (200)',
+      `fac=${t22_facDelete.status}:${t22_facDelete.body?.message} adm=${t22_admDelete.status}:${t22_admDelete.body?.message} rem=${!!remainingTt}`
+    );
+
+    // =========================================================================
+    // FP2 Scoped Faculty Academic Sync Repair Checks (Replica Set Phase)
+    // =========================================================================
+    console.log('\n--- Running FP2 Scoped Synchronization Regression Checks (Replica Set) ---');
+
+    // Seed unrelated unversioned historical records and peer faculty marks that MUST NOT block scoped faculty writes
+    await AcademicStore.updateOne(
+      { storeKey: 'default_academic_store' },
+      {
+        $push: {
+          notices: { id: `hist-notice-${timeTag}`, title: 'Legacy Unversioned Notice', authorRole: 'admin', academicYear: '' },
+          assignments: { id: `hist-asgn-${timeTag}`, title: 'Legacy Unversioned Asgn', subject: 'sub-bca102', academicYear: '' }
+        },
+        $set: {
+          [`students.${aliceUser}.marks.math`]: { internal1: 20, internal2: 19, final: 55, total: 94 }
+        }
+      }
+    );
+
+    // Test 23 (FP2-A/B): Scoped marks config & marks save succeed without full ACADEMIC payload, preserve nulls & untouched peer/historical data
+    const t23_cfg = await request('PUT', '/api/academic/marks-config', { Authorization: `Bearer ${facDivAToken}` }, {
+      subject: 'sub-bca101',
+      maxInternal1: 40,
+      maxInternal2: 20,
+      academicYear: activeYear
+    });
+    const t23_marks = await request('PUT', '/api/academic/marks', { Authorization: `Bearer ${facDivAToken}` }, {
+      subject: 'sub-bca101',
+      division: 'Div A',
+      semester: '1st Semester',
+      academicYear: activeYear,
+      entries: [
+        { studentUsername: aliceUser, internal1: 31, internal2: null, assignment: null }
+      ]
+    });
+    const t23_nullMarks = await request('PUT', '/api/academic/marks', { Authorization: `Bearer ${facDivAToken}` }, {
+      subject: 'sub-bca101',
+      division: 'Div A',
+      semester: '1st Semester',
+      academicYear: activeYear,
+      entries: [
+        { studentUsername: aliceUser, internal1: null, internal2: null, assignment: null }
+      ]
+    });
+    const store23 = await AcademicStore.findOne({ storeKey: 'default_academic_store' }).lean();
+    const dbMark23 = await Mark.findOne({ studentUsername: aliceUser, subject: 'sub-bca101', academicYear: activeYear }).lean();
+    const peerMathPreserved = store23?.students?.[aliceUser]?.marks?.math?.internal1 === 20;
+    const histNoticePreserved = (store23?.notices || []).some(n => n && n.id === `hist-notice-${timeTag}`);
+    assertTest(
+      t23_cfg.status === 200 && t23_marks.status === 200 && t23_nullMarks.status === 200 &&
+      t23_marks.body?.updatedMarks?.[aliceUser]?.internal1 === 31 &&
+      t23_marks.body?.updatedMarks?.[aliceUser]?.internal2 === null &&
+      dbMark23?.internal1 === null && dbMark23?.total === null &&
+      peerMathPreserved && histNoticePreserved,
+      'FP2 Test 23: Scoped marks & config succeed alongside unversioned history, preserve nulls, and keep peer marks untouched'
+    );
+
+    // Test 24 (FP2-B): Unauthorized & malformed scoped marks/config writes rejected
+    const t24_unauthSub = await request('PUT', '/api/academic/marks', { Authorization: `Bearer ${facDivAToken}` }, {
+      subject: 'sub-bca102',
+      academicYear: activeYear,
+      entries: [{ studentUsername: aliceUser, internal1: 10, internal2: 10, assignment: 8 }]
+    });
+    const t24_crossDiv = await request('PUT', '/api/academic/marks', { Authorization: `Bearer ${facDivAToken}` }, {
+      subject: 'sub-bca101',
+      division: 'Div A',
+      semester: '1st Semester',
+      academicYear: activeYear,
+      entries: [{ studentUsername: bobUser, internal1: 10, internal2: 10, assignment: 8 }]
+    });
+    const t24_massAssign = await request('PUT', '/api/academic/marks-config', { Authorization: `Bearer ${facDivAToken}` }, {
+      subject: 'sub-bca101',
+      maxInternal1: 20,
+      maxInternal2: 20,
+      role: 'admin'
+    });
+    const t24_overMax = await request('PUT', '/api/academic/marks', { Authorization: `Bearer ${facDivAToken}` }, {
+      subject: 'sub-bca101',
+      division: 'Div A',
+      semester: '1st Semester',
+      academicYear: activeYear,
+      entries: [{ studentUsername: aliceUser, internal1: 45, internal2: 10, assignment: 8 }]
+    });
+    assertTest(
+      t24_unauthSub.status === 403 && t24_crossDiv.status === 403 && t24_massAssign.status === 400 && t24_overMax.status === 400,
+      'FP2 Test 24: Scoped marks/config reject unassigned subject (403), cross-division student (403), mass assignment (400), and over-max (400)'
+    );
+
+    // Test 25 (FP2-B): Scoped assignments CRUD + cross-division/cross-owner blocks
+    const t25_create = await request('POST', '/api/academic/assignments', { Authorization: `Bearer ${facDivAToken}` }, {
+      id: `fp2_asgn_${timeTag}`,
+      title: 'FP2 Scoped Assignment',
+      subject: 'sub-bca101',
+      targetDivision: 'Div A',
+      semester: '1st Semester',
+      due: '2026-11-20',
+      students: [aliceUser],
+      academicYear: activeYear
+    });
+    const t25_crossDivTarget = await request('POST', '/api/academic/assignments', { Authorization: `Bearer ${facDivAToken}` }, {
+      id: `fp2_asgn_bad_${timeTag}`,
+      title: 'Cross Div Target',
+      subject: 'sub-bca101',
+      targetDivision: 'Div B',
+      semester: '1st Semester',
+      due: '2026-11-20',
+      students: [bobUser],
+      academicYear: activeYear
+    });
+    const t25_crossStuLeak = await request('POST', '/api/academic/assignments', { Authorization: `Bearer ${facDivAToken}` }, {
+      id: `fp2_asgn_badstu_${timeTag}`,
+      title: 'Div B Student Inside Div A Target',
+      subject: 'sub-bca101',
+      targetDivision: 'Div A',
+      semester: '1st Semester',
+      due: '2026-11-20',
+      students: [bobUser],
+      academicYear: activeYear
+    });
+    const createdAsgnId = t25_create.body?.assignments?.[0]?.assignmentId || t25_create.body?.assignments?.[0]?.id;
+    const t25_peerDel = await request('DELETE', `/api/academic/assignments/${encodeURIComponent(createdAsgnId)}?academicYear=${encodeURIComponent(activeYear)}`, {
+      Authorization: `Bearer ${facultyToken}`
+    });
+    const t25_ownClear = await request('DELETE', `/api/academic/assignments/subject/sub-bca101?division=${encodeURIComponent('Div A')}&academicYear=${encodeURIComponent(activeYear)}`, {
+      Authorization: `Bearer ${facDivAToken}`
+    });
+    const store25 = await AcademicStore.findOne({ storeKey: 'default_academic_store' }).lean();
+    const histAsgnStillIntact = (store25?.assignments || []).some(a => a && a.id === `hist-asgn-${timeTag}`);
+    assertTest(
+      t25_create.status === 200 && t25_crossDivTarget.status === 403 && t25_crossStuLeak.status === 403 &&
+      t25_peerDel.status === 403 && t25_ownClear.status === 200 && histAsgnStillIntact,
+      'FP2 Test 25: Scoped assignments enforce division/student/authorship isolation and preserve historical assignments on bulk clear'
+    );
+
+    // Test 26 (FP2-B): Scoped notes CRUD + cross-authorship/scope blocks
+    const t26_create = await request('POST', '/api/academic/notes', { Authorization: `Bearer ${facDivAToken}` }, {
+      id: `fp2_note_${timeTag}`,
+      subject: 'sub-bca101',
+      semester: '1st Semester',
+      title: 'FP2 Scoped Note',
+      division: 'Div A',
+      academicYear: activeYear
+    });
+    const t26_crossDiv = await request('POST', '/api/academic/notes', { Authorization: `Bearer ${facDivAToken}` }, {
+      id: `fp2_note_bad_${timeTag}`,
+      subject: 'sub-bca101',
+      semester: '1st Semester',
+      title: 'Div B Note Attempt',
+      division: 'Div B',
+      academicYear: activeYear
+    });
+    const t26_peerDel = await request('DELETE', `/api/academic/notes/fp2_note_${timeTag}?academicYear=${encodeURIComponent(activeYear)}`, {
+      Authorization: `Bearer ${facultyToken}`
+    });
+    const t26_ownDel = await request('DELETE', `/api/academic/notes/fp2_note_${timeTag}?academicYear=${encodeURIComponent(activeYear)}`, {
+      Authorization: `Bearer ${facDivAToken}`
+    });
+    assertTest(
+      t26_create.status === 200 && t26_crossDiv.status === 403 && t26_peerDel.status === 403 && t26_ownDel.status === 200,
+      'FP2 Test 26: Scoped notes enforce division & authorship bounds across create and delete'
+    );
+
+    // Test 27 (FP2-B): Scoped notices create/delete isolate ownership and force faculty authorRole
+    const t27_create = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
+      id: `fp2_not_${timeTag}`,
+      title: 'FP2 Faculty Notice',
+      text: 'Scoped notice test',
+      category: 'Academic',
+      target: 'student',
+      targetDivision: 'Div A',
+      targetSemester: '1st Semester',
+      subject: 'sub-bca101',
+      academicYear: activeYear
+    });
+    const t27_spoofMass = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
+      title: 'Spoof Role',
+      text: 'Test',
+      authorRole: 'admin',
+      academicYear: activeYear
+    });
+    const t27_peerDel = await request('DELETE', `/api/academic/notices/fp2_not_${timeTag}?academicYear=${encodeURIComponent(activeYear)}`, {
+      Authorization: `Bearer ${facultyToken}`
+    });
+    const t27_ownDel = await request('DELETE', `/api/academic/notices/fp2_not_${timeTag}?academicYear=${encodeURIComponent(activeYear)}`, {
+      Authorization: `Bearer ${facDivAToken}`
+    });
+    assertTest(
+      t27_create.status === 200 && t27_create.body?.notice?.authorRole === 'faculty' &&
+      t27_spoofMass.status === 400 && t27_peerDel.status === 403 && t27_ownDel.status === 200,
+      'FP2 Test 27: Scoped notices enforce canonical authorRole, reject mass assignment (400), and isolate deletion'
+    );
+
+    // Test 28 (FP2-C): Attendance GET/POST/PUT/DELETE/SubjectClear deduplicate retries & isolate divisions
+    const t28_post1 = await request('POST', '/api/attendance', { Authorization: `Bearer ${facDivAToken}` }, {
+      subject: 'sub-bca101',
+      division: 'Div A',
+      semester: '1st Semester',
+      courseYear: '1st Year',
+      date: '01-10-26',
+      isoDate: '2026-10-01',
+      records: { [aliceUser]: 'P' },
+      academicYear: activeYear
+    });
+    // Repeat exact POST (simulating double-submit/retry) -> must upsert atomically without duplicate Attendance doc
+    const t28_post2 = await request('POST', '/api/attendance', { Authorization: `Bearer ${facDivAToken}` }, {
+      subject: 'sub-bca101',
+      division: 'Div A',
+      semester: '1st Semester',
+      courseYear: '1st Year',
+      date: '01-10-26',
+      isoDate: '2026-10-01',
+      records: { [aliceUser]: 'A' },
+      academicYear: activeYear
+    });
+    // Admin creates a Div B attendance session for same subject; Div A bulk clear must NOT delete Div B!
+    const t28_divBAdmin = await request('POST', '/api/attendance', { Authorization: `Bearer ${adminToken}` }, {
+      subject: 'sub-bca101',
+      division: 'Div B',
+      semester: '1st Semester',
+      courseYear: '1st Year',
+      date: '01-10-26',
+      isoDate: '2026-10-01',
+      records: { [bobUser]: 'P' },
+      academicYear: activeYear
+    });
+    const t28_get = await request('GET', `/api/attendance?subject=sub-bca101&academicYear=${encodeURIComponent(activeYear)}`, {
+      Authorization: `Bearer ${facDivAToken}`
+    });
+    const attDivACount = await Attendance.countDocuments({ subject: 'sub-bca101', division: 'Div A', isoDate: '2026-10-01', academicYear: activeYear });
+    const t28_facClear = await request('DELETE', `/api/attendance/subject/sub-bca101?academicYear=${encodeURIComponent(activeYear)}`, {
+      Authorization: `Bearer ${facDivAToken}`
+    });
+    const divBStillExists = await Attendance.findOne({ subject: 'sub-bca101', division: 'Div B', isoDate: '2026-10-01', academicYear: activeYear }).lean();
+    assertTest(
+      t28_post1.status === 200 && t28_post2.status === 200 && t28_divBAdmin.status === 200 &&
+      t28_get.status === 200 && Array.isArray(t28_get.body?.attendance) &&
+      t28_get.body.attendance.length === 1 && t28_get.body.attendance[0].division === 'Div A' &&
+      attDivACount === 1 && t28_facClear.status === 200 && Boolean(divBStillExists),
+      'FP2 Test 28: Attendance GET/POST/clear deduplicate retries, enforce Div A isolation, and preserve Div B sessions'
+    );
+
+    // =========================================================================
+    // ROUND FP3 TESTS: Timetable AcademicYear Handling, Subject Isolation & Authoritative Faculty View
+    // =========================================================================
+    // Test 29 (FP3-A): Create and update timetable with server active academicYear; reject missing/invalid/non-active years
+    const fp3Days = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const fp3Slots = ['09:00-10:00', '10:00-11:00'];
+    const fp3CreateRes = await request('PUT', '/api/timetable', { Authorization: `Bearer ${facDivAToken}` }, {
+      semester: '1st Semester',
+      division: 'Div A',
+      academicYear: activeYear,
+      days: fp3Days,
+      timeSlots: fp3Slots,
+      cells: [{ dayIndex: 0, slotIndex: 0, subject: 'sub-bca101' }]
+    });
+    const fp3UpdateRes = await request('PUT', '/api/timetable', { Authorization: `Bearer ${facDivAToken}` }, {
+      semester: '1st Semester',
+      division: 'Div A',
+      academicYear: activeYear,
+      days: fp3Days,
+      timeSlots: fp3Slots,
+      cells: [
+        { dayIndex: 0, slotIndex: 0, subject: 'sub-bca101' },
+        { dayIndex: 1, slotIndex: 1, subject: 'sub-bca101' }
+      ]
+    });
+    const fp3SavedDoc = await Timetable.findOne({ semester: '1st Semester', division: 'Div A', academicYear: activeYear }).lean();
+    const fp3DocCount = await Timetable.countDocuments({ semester: '1st Semester', division: 'Div A', academicYear: activeYear });
+
+    const upcomingYr = `2097–98`;
+    const completedYr = `2021–22`;
+    await AcademicYear.create([
+      { yearCode: upcomingYr, title: 'Upcoming FP3 Test', startDate: new Date('2097-06-01'), endDate: new Date('2098-05-31'), status: 'upcoming' },
+      { yearCode: completedYr, title: 'Completed FP3 Test', startDate: new Date('2021-06-01'), endDate: new Date('2022-05-31'), status: 'completed' }
+    ]);
+    const fp3MissingYearRes = await request('PUT', '/api/timetable', { Authorization: `Bearer ${facDivAToken}` }, {
+      semester: '1st Semester', division: 'Div A', days: fp3Days, timeSlots: fp3Slots, cells: [{ dayIndex: 0, slotIndex: 0, subject: 'sub-bca101' }]
+    });
+    const fp3BogusYearRes = await request('PUT', '/api/timetable', { Authorization: `Bearer ${facDivAToken}` }, {
+      semester: '1st Semester', division: 'Div A', academicYear: '2099-00', days: fp3Days, timeSlots: fp3Slots, cells: [{ dayIndex: 0, slotIndex: 0, subject: 'sub-bca101' }]
+    });
+    const fp3UpcomingYearRes = await request('PUT', '/api/timetable', { Authorization: `Bearer ${facDivAToken}` }, {
+      semester: '1st Semester', division: 'Div A', academicYear: upcomingYr, days: fp3Days, timeSlots: fp3Slots, cells: [{ dayIndex: 0, slotIndex: 0, subject: 'sub-bca101' }]
+    });
+    const fp3CompletedYearRes = await request('PUT', '/api/timetable', { Authorization: `Bearer ${facDivAToken}` }, {
+      semester: '1st Semester', division: 'Div A', academicYear: completedYr, days: fp3Days, timeSlots: fp3Slots, cells: [{ dayIndex: 0, slotIndex: 0, subject: 'sub-bca101' }]
+    });
+    // Simulate no active academic year configured on server
+    await AcademicYear.updateOne({ yearCode: activeYear }, { $set: { status: 'upcoming' } });
+    const fp3NoActiveServerRes = await request('PUT', '/api/timetable', { Authorization: `Bearer ${adminToken}` }, {
+      semester: '1st Semester', division: 'Div A', academicYear: activeYear, days: fp3Days, timeSlots: fp3Slots, cells: [{ dayIndex: 0, slotIndex: 0, subject: 'sub-bca101' }]
+    });
+    await AcademicYear.updateOne({ yearCode: activeYear }, { $set: { status: 'active' } });
+
+    assertTest(
+      fp3CreateRes.status === 200 && fp3UpdateRes.status === 200 && fp3DocCount === 1 &&
+      fp3SavedDoc?.academicYear === activeYear && (fp3SavedDoc?.cells || []).length === 2 &&
+      fp3MissingYearRes.status === 400 && fp3MissingYearRes.body?.code === 'ACADEMIC_YEAR_REQUIRED' &&
+      fp3BogusYearRes.status === 400 && fp3BogusYearRes.body?.code === 'ACADEMIC_YEAR_NOT_FOUND' &&
+      fp3UpcomingYearRes.status === 403 && fp3UpcomingYearRes.body?.code === 'ACADEMIC_YEAR_NOT_ACTIVE' &&
+      fp3CompletedYearRes.status === 403 && fp3CompletedYearRes.body?.code === 'ACADEMIC_YEAR_COMPLETED' &&
+      fp3NoActiveServerRes.status === 400 && fp3NoActiveServerRes.body?.code === 'ACADEMIC_YEAR_REQUIRED',
+      'FP3 Test 29: Timetable create/update enforces authoritative active academicYear & rejects missing/upcoming/completed/bogus years'
+    );
+
+    // Test 30 (FP3-B & FP3-C): Java vs Java Lab / Python vs Python Lab / OS vs OST & Division Isolation in faculty-view
+    const fp3AdminDivA = await request('PUT', '/api/timetable', { Authorization: `Bearer ${adminToken}` }, {
+      semester: '3rd Semester',
+      division: 'Div A',
+      academicYear: activeYear,
+      days: fp3Days,
+      timeSlots: fp3Slots,
+      cells: [
+        { dayIndex: 0, slotIndex: 0, subject: 'Java' },
+        { dayIndex: 0, slotIndex: 1, subject: 'Java Lab' },
+        { dayIndex: 1, slotIndex: 0, subject: 'Python' }
+      ]
+    });
+    const fp3AdminDivB = await request('PUT', '/api/timetable', { Authorization: `Bearer ${adminToken}` }, {
+      semester: '3rd Semester',
+      division: 'Div B',
+      academicYear: activeYear,
+      days: fp3Days,
+      timeSlots: fp3Slots,
+      cells: [
+        { dayIndex: 2, slotIndex: 0, subject: 'Java' },
+        { dayIndex: 2, slotIndex: 1, subject: 'Java Lab' }
+      ]
+    });
+    const fp3AdminSem4 = await request('PUT', '/api/timetable', { Authorization: `Bearer ${adminToken}` }, {
+      semester: '4th Semester',
+      division: 'Div A',
+      academicYear: activeYear,
+      days: fp3Days,
+      timeSlots: fp3Slots,
+      cells: [
+        { dayIndex: 0, slotIndex: 0, subject: 'Python' },
+        { dayIndex: 0, slotIndex: 1, subject: 'Python Lab' },
+        { dayIndex: 1, slotIndex: 0, subject: 'OS' },
+        { dayIndex: 1, slotIndex: 1, subject: 'OST' }
+      ]
+    });
+
+    const facSalt = crypto.randomBytes(16);
+    const facHash = await new Promise((res, rej) => crypto.scrypt(testPassword, facSalt, 64, { N: 16384, r: 8, p: 1 }, (e, k) => e ? rej(e) : res(`scrypt$16384$8$1$${facSalt.toString('base64url')}$${k.toString('base64url')}`)));
+    const fp3JavaFac = `fac_java_fp3_${timeTag}`;
+    const fp3PyFac = `fac_py_fp3_${timeTag}`;
+    await User.create([
+      {
+        id: `id-${fp3JavaFac}`, role: 'faculty', username: fp3JavaFac, name: 'Java Div A Faculty',
+        email: `${fp3JavaFac}@test.edu`, passwordHash: facHash, division: 'Div A',
+        subject: 'java', subjects: ['java'],
+        facultyAllocations: [{ academicYear: activeYear, subject: 'java', semester: '3rd Semester', division: 'Div A' }]
+      },
+      {
+        id: `id-${fp3PyFac}`, role: 'faculty', username: fp3PyFac, name: 'Python & OS Faculty',
+        email: `${fp3PyFac}@test.edu`, passwordHash: facHash, division: 'Div A',
+        subject: 'python', subjects: ['python', 'os'],
+        facultyAllocations: [
+          { academicYear: activeYear, subject: 'python', semester: '4th Semester', division: 'Div A' },
+          { academicYear: activeYear, subject: 'os', semester: '4th Semester', division: 'Div A' }
+        ]
+      }
+    ]);
+    const javaLogin = await request('POST', '/api/auth/login', {}, { role: 'faculty', username: fp3JavaFac, password: testPassword });
+    const pyLogin = await request('POST', '/api/auth/login', {}, { role: 'faculty', username: fp3PyFac, password: testPassword });
+    const javaToken = javaLogin.body?.token;
+    const pyToken = pyLogin.body?.token;
+
+    const javaView = await request('GET', `/api/timetable/faculty-view?academicYear=${encodeURIComponent(activeYear)}`, { Authorization: `Bearer ${javaToken}` });
+    const pyView = await request('GET', `/api/timetable/faculty-view?academicYear=${encodeURIComponent(activeYear)}`, { Authorization: `Bearer ${pyToken}` });
+    const unauthSemGet = await request('GET', `/api/timetable?semester=3rd%20Semester&division=Div%20B&academicYear=${encodeURIComponent(activeYear)}`, { Authorization: `Bearer ${javaToken}` });
+    const crossFacCellSave = await request('PUT', '/api/timetable', { Authorization: `Bearer ${javaToken}` }, {
+      semester: '3rd Semester',
+      division: 'Div A',
+      academicYear: activeYear,
+      days: fp3Days,
+      timeSlots: fp3Slots,
+      cells: [
+        { dayIndex: 0, slotIndex: 0, subject: 'Java' },
+        { dayIndex: 0, slotIndex: 1, subject: 'Python' } // Overwriting another faculty's cell -> 403
+      ]
+    });
+
+    const javaItems = javaView.body?.facultyView || [];
+    const pyItems = pyView.body?.facultyView || [];
+    const javaHasOnlyJavaDivA = javaItems.length === 1 && javaItems[0].subject === 'Java' &&
+      javaItems[0].divisions?.length === 1 && javaItems[0].divisions[0] === 'Div A';
+    const pyNoLabNoOst = pyItems.length === 2 &&
+      pyItems.some(x => x.subject === 'Python' && x.semester === '4th Semester') &&
+      pyItems.some(x => x.subject === 'OS' && x.semester === '4th Semester') &&
+      !pyItems.some(x => x.subject === 'Python Lab' || x.subject === 'OST' || x.semester === '3rd Semester');
+
+    assertTest(
+      fp3AdminDivA.status === 200 && fp3AdminDivB.status === 200 && fp3AdminSem4.status === 200 &&
+      javaView.status === 200 && pyView.status === 200 &&
+      javaHasOnlyJavaDivA && pyNoLabNoOst &&
+      unauthSemGet.status === 403 && crossFacCellSave.status === 403,
+      'FP3 Test 30: Faculty timetable view strictly isolates Java vs Java Lab, Python vs Python Lab, OS vs OST, Div A vs Div B, and blocks unauthorized cell/semester mutations'
+    );
+
+    // =========================================================================
+    // ROUND FP4 TESTS: Notice Targeting, Push Scoping, Attachments, Null Marks & Year Consistency
+    // =========================================================================
+    const stuSem3User = `fp4_sem3_${timeTag}`;
+    await User.create({
+      id: `id-${stuSem3User}`, role: 'student', username: stuSem3User, name: 'Sem3 Student',
+      email: `${stuSem3User}@test.edu`, passwordHash: hashedPwd, division: 'Div A', semester: '3rd Semester', courseYear: '2nd Year', academicYear: activeYear,
+      placementState: 'aligned',
+      officialPlacement: { courseYear: '2nd Year', semester: '3rd Semester', division: 'Div A', academicYear: activeYear, source: 'admin_verified' }
+    });
+    const stuSem3Login = await request('POST', '/api/auth/login', {}, { role: 'student', username: stuSem3User, password: testPassword });
+    const stuSem3Token = stuSem3Login.body?.token;
+
+    // FP4 Test 31 (H-3 Notice Targeting): Missing/broadcast/unauthorized division/sem fail closed; Div A Sem 1 isolated to Alice
+    const fp4_notValid = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
+      id: `fp4_not_diva_${timeTag}`,
+      title: 'FP4 Div A Sem 1 Notice',
+      text: 'Targeted exclusively to 1st Sem Div A',
+      category: 'Academic',
+      target: 'student',
+      targetDivision: 'Div A',
+      targetSemester: '1st Semester',
+      subject: 'sub-bca101',
+      academicYear: activeYear
+    });
+    const fp4_notMissing = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
+      title: 'Missing Targeting', text: 'Should reject', target: 'student', academicYear: activeYear
+    });
+    const fp4_notBroadcast = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
+      title: 'Broadcast Attempt', text: 'Should reject', target: 'all', targetDivision: 'Div A', targetSemester: '1st Semester', academicYear: activeYear
+    });
+    const fp4_notFacTarget = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
+      title: 'Faculty Only Attempt', text: 'Should reject', target: 'faculty', targetDivision: 'Div A', targetSemester: '1st Semester', academicYear: activeYear
+    });
+    const fp4_notWrongDiv = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
+      title: 'Wrong Div Attempt', text: 'Should reject', target: 'student', targetDivision: 'Div B', targetSemester: '1st Semester', academicYear: activeYear
+    });
+    const fp4_notAllDiv = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
+      title: 'All Div Attempt', text: 'Should reject', target: 'student', targetDivision: 'All Divisions', targetSemester: '1st Semester', academicYear: activeYear
+    });
+    const fp4_notWrongSem = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
+      title: 'Wrong Sem Attempt', text: 'Should reject', target: 'student', targetDivision: 'Div A', targetSemester: '3rd Semester', academicYear: activeYear
+    });
+    const fp4_notAdminAll = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${adminToken}` }, {
+      id: `fp4_adm_all_${timeTag}`,
+      title: 'Admin Campus Broadcast',
+      text: 'Admin all students & faculty',
+      target: 'all',
+      academicYear: activeYear
+    });
+    const aliceData31 = await request('GET', '/api/academic/data', { Authorization: `Bearer ${aliceToken}` });
+    const bobData31 = await request('GET', '/api/academic/data', { Authorization: `Bearer ${bobToken}` });
+    const sem3Data31 = await request('GET', '/api/academic/data', { Authorization: `Bearer ${stuSem3Token}` });
+    const aNotices = aliceData31.body?.data?.notices || [];
+    const bNotices = bobData31.body?.data?.notices || [];
+    const s3Notices = sem3Data31.body?.data?.notices || [];
+
+    assertTest(
+      fp4_notValid.status === 200 &&
+      fp4_notMissing.status === 400 && fp4_notMissing.body?.code === 'NOTICE_TARGET_REQUIRED' &&
+      fp4_notBroadcast.status === 403 && fp4_notFacTarget.status === 403 &&
+      fp4_notWrongDiv.status === 403 && fp4_notAllDiv.status === 403 && fp4_notWrongSem.status === 403 &&
+      fp4_notAdminAll.status === 200 &&
+      aNotices.some(n => n.id === `fp4_not_diva_${timeTag}`) &&
+      !bNotices.some(n => n.id === `fp4_not_diva_${timeTag}`) &&
+      !s3Notices.some(n => n.id === `fp4_not_diva_${timeTag}`) &&
+      aNotices.some(n => n.id === `fp4_adm_all_${timeTag}`) &&
+      bNotices.some(n => n.id === `fp4_adm_all_${timeTag}`),
+      'FP4 Test 31: Faculty notice enforces server-validated division+semester targeting, rejects missing/broadcast attempts, and preserves admin broadcasts'
+    );
+
+    // FP4 Test 32 (H-3 & M-5 Push Notification Parity): Notice push recipients match division/semester; all-null & repeat marks send zero pushes
+    const webpush = require('web-push');
+    const pushService = require('../services/pushNotificationService');
+    const PushSubscription = require('../models/PushSubscription');
+    const origSetVapid = webpush.setVapidDetails;
+    const origSendNotif = webpush.sendNotification;
+    const origPubVapid = process.env.VAPID_PUBLIC_KEY;
+    const origPrivVapid = process.env.VAPID_PRIVATE_KEY;
+    const sentPushTargets = [];
+    process.env.VAPID_PUBLIC_KEY = 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8';
+    process.env.VAPID_PRIVATE_KEY = 'UUxI4O8-FbRouAevSmBQ6o18hgE4nSG3qwvJTfKc-ls';
+    webpush.sendNotification = async (cfg, payloadStr) => {
+      sentPushTargets.push({ endpoint: cfg.endpoint, payload: JSON.parse(payloadStr) });
+      return { statusCode: 201 };
+    };
+    await PushSubscription.create([
+      { userId: `id-${aliceUser}`, username: aliceUser, role: 'student', endpoint: `https://push.test/alice_${timeTag}`, keys: { p256dh: 'k1', auth: 'a1' } },
+      { userId: `id-${bobUser}`, username: bobUser, role: 'student', endpoint: `https://push.test/bob_${timeTag}`, keys: { p256dh: 'k2', auth: 'a2' } },
+      { userId: `id-${stuSem3User}`, username: stuSem3User, role: 'student', endpoint: `https://push.test/sem3_${timeTag}`, keys: { p256dh: 'k3', auth: 'a3' } },
+      { userId: `id-${facDivAUser}`, username: facDivAUser, role: 'faculty', endpoint: `https://push.test/fac_${timeTag}`, keys: { p256dh: 'k4', auth: 'a4' } }
+    ]);
+
+    try {
+      await pushService.notifyNotice({
+        id: `push_fac_${timeTag}`, title: 'Div A Push', authorRole: 'faculty', target: 'student',
+        targetDivision: 'Div A', targetSemester: '1st Semester', academicYear: activeYear
+      }, { role: 'faculty', username: facDivAUser });
+      const facPushRecipients = sentPushTargets.filter(x => x.payload.tag === `notice-push_fac_${timeTag}`).map(x => x.endpoint);
+
+      await pushService.notifyNotice({
+        id: `push_untargeted_${timeTag}`, title: 'Untargeted Legacy', authorRole: 'faculty', target: 'student', academicYear: activeYear
+      }, { role: 'faculty', username: facDivAUser });
+      const untargetedCount = sentPushTargets.filter(x => x.payload.tag === `notice-push_untargeted_${timeTag}`).length;
+
+      // M-5: All-null marks generate 0 pushes; mixed marks generate 1 push; identical re-save generates 0 duplicates
+      const nullMarks = { internal1: null, internal2: null, assignment: null, total: null, academicYear: activeYear };
+      await pushService.notifyMarks({ studentUsername: aliceUser, subject: 'sub-bca101', mark: nullMarks, prevMark: null });
+      const nullMarkPushes = sentPushTargets.filter(x => x.payload.type === 'marks').length;
+
+      const mixedMarks = { internal1: 16, internal2: null, assignment: 8, total: 24, academicYear: activeYear };
+      await pushService.notifyMarks({ studentUsername: aliceUser, subject: 'sub-bca101', mark: mixedMarks, prevMark: nullMarks });
+      await pushService.notifyMarks({ studentUsername: aliceUser, subject: 'sub-bca101', mark: mixedMarks, prevMark: mixedMarks });
+      const mixedMarkPushes = sentPushTargets.filter(x => x.payload.type === 'marks');
+
+      assertTest(
+        facPushRecipients.length === 1 && facPushRecipients[0].endsWith(`/alice_${timeTag}`) &&
+        untargetedCount === 0 &&
+        nullMarkPushes === 0 &&
+        mixedMarkPushes.length === 1 && mixedMarkPushes[0].endpoint.endsWith(`/alice_${timeTag}`),
+        'FP4 Test 32: Push notifications match faculty notice semester/division scope, block all-null marks alerts, and prevent duplicate marks alerts'
+      );
+    } finally {
+      webpush.setVapidDetails = origSetVapid;
+      webpush.sendNotification = origSendNotif;
+      if (origPubVapid === undefined) delete process.env.VAPID_PUBLIC_KEY; else process.env.VAPID_PUBLIC_KEY = origPubVapid;
+      if (origPrivVapid === undefined) delete process.env.VAPID_PRIVATE_KEY; else process.env.VAPID_PRIVATE_KEY = origPrivVapid;
+      await PushSubscription.deleteMany({ endpoint: { $regex: String(timeTag) } });
+    }
+
+    // FP4 Test 33 (M-3 Attachments): Unsupported & spoofed attachments rejected clearly (400 INVALID_ATTACHMENT); valid PNG stored & notice attachments isolated
+    const validPngData = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const spoofedPdfData = 'data:application/pdf;base64,SGVsbG8gd29ybGQ='; // "Hello world" without %PDF- magic bytes
+    const unsupportedTxtData = 'data:text/plain;base64,SGVsbG8gd29ybGQ=';
+
+    const badAsgnAtt = await request('POST', '/api/academic/assignments', { Authorization: `Bearer ${facDivAToken}` }, {
+      title: 'Spoofed Attachment Asgn', subject: 'sub-bca101', targetDivision: 'Div A', semester: '1st Semester', due: '2026-11-30',
+      students: [aliceUser], fileName: 'spoof.pdf', fileData: spoofedPdfData, academicYear: activeYear
+    });
+    const badNoteAtt = await request('POST', '/api/academic/notes', { Authorization: `Bearer ${facDivAToken}` }, {
+      subject: 'sub-bca101', semester: '1st Semester', division: 'Div A', title: 'Txt Note',
+      fileName: 'notes.txt', fileData: unsupportedTxtData, academicYear: activeYear
+    });
+    const badNoticeAtt = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
+      title: 'Bad Notice File', text: 'Invalid file', target: 'student', targetDivision: 'Div A', targetSemester: '1st Semester',
+      fileName: 'notes.txt', fileData: unsupportedTxtData, academicYear: activeYear
+    });
+    const goodNoticeAtt = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
+      id: `fp4_not_att_${timeTag}`, title: 'Div A PNG Notice', text: 'With attachment', target: 'student',
+      targetDivision: 'Div A', targetSemester: '1st Semester', fileName: 'notice.png', fileData: validPngData, academicYear: activeYear
+    });
+    const noticeAttUrl = goodNoticeAtt.body?.notice?.fileData || '';
+    const aliceAttDl = await request('GET', noticeAttUrl, { Authorization: `Bearer ${aliceToken}` });
+    const bobAttDl = await request('GET', noticeAttUrl, { Authorization: `Bearer ${bobToken}` });
+
+    assertTest(
+      badAsgnAtt.status === 400 && badAsgnAtt.body?.code === 'INVALID_ATTACHMENT' &&
+      badNoteAtt.status === 400 && badNoteAtt.body?.code === 'INVALID_ATTACHMENT' &&
+      badNoticeAtt.status === 400 && badNoticeAtt.body?.code === 'INVALID_ATTACHMENT' &&
+      goodNoticeAtt.status === 200 && noticeAttUrl.startsWith('/api/academic/attachments/') &&
+      aliceAttDl.status === 200 && bobAttDl.status === 403,
+      'FP4 Test 33: Unsupported/spoofed attachments return 400 INVALID_ATTACHMENT (zero silent loss) and notice attachments enforce disk storage & division access'
+    );
+
+    // FP4 Test 34 (M-4 Assignment/Notes Targeting & Scoped Clear-All): Div C dynamic targeting & clear isolation
+    const divCAsgnOmitDiv = await request('POST', '/api/academic/assignments', { Authorization: `Bearer ${facDivCToken}` }, {
+      title: 'Missing Div Bypass', subject: 'sub-bca101', semester: '1st Semester', due: '2026-11-30', students: ['all'], academicYear: activeYear
+    });
+    const divCAsgnOk = await request('POST', '/api/academic/assignments', { Authorization: `Bearer ${facDivCToken}` }, {
+      id: `fp4_divc_asgn_${timeTag}`, title: 'Div C Valid Homework', subject: 'sub-bca101', targetDivision: 'Div C',
+      semester: '1st Semester', due: '2026-11-30', students: [stuDivCUser], academicYear: activeYear
+    });
+    const divCNoteOk = await request('POST', '/api/academic/notes', { Authorization: `Bearer ${facDivCToken}` }, {
+      id: `fp4_divc_note_${timeTag}`, subject: 'sub-bca101', semester: '1st Semester', division: 'Div C',
+      title: 'Div C Valid Notes', academicYear: activeYear
+    });
+    // Ensure clear-all on Div C removes Div C record without removing Div A assignment created by facDivA
+    const divAAsgnBeforeClear = await request('POST', '/api/academic/assignments', { Authorization: `Bearer ${facDivAToken}` }, {
+      id: `fp4_diva_keep_${timeTag}`, title: 'Div A Keep Homework', subject: 'sub-bca101', targetDivision: 'Div A',
+      semester: '1st Semester', due: '2026-11-30', students: [aliceUser], academicYear: activeYear
+    });
+    const clearDivCRes = await request('DELETE', `/api/academic/assignments/subject/sub-bca101?division=Div%20C&academicYear=${encodeURIComponent(activeYear)}`, {
+      Authorization: `Bearer ${facDivCToken}`
+    });
+    const divAStillPresent = await Assignment.findOne({ id: `fp4_diva_keep_${timeTag}_${aliceUser}`, academicYear: activeYear }).lean()
+      || await Assignment.findOne({ title: 'Div A Keep Homework', targetDivision: 'Div A', academicYear: activeYear }).lean();
+    const divCCleared = !(await Assignment.findOne({ title: 'Div C Valid Homework', targetDivision: 'Div C', academicYear: activeYear }).lean());
+
+    assertTest(
+      divCAsgnOmitDiv.status === 403 && divCAsgnOk.status === 200 && divCNoteOk.status === 200 &&
+      divAAsgnBeforeClear.status === 200 && clearDivCRes.status === 200 &&
+      Array.isArray(clearDivCRes.body?.deletedIds) && clearDivCRes.body.deletedIds.length >= 1 &&
+      Boolean(divAStillPresent) && divCCleared,
+      'FP4 Test 34: Assignments/notes honor dynamic division allocations, block omitted-division bypass (403), and scope clear-all exclusively to authorized targets'
+    );
+
+    // FP4 Test 35 (M-6 Attendance Year Scoping & Mixed/All-Null Mark DB Check):
+    await User.updateOne({ username: aliceUser }, { $set: { academicYear: activeYear } });
+    await AcademicStore.findOneAndUpdate(
+      { storeKey: 'default_academic_store' },
+      {
+        $push: {
+          dailyAttendance: {
+            id: `hist_att_2024_${timeTag}`,
+            subject: 'sub-bca101',
+            division: 'Div A',
+            semester: '1st Semester',
+            courseYear: '1st Year',
+            academicYear: '2024–25',
+            date: '01-08-24',
+            isoDate: '2024-08-01',
+            records: { [aliceUser]: 'A' }
+          }
+        }
+      }
+    );
+    const activeAttSave = await request('POST', '/api/attendance', { Authorization: `Bearer ${facDivAToken}` }, {
+      subject: 'sub-bca101', division: 'Div A', semester: '1st Semester', courseYear: '1st Year',
+      date: '05-11-26', isoDate: '2026-11-05', records: { [aliceUser]: 'P' }, academicYear: activeYear
+    });
+    const storeAfterYearAgg = await AcademicStore.findOne({ storeKey: 'default_academic_store' }).lean();
+    const alicePctInActiveYear = storeAfterYearAgg?.students?.[aliceUser]?.attendance?.['sub-bca101'];
+
+    // Also verify all-null + mixed marks persistence in Mark collection via scoped endpoint
+    const mixedMarksSave = await request('PUT', '/api/academic/marks', { Authorization: `Bearer ${facDivAToken}` }, {
+      subject: 'sub-bca101', division: 'Div A', semester: '1st Semester', academicYear: activeYear,
+      entries: [{ studentUsername: aliceUser, internal1: 18, internal2: null, assignment: 9 }]
+    });
+    const dbMixedMark = await Mark.findOne({ studentUsername: aliceUser, subject: 'sub-bca101', academicYear: activeYear }).lean();
+
+    const scriptSrcFp4 = require('fs').readFileSync(require('path').join(__dirname, '../public/script.js'), 'utf8');
+    const clientFp4Parity =
+      scriptSrcFp4.includes('getActiveFacultyAllocationsForYear') &&
+      scriptSrcFp4.includes('countDistinctAssignments') &&
+      scriptSrcFp4.includes('id="notesDivision"') &&
+      scriptSrcFp4.includes('id="assignmentTargetDivision"') &&
+      scriptSrcFp4.includes('CLIENT_SUPPORTED_ATTACHMENT_ACCEPT') &&
+      !scriptSrcFp4.includes('|| "2nd Year"');
+
+    assertTest(
+      activeAttSave.status === 200 && alicePctInActiveYear === 100 &&
+      mixedMarksSave.status === 200 && dbMixedMark?.internal1 === 18 && dbMixedMark?.internal2 === null &&
+      dbMixedMark?.assignment === 9 && dbMixedMark?.total === 27 && clientFp4Parity,
+      'FP4 Test 35: Attendance overall percentage scopes strictly to active academicYear, mixed null marks preserve components, and client parity helpers exist',
+      `att=${activeAttSave.status} pct=${alicePctInActiveYear} mStatus=${mixedMarksSave.status} db=${JSON.stringify({ i1: dbMixedMark?.internal1, i2: dbMixedMark?.internal2, asgn: dbMixedMark?.assignment, tot: dbMixedMark?.total })} parity=${clientFp4Parity}`
+    );
 
     console.log(`\n==============================================`);
-    console.log(`Results: ${testPassedCount} / ${testTotalCount} tests passed.`);
+    console.log(`Replica-Set Phase Results: ${testPassedCount} / ${testTotalCount} tests passed.`);
     console.log(`==============================================\n`);
 
   } finally {
-    // Clean up test data from MongoDB
+    // Clean up test data from Replica-Set MongoDB
     try {
-      await User.deleteMany({ username: { $in: [aliceUser, bobUser, facultyUser, adminUser] } });
+      await User.deleteMany({ username: { $in: [aliceUser, bobUser, facultyUser, adminUser, `charlie_divc_${timeTag}`, `fac_diva_fp1_${timeTag}`, `fac_divc_fp1_${timeTag}`, `fac_java_fp3_${timeTag}`, `fac_py_fp3_${timeTag}`, `fp4_sem3_${timeTag}`] } });
+      await Timetable.deleteMany({ semester: { $in: ['1st Semester', '3rd Semester', '4th Semester'] } });
+      await AcademicYear.deleteMany({ yearCode: { $in: ['2097–98', '2021–22'] } });
+      await Mark.deleteMany({ studentUsername: { $in: [aliceUser, bobUser, `charlie_divc_${timeTag}`] } });
+      await Attendance.deleteMany({ subject: 'sub-bca101' });
       const store = await AcademicStore.findOne({ storeKey: 'default_academic_store' });
       if (store) {
         if (store.students) {
           delete store.students[aliceUser];
           delete store.students[bobUser];
+          delete store.students[`charlie_divc_${timeTag}`];
           store.markModified('students');
         }
         if (store.dailyAttendance) {
-          store.dailyAttendance = store.dailyAttendance.filter(a => a.id !== `att-${timeTag}`);
+          store.dailyAttendance = store.dailyAttendance.filter(a => a && a.id !== `att-${timeTag}`);
           store.markModified('dailyAttendance');
         }
         if (store.assignments) {
@@ -384,11 +1378,208 @@ async function run() {
         }
         await store.save();
       }
-      await stopTestDb();
+      if (mongoose.connection.readyState !== 0) {
+        await mongoose.disconnect();
+      }
+      await replSet.stop();
     } catch (cleanErr) {
       console.warn('Cleanup warning:', cleanErr.message);
     }
     serverProc.kill();
+  }
+
+  // =========================================================================
+  // Phase 2: Standalone MongoDB Verification (FP2-C & Standalone-Capable APIs)
+  // =========================================================================
+  console.log('\n--- Running FP2 Standalone MongoDB Behavior Verification ---');
+  const STANDALONE_PORT = 3098;
+  const standaloneServer = await MongoMemoryServer.create({
+    instance: { dbName: 'AcademicSecurityStandalone_test' }
+  });
+  const sUriObj = new URL(standaloneServer.getUri());
+  if (sUriObj.hostname !== '127.0.0.1' && sUriObj.hostname !== 'localhost') {
+    throw new Error('Refusing non-local standalone test URI');
+  }
+  sUriObj.pathname = '/AcademicSecurityStandalone_test';
+  const standaloneUri = sUriObj.toString();
+  process.env.MONGODB_URI = standaloneUri;
+  await mongoose.connect(standaloneUri, { serverSelectionTimeoutMS: 10000 });
+
+  const standaloneProc = spawn('node', ['server.js'], {
+    cwd: process.cwd(),
+    env: { ...process.env, MONGODB_URI: standaloneUri, PORT: String(STANDALONE_PORT), CAMPUSSPHERE_SKIP_STARTUP: '0' },
+    stdio: 'pipe'
+  });
+
+  function requestStandalone(method, path, headers = {}, body = null) {
+    return new Promise((resolve, reject) => {
+      const url = new URL(path, `http://127.0.0.1:${STANDALONE_PORT}`);
+      const req = http.request(url, {
+        method,
+        headers: { 'Content-Type': 'application/json', ...headers }
+      }, (res) => {
+        let data = '';
+        res.on('data', chunk => { data += chunk; });
+        res.on('end', () => {
+          let json = null;
+          try { json = JSON.parse(data); } catch (_) {}
+          resolve({ status: res.statusCode, headers: res.headers, body: json, raw: data });
+        });
+      });
+      req.on('error', reject);
+      if (body) req.write(typeof body === 'string' ? body : JSON.stringify(body));
+      req.end();
+    });
+  }
+
+  try {
+    let sOnline = false;
+    for (let i = 0; i < 30; i++) {
+      await wait(400);
+      try {
+        const st = await requestStandalone('GET', '/api/status');
+        if (st.status === 200 && st.body?.success) { sOnline = true; break; }
+      } catch (_) {}
+    }
+    if (!sOnline) throw new Error('Standalone test server failed to start');
+
+    const sYr = await AcademicYear.findOne({ status: 'active' }).lean() || await AcademicYear.create({
+      yearCode: '2026–27',
+      title: 'Academic Year 2026–27',
+      startDate: new Date('2026-06-01'),
+      endDate: new Date('2027-05-31'),
+      status: 'active'
+    });
+    const sYear = sYr.yearCode;
+
+    const salt = crypto.randomBytes(16);
+    const sHash = await new Promise((res, rej) => crypto.scrypt(testPassword, salt, 64, { N: 16384, r: 8, p: 1 }, (e, k) => e ? rej(e) : res(`scrypt$16384$8$1$${salt.toString('base64url')}$${k.toString('base64url')}`)));
+    const sStu = `standalone_stu_${timeTag}`;
+    const sFac = `standalone_fac_${timeTag}`;
+
+    await User.create([
+      {
+        id: `id-${sStu}`, role: 'student', username: sStu, name: 'Standalone Student', email: `${sStu}@test.edu`, passwordHash: sHash,
+        division: 'Div A', semester: '1st Semester', courseYear: '1st Year', academicYear: sYear,
+        placementState: 'aligned',
+        officialPlacement: { courseYear: '1st Year', semester: '1st Semester', division: 'Div A', academicYear: sYear, source: 'admin_verified' }
+      },
+      { id: `id-${sFac}`, role: 'faculty', username: sFac, name: 'Standalone Faculty', email: `${sFac}@test.edu`, passwordHash: sHash, division: 'Div A', subject: 'sub-bca101', subjects: ['sub-bca101'], facultyAllocations: [{ academicYear: sYear, subject: 'sub-bca101', semester: '1st Semester', division: 'Div A' }] }
+    ]);
+    await AcademicStore.findOneAndUpdate(
+      { storeKey: 'default_academic_store' },
+      { $push: { notices: { id: `standalone-hist-${timeTag}`, title: 'Historical Unversioned Notice', academicYear: '' } } },
+      { upsert: true }
+    );
+
+    const sFacLogin = await requestStandalone('POST', '/api/auth/login', {}, { role: 'faculty', username: sFac, password: testPassword });
+    const sFacToken = sFacLogin.body?.token;
+
+    // Test 29 (Standalone Attendance): GET/POST/subject clear succeed on standalone MongoDB
+    const t29_attPost = await requestStandalone('POST', '/api/attendance', { Authorization: `Bearer ${sFacToken}` }, {
+      subject: 'sub-bca101',
+      division: 'Div A',
+      semester: '1st Semester',
+      courseYear: '1st Year',
+      date: '02-10-26',
+      isoDate: '2026-10-02',
+      records: { [sStu]: 'P' },
+      academicYear: sYear
+    });
+    const t29_attGet = await requestStandalone('GET', `/api/attendance?subject=sub-bca101&academicYear=${encodeURIComponent(sYear)}`, { Authorization: `Bearer ${sFacToken}` });
+    const t29_attDel = await requestStandalone('DELETE', `/api/attendance/subject/sub-bca101?academicYear=${encodeURIComponent(sYear)}`, { Authorization: `Bearer ${sFacToken}` });
+    assertTest(
+      t29_attPost.status === 200 && t29_attGet.status === 200 && t29_attGet.body?.attendance?.length === 1 && t29_attDel.status === 200,
+      'FP2 Standalone Test 29: Dedicated Attendance GET/POST/clear succeed on standalone MongoDB'
+    );
+
+    // Test 30 (Standalone Scoped Endpoints): Marks, Assignments, Notes, Notices succeed on standalone MongoDB despite historical store records
+    const t30_marks = await requestStandalone('PUT', '/api/academic/marks', { Authorization: `Bearer ${sFacToken}` }, {
+      subject: 'sub-bca101',
+      division: 'Div A',
+      semester: '1st Semester',
+      academicYear: sYear,
+      entries: [{ studentUsername: sStu, internal1: 18, internal2: null, assignment: 9 }]
+    });
+    const t30_asgn = await requestStandalone('POST', '/api/academic/assignments', { Authorization: `Bearer ${sFacToken}` }, {
+      id: `s_asgn_${timeTag}`,
+      title: 'Standalone Scoped Asgn',
+      subject: 'sub-bca101',
+      targetDivision: 'Div A',
+      semester: '1st Semester',
+      due: '2026-11-25',
+      students: [sStu],
+      academicYear: sYear
+    });
+    const t30_note = await requestStandalone('POST', '/api/academic/notes', { Authorization: `Bearer ${sFacToken}` }, {
+      id: `s_note_${timeTag}`,
+      subject: 'sub-bca101',
+      semester: '1st Semester',
+      title: 'Standalone Scoped Note',
+      division: 'Div A',
+      academicYear: sYear
+    });
+    const t30_notice = await requestStandalone('POST', '/api/academic/notices', { Authorization: `Bearer ${sFacToken}` }, {
+      id: `s_not_${timeTag}`,
+      title: 'Standalone Scoped Notice',
+      text: 'Works without replica set',
+      target: 'student',
+      targetDivision: 'Div A',
+      targetSemester: '1st Semester',
+      subject: 'sub-bca101',
+      academicYear: sYear
+    });
+    assertTest(
+      t30_marks.status === 200 && t30_asgn.status === 200 && t30_note.status === 200 && t30_notice.status === 200,
+      'FP2 Standalone Test 30: Dedicated Marks, Assignments, Notes & Notices succeed on standalone MongoDB alongside historical records'
+    );
+
+    // Test 31 (Standalone Monolithic Sync Distinction): POST /api/academic/sync fails closed with 503 TRANSACTIONS_REQUIRED
+    const t31_monolithic = await requestStandalone('POST', '/api/academic/sync', { Authorization: `Bearer ${sFacToken}` }, {
+      data: { academicYear: sYear, notices: [{ id: `s_mono_${timeTag}`, title: 'Monolithic', text: 'Should fail 503', target: 'student', targetDivision: 'Div A', targetSemester: '1st Semester', academicYear: sYear }] }
+    });
+    assertTest(
+      t31_monolithic.status === 503 && t31_monolithic.body?.code === 'TRANSACTIONS_REQUIRED' && t31_monolithic.body?.atomicTransactionsSupported === false,
+      'FP2 Standalone Test 31: Monolithic POST /api/academic/sync continues returning explicit 503 TRANSACTIONS_REQUIRED on standalone MongoDB'
+    );
+
+    // Test 32 (FP3 Standalone + Dashboard Integration Source Check): Faculty timetable save & faculty-view succeed on standalone MongoDB
+    const sDays = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+    const sSlots = ['09:00-10:00'];
+    const t32_ttPut = await requestStandalone('PUT', '/api/timetable', { Authorization: `Bearer ${sFacToken}` }, {
+      semester: '1st Semester',
+      division: 'Div A',
+      academicYear: sYear,
+      days: sDays,
+      timeSlots: sSlots,
+      cells: [{ dayIndex: 0, slotIndex: 0, subject: 'sub-bca101' }]
+    });
+    const t32_ttView = await requestStandalone('GET', `/api/timetable/faculty-view?academicYear=${encodeURIComponent(sYear)}`, { Authorization: `Bearer ${sFacToken}` });
+    const scriptText = require('fs').readFileSync(require('path').join(__dirname, '../public/script.js'), 'utf8');
+    const facDashStart = scriptText.indexOf('facultyDashboard() {');
+    const facDashEnd = scriptText.indexOf('faculty-classes-panel', facDashStart);
+    const facDashSnippet = scriptText.slice(facDashStart, facDashEnd);
+    const dashboardReadsLegacyTimetable = facDashSnippet.includes('ACADEMIC.timetable');
+    const saveSubmitsAcademicYear = scriptText.includes('academicYear: activeYear') && scriptText.includes('syncFacultyDashboardTimetableFromServer(true)');
+    const noWindowGlobalSemBug = !scriptText.includes('window.activeTimetableSemester = sem');
+
+    assertTest(
+      t32_ttPut.status === 200 && t32_ttPut.body?.timetable?.academicYear === sYear &&
+      t32_ttView.status === 200 && Array.isArray(t32_ttView.body?.facultyView) &&
+      t32_ttView.body.facultyView.length === 1 && t32_ttView.body.facultyView[0].subject === 'sub-bca101' &&
+      !dashboardReadsLegacyTimetable && saveSubmitsAcademicYear && noWindowGlobalSemBug,
+      'FP3 Standalone Test 32: Timetable save/faculty-view work on standalone MongoDB and dashboard uses authoritative timetable API'
+    );
+
+    console.log(`\n==============================================`);
+    console.log(`Combined Results (Replica Set + Standalone): ${testPassedCount} / ${testTotalCount} tests passed.`);
+    console.log(`==============================================\n`);
+  } finally {
+    try {
+      if (mongoose.connection.readyState !== 0) await mongoose.disconnect();
+      await standaloneServer.stop();
+    } catch (_) {}
+    standaloneProc.kill();
   }
 
   if (testPassedCount !== testTotalCount) {

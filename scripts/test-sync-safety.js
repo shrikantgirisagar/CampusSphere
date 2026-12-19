@@ -2,7 +2,9 @@ const http = require('http');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const mongoose = require('mongoose');
-require('dotenv').config();
+process.env.NODE_ENV = 'test';
+process.env.CAMPUSSPHERE_SKIP_STARTUP = '1';
+process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/SyncSafety_bootstrap_test';
 const { setupTestDb, stopTestDb } = require('./lib/test-db');
 
 const User = require('../models/User');
@@ -58,7 +60,7 @@ async function run() {
   console.log(`Starting test server on port ${TEST_PORT}...`);
   const serverProc = spawn('node', ['server.js'], {
     cwd: process.cwd(),
-    env: { ...process.env, PORT: String(TEST_PORT) },
+    env: { ...process.env, PORT: String(TEST_PORT), CAMPUSSPHERE_SKIP_STARTUP: '0' },
     stdio: 'pipe'
   });
 

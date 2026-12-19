@@ -71,6 +71,12 @@ async function startTestDb(dbName = "CampusSphere_test") {
 }
 
 async function setupTestDb(dbName = "CampusSphere_test") {
+  process.env.NODE_ENV = "test";
+  const mongoUri = process.env.MONGODB_URI;
+  // Require isolated localhost *_test URI or startTestDb before connecting.
+  if (mongoUri) {
+    validateTestUri(mongoUri);
+  }
   const uri = await startTestDb(dbName);
   if (mongoose.connection.readyState === 0) {
     await originalMongooseConnect(uri, { serverSelectionTimeoutMS: 5000 });
@@ -110,10 +116,24 @@ async function cleanCollections() {
   }
 }
 
+function enforceIsolatedTestEnv({ skipStartup = true, dbName = "CampusSphere_test" } = {}) {
+  process.env.NODE_ENV = "test";
+  if (skipStartup) {
+    process.env.CAMPUSSPHERE_SKIP_STARTUP = "1";
+  }
+  const safeDbName = dbName.endsWith("_test") ? dbName : `${dbName}_test`;
+  if (!process.env.MONGODB_URI) {
+    process.env.MONGODB_URI = `mongodb://127.0.0.1:27017/${safeDbName}`;
+  }
+  validateTestUri(process.env.MONGODB_URI);
+  return process.env.MONGODB_URI;
+}
+
 module.exports = {
   startTestDb,
   setupTestDb,
   stopTestDb,
   cleanCollections,
-  validateTestUri
+  validateTestUri,
+  enforceIsolatedTestEnv
 };

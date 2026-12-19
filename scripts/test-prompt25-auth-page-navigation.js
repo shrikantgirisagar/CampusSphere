@@ -99,7 +99,8 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
   const heroLoginBtn = indexHtml.includes('class="hero-secondary-btn" data-open-login');
   logTest('Hero Student Login button exists with data-open-login trigger', heroLoginBtn);
 
-  const loginToSignupBtn = indexHtml.includes('data-open-signup>Register as Student or Faculty');
+  // Public signup supports Student (instant) and Faculty (pending Admin approval); Admin provisioning remains protected.
+  const loginToSignupBtn = indexHtml.includes('data-open-signup>Create an Account');
   logTest('Login card switch button exists with data-open-signup trigger', loginToSignupBtn);
 
   const signupToLoginBtn = indexHtml.includes('data-open-login>Login to Account') || indexHtml.includes('data-open-login>Sign In to Account');
@@ -135,9 +136,10 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
     const server = http.createServer((req, res) => {
       let reqPath = req.url.split('?')[0].split('#')[0];
       if (reqPath === '/') reqPath = '/index.html';
-      const filePath = path.join(rootDir, reqPath);
+      const safePath = path.normalize(reqPath).replace(/^(\.\.[\/\\])+/, '');
+      const filePath = path.resolve(assetDir, safePath.replace(/^[\\\/]+/, ''));
 
-      if (!fs.existsSync(filePath)) {
+      if (!filePath.startsWith(assetDir) || !fs.existsSync(filePath) || !fs.statSync(filePath).isFile()) {
         res.writeHead(404, { 'Content-Type': 'text/plain' });
         res.end('Not Found');
         return;

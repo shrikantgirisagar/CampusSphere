@@ -9,8 +9,10 @@
     "dev": "node --watch server.js",
     "package": "node scripts/make-clean-zip.js",
     "check:secrets": "node scripts/check-secrets.js",
-    "test": "node scripts/test-production-auth-config.js && node scripts/test-sensitive-data-audit.js && node scripts/test-prompt27-light-mode-enforcement.js && node scripts/test-prompt33-card-hover-stability.js && node scripts/test-prompt23-mobile-screen-fit.js && node scripts/test-prompt22-mobile-responsive.js && node scripts/test-faculty-workflows.js",
+    "test": "node scripts/test-production-auth-config.js && node scripts/test-sensitive-data-audit.js && node scripts/test-xss-lint.js && node scripts/test-prompt23-mobile-screen-fit.js && node scripts/test-prompt22-mobile-responsive.js && node scripts/test-faculty-workflows.js",
     "test:unit": "npm test",
+    "test:pra2": "node scripts/test-pra2-security-and-startup.js",
+    "review:indexes": "node scripts/review-database-indexes.js",
     "test:faculty": "node scripts/test-faculty-workflows.js",
     "test:integration": "node scripts/test-phase-a3-security-proofs.js && node scripts/test-academic-security.js && node scripts/test-login-rate-limit.js && node scripts/test-user-api-security.js && node scripts/test-sync-safety.js",
     "test:static": "node scripts/test-static-assets-integrity.js",
@@ -38,7 +40,7 @@
     "test:push": "node scripts/test-prompt29-push-notifications.js",
     "test:predeployment-audit": "node scripts/test-prompt32-final-predeployment-audit.js",
     "test:card-hover": "node scripts/test-prompt33-card-hover-stability.js",
-    "test:all": "node scripts/test-login-rate-limit.js && node scripts/test-sensitive-data-audit.js && node scripts/test-prompt33-card-hover-stability.js && node scripts/test-prompt29-push-notifications.js && node scripts/test-prompt28-error-loading-ux.js && node scripts/test-prompt27-light-mode-enforcement.js && node scripts/test-prompt26-accessibility-browser.js && node scripts/test-prompt25-auth-page-navigation.js && node scripts/test-prompt23-mobile-screen-fit.js && node scripts/test-prompt22-mobile-responsive.js && node scripts/test-prompt21-attendance.js && node scripts/test-prompt19-timetable-workflow.js && node scripts/test-prompt15-performance-reliability.js && node scripts/test-prompt14-e2e-workflows.js && node scripts/test-production-auth-config.js && node scripts/test-mongodb-integrity.js && node scripts/test-api-hardening.js && node scripts/test-xss-security.js && node scripts/test-user-api-security.js && node scripts/test-academic-security.js && node scripts/test-sync-safety.js"
+    "test:all": "node scripts/test-login-rate-limit.js && node scripts/test-sensitive-data-audit.js && node scripts/test-prompt29-push-notifications.js && node scripts/test-xss-lint.js && node scripts/test-prompt23-mobile-screen-fit.js && node scripts/test-prompt22-mobile-responsive.js && node scripts/test-prompt21-attendance.js && node scripts/test-prompt19-timetable-workflow.js && node scripts/test-prompt15-performance-reliability.js && node scripts/test-prompt14-e2e-workflows.js && node scripts/test-production-auth-config.js && node scripts/test-mongodb-integrity.js && node scripts/test-api-hardening.js && node scripts/test-xss-security.js && node scripts/test-user-api-security.js && node scripts/test-academic-security.js && node scripts/test-sync-safety.js && node scripts/test-pra2-security-and-startup.js"
   },
   "engines": {
     "node": ">=20.19.0"

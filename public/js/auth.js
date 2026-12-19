@@ -58,9 +58,12 @@
     };
   }
 
-  async function logoutUser() {
+  async function logoutUser(options = {}) {
+    const { skipNavigate = false } = options || {};
     try {
-      const token = typeof window !== "undefined" && typeof window.getStoredAuthToken === "function" ? window.getStoredAuthToken() : "";
+      const token = typeof window !== "undefined" && typeof window.getStoredAuthToken === "function"
+        ? window.getStoredAuthToken()
+        : sessionStorage.getItem("portalAuthToken");
       if (token) {
         await fetch(`${getApiBase()}/api/auth/logout`, {
           method: "POST",
@@ -79,7 +82,7 @@
 
     if (typeof window !== "undefined") {
       window.currentUser = null;
-      if (typeof window.navigate === "function") {
+      if (!skipNavigate && typeof window.navigate === "function") {
         window.navigate("home");
       }
     }

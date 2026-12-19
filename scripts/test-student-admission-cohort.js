@@ -218,15 +218,16 @@ async function runTests() {
   } catch (e) { fail("8. Explicit historical requests preservation", e); }
 
   // -----------------------------------------------------------------------------
-  // Test 9: Existing student creation and update workflows continue working
+  // Test 9: Server-controlled student creation and update workflows continue working
   // -----------------------------------------------------------------------------
   try {
     const serverCode = fs.readFileSync(path.join(ROOT, "server.js"), "utf8");
     assert(serverCode.includes('app.post("/api/users", rateLimitRegistration'), "POST /api/users endpoint intact");
     assert(serverCode.includes('app.put("/api/users/:role/:username", requireAuth()'), "PUT /api/users/:role/:username endpoint intact");
-    assert(serverCode.includes("userObj.admissionYear = req.body.admissionYear !== undefined"), "POST /api/users cleanly handles admissionYear");
-    assert(serverCode.includes("userObj.academicYear = req.body.academicYear !== undefined"), "POST /api/users cleanly handles academicYear");
-    pass("9. Existing student creation and update workflows continue working");
+    assert(serverCode.includes("userObj.academicYear = activeYearDoc.yearCode;"), "POST /api/users enforces server-controlled academicYear");
+    assert(serverCode.includes('userObj.admissionYear = placementCheck.courseYear === "1st Year" ? activeYearDoc.yearCode : "";'), "POST /api/users enforces institutional admissionYear rules without cross-year fabrication");
+    assert(serverCode.includes('code: "ACTIVE_ACADEMIC_YEAR_REQUIRED"'), "POST /api/users fails safely when active academic year is missing");
+    pass("9. Server-controlled student creation and update workflows continue working");
   } catch (e) { fail("9. User creation and update workflows integrity", e); }
 
   // -----------------------------------------------------------------------------

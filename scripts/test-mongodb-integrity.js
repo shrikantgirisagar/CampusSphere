@@ -1,7 +1,8 @@
 // scripts/test-mongodb-integrity.js
 // Dedicated automated test suite for MongoDB Schema, Index, Query & Data Integrity Hardening (Prompt 9)
 
-require("dotenv").config();
+process.env.NODE_ENV = "test";
+process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/MongoIntegrity_bootstrap_test";
 const http = require("http");
 const mongoose = require("mongoose");
 const crypto = require("crypto");

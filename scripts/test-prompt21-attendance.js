@@ -35,7 +35,8 @@
  * 28. Frontend/backend normalization & deletion synchronization
  */
 
-require('dotenv').config();
+process.env.NODE_ENV = 'test';
+process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/Prompt21_bootstrap_test';
 const http = require('http');
 const crypto = require('crypto');
 const mongoose = require('mongoose');
@@ -44,6 +45,7 @@ const { setupTestDb, stopTestDb } = require('./lib/test-db');
 const User = require('../models/User');
 const Attendance = require('../models/Attendance');
 const AcademicStore = require('../models/AcademicStore');
+const AcademicYear = require('../models/AcademicYear');
 
 const TEST_PORT = 3101;
 const BASE_URL = `http://localhost:${TEST_PORT}`;
@@ -162,6 +164,11 @@ const DIV_A = 'Div A';
 const DIV_B = 'Div B';
 const TODAY_ISO = new Date().toISOString().slice(0, 10);
 const YESTERDAY_ISO = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+const _nowUtc = new Date();
+const _ayStartYear = _nowUtc.getUTCMonth() >= 5 ? _nowUtc.getUTCFullYear() : _nowUtc.getUTCFullYear() - 1;
+const TEST_ACADEMIC_YEAR = `${_ayStartYear}–${String(_ayStartYear + 1).slice(-2)}`;
+const TEST_AY_START = new Date(Date.UTC(_ayStartYear, 4, 1));
+const TEST_AY_END = new Date(Date.UTC(_ayStartYear + 1, 4, 31));
 
 async function runPrompt21TestSuite() {
   console.log('==================================================');
@@ -184,6 +191,25 @@ async function runPrompt21TestSuite() {
 
   const hashedPwd = await hashPassword(TEST_PWD);
 
+  // 0. Seed active dynamic AcademicYear in the isolated test database (no production hardcoding)
+  await AcademicYear.findOneAndUpdate(
+    { yearCode: TEST_ACADEMIC_YEAR },
+    {
+      $set: {
+        yearCode: TEST_ACADEMIC_YEAR,
+        title: `P21 Test Academic Year ${TEST_ACADEMIC_YEAR}`,
+        startDate: TEST_AY_START,
+        endDate: TEST_AY_END,
+        status: 'active',
+        activeCycle: 'odd',
+        semesterConfiguration: [
+          { semester: SEM_1, cycle: 'odd', courseYear: '1st Year', isOperational: true, status: 'active' }
+        ]
+      }
+    },
+    { upsert: true, new: true }
+  );
+
   // 1. Seed Accounts
   await User.create([
     {
@@ -205,7 +231,8 @@ async function runPrompt21TestSuite() {
       subjects: [SUB_MATH],
       subjectDivisions: { [SUB_MATH]: DIV_A },
       division: DIV_A,
-      semester: SEM_1
+      semester: SEM_1,
+      academicYear: TEST_ACADEMIC_YEAR
     },
     {
       id: `usr-facb-${RUN_ID}`,
@@ -218,7 +245,8 @@ async function runPrompt21TestSuite() {
       subjects: [SUB_PHYSICS],
       subjectDivisions: { [SUB_PHYSICS]: DIV_B },
       division: DIV_B,
-      semester: SEM_1
+      semester: SEM_1,
+      academicYear: TEST_ACADEMIC_YEAR
     },
     {
       id: `usr-stu1-${RUN_ID}`,
@@ -228,7 +256,17 @@ async function runPrompt21TestSuite() {
       email: `${STU_1_USER}@test.edu`,
       passwordHash: hashedPwd,
       semester: SEM_1,
-      division: DIV_A
+      division: DIV_A,
+      courseYear: '1st Year',
+      officialPlacement: {
+        courseYear: '1st Year',
+        semester: SEM_1,
+        division: DIV_A,
+        academicYear: TEST_ACADEMIC_YEAR,
+        updatedAt: new Date(),
+        updatedBy: ADMIN_USER,
+        source: 'admin_verified'
+      }
     },
     {
       id: `usr-stu2-${RUN_ID}`,
@@ -238,7 +276,17 @@ async function runPrompt21TestSuite() {
       email: `${STU_2_USER}@test.edu`,
       passwordHash: hashedPwd,
       semester: SEM_1,
-      division: DIV_B
+      division: DIV_B,
+      courseYear: '1st Year',
+      officialPlacement: {
+        courseYear: '1st Year',
+        semester: SEM_1,
+        division: DIV_B,
+        academicYear: TEST_ACADEMIC_YEAR,
+        updatedAt: new Date(),
+        updatedBy: ADMIN_USER,
+        source: 'admin_verified'
+      }
     }
   ]);
 
@@ -337,7 +385,7 @@ async function runPrompt21TestSuite() {
       [STU_1_USER]: 'P'
     }
   });
-  assert(validAttRes.status === 200 && validAttRes.body?.success === true, 'Faculty A successfully creates valid attendance record (200 OK)');
+  assert(validAttRes.status === 200 && validAttRes.body?.success === true, 'Faculty A successfully creates valid attendance record (200 OK)', `status=${validAttRes.status} body=${JSON.stringify(validAttRes.body)}`);
   const createdAttId = validAttRes.body?.attendance?.attendanceId;
 
   // --- Category 4: MongoDB Persistence & Store Verification ---
@@ -663,6 +711,7 @@ async function runPrompt21TestSuite() {
   await User.deleteMany({ username: { $regex: /^p21_/ } });
   await Attendance.deleteMany({ subject: { $regex: /^p21_/ } });
   await Attendance.deleteMany({ attendanceId: { $regex: /^att-conc-/ } });
+  await AcademicYear.deleteMany({ title: { $regex: /^P21 Test Academic Year / } });
 
   const storeFinal = await AcademicStore.findOne({ storeKey: 'default_academic_store' });
   if (storeFinal) {

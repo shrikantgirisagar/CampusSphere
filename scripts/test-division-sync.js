@@ -1,9 +1,13 @@
 // scripts/test-division-sync.js
 // Automated verification suite for Admin Divisions Management & Automatic Synchronization
 
-require("dotenv").config();
+process.env.NODE_ENV = "test";
+process.env.CAMPUSSPHERE_SKIP_STARTUP = "1";
+process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/DivisionSync_bootstrap_test";
 const http = require("http");
 const mongoose = require("mongoose");
+const { MongoMemoryReplSet } = require("mongodb-memory-server");
+const { validateTestUri } = require("./lib/test-db");
 const crypto = require("crypto");
 const User = require("../models/User");
 const AcademicStore = require("../models/AcademicStore");
@@ -97,15 +101,25 @@ async function run() {
   console.log("CAMPUSSPHERE DIVISION AUTOMATIC CASCADE & SYNC VERIFICATION SUITE");
   console.log("==================================================================\n");
 
-  const mongoUri = process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/CampusSphere";
-  await mongoose.connect(mongoUri, { dbName: "CampusSphere" });
-  console.log("✓ Connected to MongoDB");
+  const replSet = await MongoMemoryReplSet.create({
+    replSet: { count: 1, dbName: "DivisionSync_test", storageEngine: "wiredTiger" }
+  });
+  const parsedUri = new URL(replSet.getUri());
+  parsedUri.pathname = "/DivisionSync_test";
+  const mongoUri = parsedUri.toString();
+  validateTestUri(mongoUri);
+  process.env.MONGODB_URI = mongoUri;
+  await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 10000 });
+  console.log("✓ Connected to isolated replica-set MongoDB");
 
-  // Start test server on TEST_PORT
+  // Start isolated test server on TEST_PORT
   process.env.PORT = String(TEST_PORT);
   process.env.NODE_ENV = "test";
-  serverInstance = require("../server.js");
-  await new Promise(res => setTimeout(res, 1200));
+  process.env.CAMPUSSPHERE_SKIP_STARTUP = "1";
+  process.env.SESSION_SECRET = "division_sync_isolated_test_secret_32_chars";
+  const app = require("../server.js");
+  serverInstance = http.createServer(app);
+  await new Promise(res => serverInstance.listen(TEST_PORT, "127.0.0.1", res));
   console.log(`✓ Test server running at ${BASE_URL}\n`);
 
   // Create temporary test users
@@ -390,9 +404,12 @@ async function run() {
 
   } finally {
     if (serverInstance && typeof serverInstance.close === "function") {
-      serverInstance.close();
+      await new Promise(resolve => serverInstance.close(resolve));
     }
-    await mongoose.disconnect();
+    if (mongoose.connection.readyState !== 0) {
+      await mongoose.disconnect();
+    }
+    await replSet.stop();
   }
 
   console.log("\n==================================================================");

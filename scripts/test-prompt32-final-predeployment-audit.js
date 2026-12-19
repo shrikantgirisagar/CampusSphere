@@ -10,7 +10,9 @@
  * ============================================================================
  */
 
-require('dotenv').config();
+process.env.NODE_ENV = 'test';
+process.env.CAMPUSSPHERE_SKIP_STARTUP = '1';
+process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/Prompt32_bootstrap_test';
 const dns = require('dns');
 try { dns.setDefaultResultOrder('ipv4first'); } catch (_) {}
 

@@ -2,6 +2,7 @@ const webpush = require("web-push");
 const mongoose = require("mongoose");
 const PushSubscription = require("../models/PushSubscription");
 const User = require("../models/User");
+const placementService = require("./placementService");
 
 // Operational in-memory idempotency cache (expires after 24 hours, strictly operational, no inbox)
 const recentDispatchedEvents = new Map();
@@ -215,7 +216,7 @@ async function sendPushToSubscriptions(subscriptions, payload, options = {}) {
  * If status is ABSENT: do NOT send a Present notification.
  * Idempotent: repeated identical save of the same session does not re-send.
  */
-async function notifyAttendance({ subject, date, isoDate, attendanceId, records, singleStudent, singleStatus, prevRecords, prevSingleStatus }) {
+async function notifyAttendance({ subject, division, semester, academicYear, date, isoDate, attendanceId, records, singleStudent, singleStatus, prevRecords, prevSingleStatus }) {
   try {
     const presentStudents = new Set();
 
@@ -250,10 +251,31 @@ async function notifyAttendance({ subject, date, isoDate, attendanceId, records,
       return { sent: 0 };
     }
 
+    const cleanTargetUsernames = Array.from(presentStudents).map(u => String(u || "").trim().toLowerCase()).filter(Boolean);
+    const activeStudentDocs = cleanTargetUsernames.length > 0
+      ? await User.find({
+          role: "student",
+          ...User.ACTIVE_STATUS_FILTER,
+          usernameLower: { $in: cleanTargetUsernames }
+        }).select("username usernameLower status officialPlacement placementState courseYear semester division academicYear").lean()
+      : [];
+    const studentByLower = new Map(activeStudentDocs.map(d => [String(d.usernameLower || d.username || "").trim().toLowerCase(), d]));
+
     const subjectName = getSubjectDisplayName(subject);
     const dateLabel = date || isoDate || "today";
+    const attDiv = String(division || "").trim();
+    const attSem = String(semester || "").trim();
+    const attYear = String(academicYear || "").trim();
 
     for (const studentUsername of presentStudents) {
+      const stuDoc = studentByLower.get(String(studentUsername || "").trim().toLowerCase());
+      if (!stuDoc || User.getEffectiveAccountStatus(stuDoc) !== "active") continue;
+      const stuScope = placementService.resolveAuthoritativeStudentScope(stuDoc);
+      if (!stuScope.isVerifiedOfficial) continue;
+      if (attYear && stuScope.academicYear !== attYear) continue;
+      if (attSem && normSemPush(stuScope.semester) !== normSemPush(attSem)) continue;
+      if (attDiv && !isUniversalDivPush(attDiv) && !doesNormalizedDivisionMatch(attDiv, stuScope.division)) continue;
+
       const eventId = `attendance:${attendanceId || (isoDate + "_" + subject)}:${studentUsername}:present`;
       if (isEventAlreadyDispatched(eventId)) continue;
       recordDispatchedEvent(eventId);
@@ -280,6 +302,50 @@ async function notifyAttendance({ subject, date, isoDate, attendanceId, records,
   }
 }
 
+function hasNumericMarkComponent(mark) {
+  if (!mark || typeof mark !== "object") return false;
+  return [mark.internal1, mark.internal2, mark.assignment, mark.final].some(
+    v => typeof v === "number" && Number.isFinite(v)
+  );
+}
+
+function normMarkComponentValue(val) {
+  return typeof val === "number" && Number.isFinite(val) ? val : null;
+}
+
+function normalizeDivTokens(val) {
+  if (Array.isArray(val)) return val.flatMap(normalizeDivTokens);
+  return String(val || "").split(/[,&+/]/).map(s => s.trim()).filter(Boolean);
+}
+
+function isUniversalDivPush(val) {
+  const norm = String(val || "").trim().toLowerCase();
+  return norm === "all" || norm === "all divisions" || norm === "both divisions" || norm === "both" || norm === "div a & b" || norm === "a & b";
+}
+
+function doesNormalizedDivisionMatch(targetDiv, studentDiv) {
+  const cleanTarget = String(targetDiv || "").trim();
+  const cleanStudent = String(studentDiv || "").trim();
+  if (!cleanTarget) return true;
+  if (isUniversalDivPush(cleanTarget)) return true;
+  if (!cleanStudent) return false;
+
+  const shortNorm = v => String(v || "").trim().toLowerCase().replace(/^(?:division|div)\.?\s*/i, "").trim();
+  const stuShort = shortNorm(cleanStudent);
+  const stuFull = cleanStudent.toLowerCase();
+  if (!stuShort) return false;
+
+  return normalizeDivTokens(cleanTarget).some(token => {
+    const tokFull = token.toLowerCase();
+    const tokShort = shortNorm(token);
+    return tokFull === stuFull || (tokShort && tokShort === stuShort);
+  });
+}
+
+function normSemPush(val) {
+  return String(val || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+}
+
 /**
  * MARKS EVENT:
  * When faculty adds or meaningfully updates marks for a student:
@@ -287,23 +353,24 @@ async function notifyAttendance({ subject, date, isoDate, attendanceId, records,
  */
 async function notifyMarks({ studentUsername, subject, mark, prevMark }) {
   try {
-    if (!studentUsername || !subject || !mark) return;
+    if (!studentUsername || !subject || !mark || typeof mark !== "object") return;
 
-    // Check if marks are new or meaningfully updated
-    const isNew = !prevMark;
-    const isChanged = prevMark && (
-      mark.internal1 !== prevMark.internal1 ||
-      mark.internal2 !== prevMark.internal2 ||
-      mark.assignment !== prevMark.assignment ||
-      mark.final !== prevMark.final ||
-      mark.total !== prevMark.total ||
-      mark.grade !== prevMark.grade
+    // Never publish "New Marks Available" when every component is null/missing
+    if (!hasNumericMarkComponent(mark)) return;
+
+    const prevHadNumeric = Boolean(prevMark && hasNumericMarkComponent(prevMark));
+    const isChanged = prevHadNumeric && (
+      normMarkComponentValue(mark.internal1) !== normMarkComponentValue(prevMark.internal1) ||
+      normMarkComponentValue(mark.internal2) !== normMarkComponentValue(prevMark.internal2) ||
+      normMarkComponentValue(mark.assignment) !== normMarkComponentValue(prevMark.assignment) ||
+      normMarkComponentValue(mark.final) !== normMarkComponentValue(prevMark.final)
     );
 
-    if (!isNew && !isChanged) return;
+    if (prevHadNumeric && !isChanged) return;
 
-    const markSig = `${mark.internal1 ?? ""}_${mark.internal2 ?? ""}_${mark.assignment ?? ""}_${mark.final ?? ""}_${mark.total ?? ""}`;
-    const eventId = `marks:${studentUsername}:${subject}:${markSig}`;
+    const yearKey = mark.academicYear ? String(mark.academicYear).trim() : "";
+    const markSig = `${normMarkComponentValue(mark.internal1) ?? ""}_${normMarkComponentValue(mark.internal2) ?? ""}_${normMarkComponentValue(mark.assignment) ?? ""}_${normMarkComponentValue(mark.final) ?? ""}_${normMarkComponentValue(mark.total) ?? ""}`;
+    const eventId = `marks:${yearKey}:${studentUsername}:${subject}:${markSig}`;
     if (isEventAlreadyDispatched(eventId)) return;
     recordDispatchedEvent(eventId);
 
@@ -348,22 +415,19 @@ async function notifyAssignment(assignment) {
     const semester = String(assignment.semester || "").trim();
 
     // Query active students from MongoDB to calculate eligibility server-side
-    const students = await User.find({ role: "student" }).lean();
+    const students = await User.find({ role: "student", ...User.ACTIVE_STATUS_FILTER }).lean();
     const eligibleUsernames = [];
 
     for (const s of students) {
+      const stuScope = placementService.resolveAuthoritativeStudentScope(s);
+      if (!stuScope.isVerifiedOfficial) continue;
+      if (assignment.academicYear && stuScope.academicYear !== String(assignment.academicYear).trim()) continue;
       // Semester filter if specified
-      if (semester && s.semester && s.semester !== semester) continue;
+      if (semester && normSemPush(stuScope.semester) !== normSemPush(semester)) continue;
 
       // Division filter
-      if (targetDivision && targetDivision !== "All Divisions" && targetDivision !== "Both Divisions") {
-        const sDiv = String(s.division || "").toLowerCase();
-        const tDiv = targetDivision.toLowerCase();
-        const matchesDiv = sDiv === tDiv ||
-          (tDiv.includes("a") && sDiv.includes("a")) ||
-          (tDiv.includes("b") && sDiv.includes("b")) ||
-          (tDiv.includes("c") && sDiv.includes("c"));
-        if (!matchesDiv) continue;
+      if (targetDivision && !isUniversalDivPush(targetDivision)) {
+        if (!doesNormalizedDivisionMatch(targetDivision, stuScope.division)) continue;
       }
 
       // Language / Math choice scoping
@@ -417,20 +481,17 @@ async function notifyNote(note) {
     const division = String(note.division || "").trim();
     const semester = String(note.semester || "").trim();
 
-    const students = await User.find({ role: "student" }).lean();
+    const students = await User.find({ role: "student", ...User.ACTIVE_STATUS_FILTER }).lean();
     const eligibleUsernames = [];
 
     for (const s of students) {
-      if (semester && s.semester && s.semester !== semester) continue;
+      const stuScope = placementService.resolveAuthoritativeStudentScope(s);
+      if (!stuScope.isVerifiedOfficial) continue;
+      if (note.academicYear && stuScope.academicYear !== String(note.academicYear).trim()) continue;
+      if (semester && normSemPush(stuScope.semester) !== normSemPush(semester)) continue;
 
-      if (division && division !== "All Divisions" && division !== "Both Divisions") {
-        const sDiv = String(s.division || "").toLowerCase();
-        const tDiv = division.toLowerCase();
-        const matchesDiv = sDiv === tDiv ||
-          (tDiv.includes("a") && sDiv.includes("a")) ||
-          (tDiv.includes("b") && sDiv.includes("b")) ||
-          (tDiv.includes("c") && sDiv.includes("c"));
-        if (!matchesDiv) continue;
+      if (division && !isUniversalDivPush(division)) {
+        if (!doesNormalizedDivisionMatch(division, stuScope.division)) continue;
       }
 
       const subLower = subject.toLowerCase();
@@ -483,7 +544,9 @@ async function notifyNotice(notice, authorUser) {
     if (isEventAlreadyDispatched(eventId)) return;
     recordDispatchedEvent(eventId);
 
-    const isAuthorAdmin = authorUser && authorUser.role === "admin";
+    const isAuthorAdmin = authorUser
+      ? authorUser.role === "admin"
+      : String(notice.authorRole || "").toLowerCase() === "admin";
     let targetRoles = [];
 
     if (isAuthorAdmin) {
@@ -500,8 +563,69 @@ async function notifyNotice(notice, authorUser) {
       targetRoles = ["student"];
     }
 
+    const rawTargetDiv = String(notice.targetDivision || "").trim();
+    const rawTargetSem = String(notice.targetSemester || "").trim();
+    const isFacultyNotice = !isAuthorAdmin;
+
+    // Fail closed for faculty-authored notices lacking valid semester/division targeting
+    if (isFacultyNotice) {
+      const semNorm = normSemPush(rawTargetSem);
+      if (!rawTargetDiv || !rawTargetSem || semNorm === "all" || semNorm === "allsemesters") {
+        return { sent: 0, skippedReason: "missing_faculty_notice_target" };
+      }
+    }
+
+    const activeUsersRaw = await User.find({
+      role: { $in: targetRoles },
+      ...User.ACTIVE_STATUS_FILTER
+    }).select("id username role division semester courseYear academicYear officialPlacement placementState languageChoice mathChoice").lean();
+
+    const activeUsers = activeUsersRaw.filter(u => {
+      if (u.role !== "student") return true;
+
+      const stuScope = placementService.resolveAuthoritativeStudentScope(u);
+      if (!stuScope.isVerifiedOfficial) return false;
+
+      if (notice.academicYear && stuScope.academicYear !== String(notice.academicYear).trim()) {
+        return false;
+      }
+
+      if (rawTargetSem && normSemPush(rawTargetSem) !== "all" && normSemPush(rawTargetSem) !== "allsemesters") {
+        if (!stuScope.semester || normSemPush(stuScope.semester) !== normSemPush(rawTargetSem)) {
+          return false;
+        }
+      }
+
+      if (rawTargetDiv && !isUniversalDivPush(rawTargetDiv)) {
+        if (!doesNormalizedDivisionMatch(rawTargetDiv, stuScope.division)) {
+          return false;
+        }
+      } else if (isFacultyNotice && !rawTargetDiv) {
+        return false;
+      }
+
+      if (notice.subject) {
+        const subLower = String(notice.subject).trim().toLowerCase();
+        if (subLower.includes("kannada") && u.languageChoice && u.languageChoice !== "Kannada") return false;
+        if (subLower.includes("hindi") && u.languageChoice && u.languageChoice !== "Hindi") return false;
+        if (subLower.includes("math") && u.mathChoice && u.mathChoice !== "Mathematics") return false;
+        if (subLower.includes("account") && u.mathChoice && u.mathChoice !== "Accountancy") return false;
+      }
+
+      return true;
+    });
+
+    if (!activeUsers.length) return { sent: 0 };
+
+    const activeUserIds = activeUsers.map(u => u.id).filter(Boolean);
+    const activeUsernames = activeUsers.map(u => u.username).filter(Boolean);
+
     const subscriptions = await PushSubscription.find({
-      role: { $in: targetRoles }
+      role: { $in: targetRoles },
+      $or: [
+        { userId: { $in: activeUserIds } },
+        { username: { $in: activeUsernames } }
+      ]
     }).lean();
 
     if (subscriptions.length > 0) {

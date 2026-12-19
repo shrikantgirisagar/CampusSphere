@@ -132,10 +132,86 @@ function updateEditProfileSemesterOptions(courseYear, selectedSem) {
   }
 }
 
-function getSubjectsForStudent(student) {
+const VERIFIED_OFFICIAL_PLACEMENT_SOURCES = new Set([
+  "admin_verified",
+  "admin_approved_student_change",
+  "legacy_backfill_verified",
+  "registration_verified"
+]);
+
+function getAuthoritativeStudentPlacement(student) {
+  if (!student || typeof student !== "object") return null;
+  const pState = String(student.placementState || "").trim().toLowerCase();
+  if (pState === "legacy_verification_required") return null;
+  const op = student.officialPlacement && typeof student.officialPlacement === "object" ? student.officialPlacement : null;
+  if (!op || !op.source || !VERIFIED_OFFICIAL_PLACEMENT_SOURCES.has(String(op.source).trim())) {
+    return null;
+  }
+  if (!op.semester || !op.division) return null;
+  return {
+    courseYear: op.courseYear || "",
+    semester: op.semester,
+    division: op.division,
+    academicYear: op.academicYear || "",
+    source: op.source
+  };
+}
+
+function getEffectiveStudentDisplayPlacement(student) {
+  const authPlacement = getAuthoritativeStudentPlacement(student);
+  if (authPlacement) {
+    return {
+      isOfficial: true,
+      placementState: String(student?.placementState || "aligned").trim().toLowerCase(),
+      courseYear: authPlacement.courseYear || student?.courseYear || "",
+      semester: authPlacement.semester,
+      division: authPlacement.division,
+      academicYear: authPlacement.academicYear || student?.academicYear || ""
+    };
+  }
+  const pState = String(student?.placementState || "legacy_verification_required").trim().toLowerCase();
+  const op = student?.officialPlacement && typeof student.officialPlacement === "object" ? student.officialPlacement : {};
+  if (pState === "student_modified_pending_review") {
+    return {
+      isOfficial: false,
+      placementState: pState,
+      courseYear: op.courseYear || "",
+      semester: op.semester || "",
+      division: op.division || "",
+      academicYear: op.academicYear || ""
+    };
+  }
+  return {
+    isOfficial: false,
+    placementState: pState,
+    courseYear: student?.courseYear || "",
+    semester: student?.semester || "1st Semester",
+    division: student?.division || "Div A",
+    academicYear: student?.academicYear || ""
+  };
+}
+
+function getStudentPlacementPendingBannerMarkup(student) {
+  if (!student || student.role !== "student") return "";
+  if (String(student.placementState || "").trim().toLowerCase() !== "student_modified_pending_review") return "";
+  const op = getEffectiveStudentDisplayPlacement(student);
+  const officialLabel = [op.courseYear, op.semester, op.division].filter(Boolean).join(" • ") || "Verified Placement";
+  return `
+    <div class="profile-notice-banner" role="status" style="background:#fffbeb; border:1px solid #fcd34d; color:#92400e; padding:12px 16px; border-radius:14px; margin-bottom:16px; font-size:13.5px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
+      <div><strong>${renderIcon("alert-triangle", 17)} Pending Placement Reconciliation:</strong> Your self-edited profile placement is awaiting Head Admin review. Academic views remain governed by your verified official placement (<b>${escapeHtml(officialLabel)}</b>).</div>
+      <button type="button" class="secondary-btn" data-navigate="advancement" style="margin:0; padding:6px 12px; font-size:12.5px; font-weight:700;">Review Placement Status</button>
+    </div>`;
+}
+
+function getSubjectsForStudent(student, options = {}) {
   const subjectsSource = (ACADEMIC && ACADEMIC.subjects && ACADEMIC.subjects.length) ? ACADEMIC.subjects : SUBJECTS;
   if (!student) return subjectsSource;
-  const sem = student.semester || "1st Semester";
+  let sem = getEffectiveStudentDisplayPlacement(student).semester || "1st Semester";
+  if (options && options.useOfficial) {
+    const authPlacement = getAuthoritativeStudentPlacement(student);
+    if (!authPlacement) return [];
+    sem = authPlacement.semester;
+  }
   const lang = student.languageChoice || "Kannada";
   const mathOpt = student.mathChoice || "Mathematics";
 
@@ -165,18 +241,109 @@ function getStudentsForSubject(subjectId, division = null) {
   const facultySem = getSemesterForSubject(subjectId);
 
   return (USERS.student || []).filter(s => {
-    const studentSem = s.semester || "1st Semester";
-    if (studentSem !== facultySem) return false;
-    const studentDiv = s.division || "Div A";
-    if (division && division !== "All Divisions" && division !== "Both Divisions" && studentDiv !== division) return false;
-    const studentSubjects = getSubjectsForStudent(s);
+    if (!s || (String(s.status || "active").trim().toLowerCase() || "active") !== "active") return false;
+    const authPlacement = getAuthoritativeStudentPlacement(s);
+    if (!authPlacement) return false;
+    if (authPlacement.semester !== facultySem) return false;
+    if (division && division !== "All Divisions" && division !== "Both Divisions" && authPlacement.division !== division) return false;
+    const studentSubjects = getSubjectsForStudent(s, { useOfficial: true });
     return studentSubjects.some(sub => sub && sub.id === subjectId);
   });
+}
+
+const CLIENT_SUPPORTED_ATTACHMENT_ACCEPT = ".pdf,.png,.jpg,.jpeg,.webp,application/pdf,image/png,image/jpeg,image/webp";
+
+function validateClientAttachmentFile(file) {
+  if (!file) return { valid: true };
+  if (file.size > 2 * 1024 * 1024) {
+    return { valid: false, message: "Attachment size exceeds 2 MB limit. Please upload a smaller file." };
+  }
+  const allowedMimes = ["application/pdf", "image/png", "image/jpeg", "image/jpg", "image/webp"];
+  const allowedExts = [".pdf", ".png", ".jpg", ".jpeg", ".webp"];
+  const mime = String(file.type || "").trim().toLowerCase();
+  const nameLower = String(file.name || "").trim().toLowerCase();
+  const hasAllowedExt = allowedExts.some(ext => nameLower.endsWith(ext));
+  const hasAllowedMime = mime ? allowedMimes.includes(mime) : false;
+
+  if (!hasAllowedExt || (mime && !hasAllowedMime)) {
+    return {
+      valid: false,
+      message: "Unsupported file type. Only PDF, PNG, JPG, JPEG, and WEBP files (up to 2 MB) are accepted."
+    };
+  }
+  return { valid: true };
+}
+
+function getActiveFacultyAllocationsForYear(faculty, academicYear = "") {
+  if (!faculty || faculty.role !== "faculty") return null;
+  if (!Array.isArray(faculty.facultyAllocations) || faculty.facultyAllocations.length === 0) {
+    return null;
+  }
+  const resolvedYear = String(
+    academicYear ||
+    (typeof getActiveOperationalAcademicYear === "function" ? getActiveOperationalAcademicYear() : "") ||
+    window.activeInstitutionalAcademicYear ||
+    ""
+  ).trim().toLowerCase();
+
+  return faculty.facultyAllocations.filter(alloc => {
+    if (!alloc || typeof alloc !== "object") return false;
+    if (alloc.status === "inactive" || alloc.status === "revoked") return false;
+    if (alloc.isActive === false) return false;
+    if (resolvedYear) {
+      const aYear = String(alloc.academicYear || alloc.yearCode || "").trim().toLowerCase();
+      if (aYear !== resolvedYear) return false;
+    }
+    return true;
+  });
+}
+
+function isUniversalClientDivision(divRule) {
+  const norm = String(divRule || "").trim().toLowerCase();
+  return !norm || norm === "all" || norm === "both" || norm === "both divisions" || norm === "all divisions" || norm === "div a & b" || norm === "a & b";
+}
+
+function combineAllocationDivisions(divs = [], courseYear = null) {
+  const cleanList = divs.map(d => String(d || "").trim()).filter(Boolean);
+  if (!cleanList.length) return "";
+  if (cleanList.some(d => isUniversalClientDivision(d))) return "Both Divisions";
+
+  const tokens = Array.from(new Set(
+    cleanList.flatMap(d => d.split(/[,&+/]/).map(p => p.trim()).filter(Boolean))
+  ));
+  if (tokens.length <= 1) return tokens[0] || "";
+
+  const available = typeof getAvailableDivisions === "function" ? getAvailableDivisions(courseYear) : ["Div A", "Div B"];
+  const normShort = v => String(v || "").trim().toLowerCase().replace(/^(?:division|div)\.?\s*/i, "").trim();
+  if (available.length > 0 && available.every(av => tokens.some(t => normShort(t) === normShort(av)))) {
+    return "Both Divisions";
+  }
+  return tokens.join(", ");
 }
 
 function getFacultySubjectDivision(faculty, subjectId) {
   if (!faculty) return "Both Divisions";
   const sid = subjectId || faculty.subject;
+  const activeAllocs = getActiveFacultyAllocationsForYear(faculty);
+
+  if (Array.isArray(activeAllocs)) {
+    const matching = activeAllocs.filter(a =>
+      a && a.subject && (a.subject === sid || (typeof isSameClientSubject === "function" && isSameClientSubject(a.subject, sid)))
+    );
+    if (matching.length > 0) {
+      const sem = matching[0].semester || (typeof getSemesterForSubject === "function" ? getSemesterForSubject(sid) : "");
+      const yr = sem && typeof getCourseYearForSemester === "function" ? getCourseYearForSemester(sem) : null;
+      const combined = combineAllocationDivisions(
+        matching.map(a => a.division || faculty.division || "Both Divisions"),
+        yr
+      );
+      if (combined) return combined;
+    }
+    if (sid && activeAllocs.length > 0) {
+      return "";
+    }
+  }
+
   if (faculty.subjectDivisions && sid) {
     const d = (typeof faculty.subjectDivisions.get === "function")
       ? faculty.subjectDivisions.get(sid)
@@ -184,6 +351,47 @@ function getFacultySubjectDivision(faculty, subjectId) {
     if (d) return d;
   }
   return faculty.division || "Both Divisions";
+}
+
+function getFacultyAllowedDivisionsForSubject(faculty, subjectId, courseYear = null) {
+  const sem = subjectId && typeof getSemesterForSubject === "function" ? getSemesterForSubject(subjectId) : "";
+  const resolvedYear = courseYear || (sem && typeof getCourseYearForSemester === "function" ? getCourseYearForSemester(sem) : null);
+  const available = typeof getAvailableDivisions === "function" ? getAvailableDivisions(resolvedYear) : ["Div A", "Div B"];
+  const divRule = getFacultySubjectDivision(faculty, subjectId);
+
+  if (!divRule && Array.isArray(getActiveFacultyAllocationsForYear(faculty))) {
+    return { divRule: "", isUniversal: false, divisions: [] };
+  }
+  if (isUniversalClientDivision(divRule)) {
+    return { divRule: "Both Divisions", isUniversal: true, divisions: available };
+  }
+
+  const tokens = String(divRule).split(/[,&+/]/).map(t => t.trim()).filter(Boolean);
+  const normShort = v => String(v || "").trim().toLowerCase().replace(/^(?:division|div)\.?\s*/i, "").trim();
+  const matchedConfigured = available.filter(av => tokens.some(t => av.toLowerCase() === t.toLowerCase() || normShort(av) === normShort(t)));
+  const extraCustom = tokens.filter(t => !available.some(av => av.toLowerCase() === t.toLowerCase() || normShort(av) === normShort(t)));
+  const divisions = Array.from(new Set([...matchedConfigured, ...extraCustom]));
+  const isUniversal = divisions.length > 1;
+  return { divRule, isUniversal, divisions };
+}
+
+function countDistinctAssignments(assignmentsList = [], subjectIds = null, academicYear = "") {
+  if (!Array.isArray(assignmentsList)) return 0;
+  const targetYear = String(academicYear || "").trim();
+  const subSet = Array.isArray(subjectIds) ? new Set(subjectIds) : null;
+  const seen = new Set();
+
+  assignmentsList.forEach(a => {
+    if (!a || typeof a !== "object") return;
+    if (subSet && !subSet.has(a.subject)) return;
+    const aYear = String(a.academicYear || "").trim();
+    if (targetYear && aYear && aYear !== targetYear) return;
+    const titleKey = String(a.title || a.id || a.assignmentId || "").trim().toLowerCase();
+    const dueKey = String(a.due || "").trim();
+    const key = `${aYear || targetYear || "any"}__${a.subject || ""}__${titleKey}__${dueKey}`;
+    seen.add(key);
+  });
+  return seen.size;
 }
 
 function getFacultyForSubject(subjectId, division = null) {
@@ -203,7 +411,7 @@ function getFacultyForSubject(subjectId, division = null) {
 const DEFAULT_USERS = typeof DB_USERS !== "undefined" ? DB_USERS : {
   student: [],
   faculty: [],
-  admin: [{ username: "admin", name: "Administrator", role: "admin", email: "" }]
+  admin: []
 };
 
 let USERS = loadUsers();
@@ -216,8 +424,18 @@ function normalizeClientUsers(data) {
   };
 }
 
+function isActiveFaculty(faculty) {
+  if (!faculty || faculty.role !== "faculty") return false;
+  const status = String(faculty.status || "active").trim().toLowerCase() || "active";
+  return status === "active";
+}
+
 function sanitizeClientUser(user) {
   const { password, passwordHash, ...safe } = user || {};
+  if (safe && typeof safe === "object") {
+    safe.status = String(safe.status || "active").trim().toLowerCase() || "active";
+    safe.exitAcademicYear = safe.exitAcademicYear || "";
+  }
   if (safe && safe.role === "student") {
     safe.course = safe.course || "Bachelor of Computer Applications (BCA)";
     safe.courseYear = safe.courseYear || "";
@@ -226,6 +444,20 @@ function sanitizeClientUser(user) {
     safe.languageChoice = safe.languageChoice || "";
     safe.mathChoice = safe.mathChoice || "";
     safe.profilePic = safe.profilePic || "";
+    safe.placementState = safe.placementState || "legacy_verification_required";
+    if (safe.officialPlacement && typeof safe.officialPlacement === "object") {
+      safe.officialPlacement = {
+        courseYear: safe.officialPlacement.courseYear || "",
+        semester: safe.officialPlacement.semester || "",
+        division: safe.officialPlacement.division || "",
+        academicYear: safe.officialPlacement.academicYear || "",
+        updatedAt: safe.officialPlacement.updatedAt || null,
+        updatedBy: safe.officialPlacement.updatedBy || "",
+        source: safe.officialPlacement.source || ""
+      };
+    } else {
+      safe.officialPlacement = { courseYear: "", semester: "", division: "", academicYear: "", updatedAt: null, updatedBy: "", source: "" };
+    }
   }
   if (safe && safe.role === "faculty") {
     safe.department = safe.department || "Department of Computer Science & Applications";
@@ -251,6 +483,7 @@ function sanitizeClientUser(user) {
   if (safe && safe.role === "admin") {
     safe.email = safe.email || "";
     safe.profilePic = safe.profilePic || "";
+    safe.isHeadAdmin = Boolean(safe.isHeadAdmin);
   }
   return safe;
 }
@@ -323,9 +556,9 @@ function getStudentPresetAvatars(nameStr = "S") {
   `)}`;
 
   return [
-    { id: "indigo", name: "Indigo Student", url: createSvg("#4f46e5", "#7c3aed", "#4f46e5") },
+    { id: "indigo", name: "Navy Scholar", url: createSvg("#102A56", "#2563EB", "#102A56") },
     { id: "emerald", name: "Emerald Tech", url: createSvg("#059669", "#0d9488", "#059669") },
-    { id: "rose", name: "Rose Creative", url: createSvg("#e11d48", "#c026d3", "#e11d48") },
+    { id: "rose", name: "Sky Academic", url: createSvg("#0284C7", "#60A5FA", "#0284C7") },
     { id: "amber", name: "Amber Scholar", url: createSvg("#d97706", "#ea580c", "#d97706") }
   ];
 }
@@ -487,8 +720,7 @@ function loadUsers() {
 }
 
 function saveUsers() {
-  const data = normalizeClientUsers(USERS);
-  syncUsersToServer(data);
+  USERS = normalizeClientUsers(USERS);
 }
 
 let isSessionExpiring = false;
@@ -731,14 +963,8 @@ function showToast(message, type = "info") {
 }
 
 
-function syncUsersToServer(data) {
-  if (!data) return;
-  if (!currentUser || currentUser.role !== "admin") return;
-  authenticatedFetch(`${API_BASE_URL}/api/users/migrate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ users: data })
-  }).catch(() => { });
+function syncUsersToServer() {
+  // Disabled intentionally (PRA-2-A): client state never triggers POST /api/users/migrate or default admin creation.
 }
 
 async function hydrateUsersFromServer() {
@@ -763,7 +989,19 @@ async function hydrateUsersFromServer() {
       const allUsers = [...(USERS.student || []), ...(USERS.faculty || []), ...(USERS.admin || [])];
       const matched = allUsers.find(u => (currentUser.id && u.id && u.id === currentUser.id) || u.username.toLowerCase() === currentUser.username.toLowerCase());
       if (matched) {
+        const prevRole = currentUser.role;
+        const prevUiSubject = prevRole === "faculty"
+          ? (getStoredFacultyUiSubject(matched.username) || currentUser.subject || "")
+          : "";
         currentUser = { ...currentUser, ...matched };
+        if (currentUser.role === "faculty" && prevUiSubject) {
+          const eligibleSubs = getFacultyEligibleSubjects(currentUser);
+          if (eligibleSubs.some(s => s.id === prevUiSubject)) {
+            currentUser.subject = prevUiSubject;
+          } else {
+            clearStoredFacultyUiSubject(currentUser.username);
+          }
+        }
         sessionStorage.setItem("portalUser", JSON.stringify(currentUser));
         if ($("userName")) $("userName").textContent = currentUser.name;
         if (typeof updateUserAvatarUI === "function") updateUserAvatarUI();
@@ -777,7 +1015,49 @@ async function hydrateUsersFromServer() {
   }
 }
 
-async function createUserOnServer(userData) {
+async function refreshSignupAcademicYearInfo(bannerEl, courseYear = "") {
+  if (!bannerEl) return null;
+  try {
+    const res = await fetch(`${API_BASE_URL}/api/academic-years/active`, { cache: "no-store" });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data || !data.success || !data.academicYear || !data.academicYear.yearCode) {
+      bannerEl.style.background = "#fef2f2";
+      bannerEl.style.borderColor = "#fecaca";
+      bannerEl.style.color = "#991b1b";
+      bannerEl.textContent = (data && data.message)
+        ? `Registration Unavailable: ${data.message}`
+        : "Registration Unavailable: No active institutional academic year is currently configured.";
+      window.activeInstitutionalAcademicYear = null;
+      return null;
+    }
+
+    const activeYear = data.academicYear;
+    const yearCode = String(activeYear.yearCode).trim();
+    window.activeInstitutionalAcademicYear = yearCode;
+
+    let cohortHint = "Assigned automatically by the server upon registration.";
+    if (courseYear === "1st Year") {
+      cohortHint = `1st Year intake assigns Admission Cohort and Operational Academic Year to ${yearCode}.`;
+    } else if (courseYear === "2nd Year" || courseYear === "3rd Year") {
+      cohortHint = `${courseYear} admission assigns Operational Academic Year to ${yearCode}; Admission Cohort is verified separately without auto-fabrication.`;
+    }
+
+    bannerEl.style.background = "#eff6ff";
+    bannerEl.style.borderColor = "#bfdbfe";
+    bannerEl.style.color = "#1e3a8a";
+    bannerEl.innerHTML = `<strong>Active Academic Year: ${escapeHtml(yearCode)}</strong><div style="font-size:11.5px; margin-top:2px; color:#334155;">${escapeHtml(cohortHint)}</div>`;
+    return activeYear;
+  } catch (_) {
+    bannerEl.style.background = "#fffbeb";
+    bannerEl.style.borderColor = "#fde68a";
+    bannerEl.style.color = "#92400e";
+    bannerEl.textContent = "Unable to verify active institutional academic year right now.";
+    return null;
+  }
+}
+
+async function createUserOnServer(userData, options = {}) {
+  const { establishSession = false } = options || {};
   let response;
   try {
     response = await authenticatedFetch(`${API_BASE_URL}/api/users`, {
@@ -815,12 +1095,60 @@ async function createUserOnServer(userData) {
     throw new Error((data && data.message) || getStatusErrorMessage(response.status, "Unable to save account to MongoDB."));
   }
 
+  if (establishSession && data.token && data.user) {
+    setStoredAuthToken(data.token);
+    const cleanUser = sanitizeClientUser(data.user);
+    currentUser = cleanUser;
+    try {
+      sessionStorage.setItem("portalUser", JSON.stringify(cleanUser));
+    } catch (_) {}
+  }
+
   try {
     localStorage.setItem("campussphere_stats_trigger", String(Date.now()));
     if (typeof window.CampusSphereSyncCounts === "function") window.CampusSphereSyncCounts(true);
     if (typeof window.loadHomeStatsCount === "function") window.loadHomeStatsCount(true);
   } catch (_) {}
   return data.user;
+}
+
+async function registerFacultyOnServer(userData) {
+  let response;
+  try {
+    response = await fetch(`${API_BASE_URL}/api/auth/register-faculty`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(userData)
+    });
+  } catch (netErr) {
+    throw new Error(netErr.message || "Unable to connect to the server. Please check your connection and try again.");
+  }
+
+  let data = null;
+  try {
+    data = await response.json();
+  } catch (_) {
+    data = null;
+  }
+
+  if (!response.ok || !data || !data.success) {
+    if (response.status === 409) {
+      throw new Error((data && data.message) || "Username or email is already registered.");
+    }
+    if (response.status === 413) {
+      throw new Error((data && data.message) || "Payload too large: The submitted data exceeds the allowed limit.");
+    }
+    if (response.status === 429) {
+      throw new Error((data && data.message) || "Too many registration attempts. Please wait a moment and try again.");
+    }
+    if (response.status >= 500) {
+      throw new Error("A server error occurred while submitting your faculty registration. Please try again later.");
+    }
+    throw new Error((data && data.message) || getStatusErrorMessage(response.status, "Unable to submit faculty registration."));
+  }
+
+  // Strictly do not establish a session token for pending faculty registrations
+  return data;
 }
 
 async function updateUserOnServer(role, oldUsername, userData) {
@@ -1009,7 +1337,7 @@ async function removeUserAccount(role, username) {
 }
 
 
-function validateUserInput({ username, password, email, role, subject, currentUsername }) {
+function validateUserInput({ username, password, email, role, subject, courseYear, semester, currentUsername }) {
   if (role !== "admin" && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email || "")) {
     return "Enter a valid email address.";
   }
@@ -1018,12 +1346,14 @@ function validateUserInput({ username, password, email, role, subject, currentUs
     return `${field} must be 4–30 letters, numbers, dot, dash or underscore.`;
   }
   if (password) {
-    if (password.length < 10) {
-      return "Password must contain at least 10 characters.";
-    }
-    if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
-      return "Password must contain at least one letter and one number.";
-    }
+    const pwdErr = typeof validatePasswordStrength === "function" ? validatePasswordStrength(password) : null;
+    if (pwdErr) return pwdErr;
+  }
+  if (role === "student" && (courseYear || semester)) {
+    const placementErr = typeof validateStudentBcaPlacement === "function"
+      ? validateStudentBcaPlacement(courseYear, semester)
+      : null;
+    if (placementErr) return placementErr;
   }
   if (role === "faculty" && !subject) {
     return "Please select a subject for the faculty member.";
@@ -1182,9 +1512,11 @@ function renderDivisionSelectOptions(selectedDiv = "", includeAllOption = false,
   return html;
 }
 
-function renderFacultyDivisionSelectOptions(currentDiv = "Both Divisions", courseYear = null) {
+function renderFacultyDivisionSelectOptions(currentDiv = "Both Divisions", courseYear = null, compact = false) {
   const divs = getAvailableDivisions(courseYear);
-  const allLabel = divs.length === 2 ? `Both ${divs.join(" & ")}` : "All Divisions";
+  const allLabel = divs.length === 2
+    ? (compact ? "Both Divisions" : `Both ${divs.join(" & ")}`)
+    : "All Divisions";
   let html = `<option value="Both Divisions" ${currentDiv === "Both Divisions" || !currentDiv ? "selected" : ""}>${escapeHtml(allLabel)}</option>`;
   divs.forEach(div => {
     html += `<option value="${escapeHtml(div)}" ${currentDiv === div ? "selected" : ""}>${escapeHtml(div)}</option>`;
@@ -1236,6 +1568,8 @@ let selectedTimetableCells = [];
 let timetableActiveViewMode = "grid"; // "grid" | "faculty-subject"
 let facultySubjectViewData = [];
 let isTimetableLoading = false;
+let isTimetableSaving = false;
+let timetableLoadError = "";
 let activeTimetableDayFilter = "all";
 
 function resetAttendanceFilters() {
@@ -1346,12 +1680,81 @@ function getTodayISODate() {
   return `${yyyy}-${mm}-${dd}`;
 }
 
-function updateStudentOverallAttendance(subjectId) {
+function getActiveOperationalAcademicYear() {
+  return String(
+    window.activeInstitutionalAcademicYear ||
+    (typeof activeAcademicYearCache !== "undefined" && activeAcademicYearCache && activeAcademicYearCache.yearCode) ||
+    (ACADEMIC && ACADEMIC.activeAcademicYear) ||
+    ""
+  ).trim();
+}
+
+function formatScopedApiError(res, fallbackMsg = "Operation failed. Please try again.") {
+  if (!res) return fallbackMsg;
+  if (res.networkError || res.status === 0) {
+    return res.message || "Network error: Unable to reach the server. Your unsaved changes have been preserved; please check your connection and try again.";
+  }
+  return res.message || getStatusErrorMessage(res.status, fallbackMsg);
+}
+
+async function syncSubjectAttendanceFromServer(subjectId, filters = {}) {
+  if (!subjectId || !currentUser) return { success: false, message: "Subject is required." };
+  const activeYear = filters.academicYear || getActiveOperationalAcademicYear();
+  const params = new URLSearchParams();
+  params.set("subject", subjectId);
+  if (filters.division) params.set("division", filters.division);
+  if (filters.semester) params.set("semester", filters.semester);
+  if (filters.isoDate) params.set("isoDate", filters.isoDate);
+  if (activeYear) params.set("academicYear", activeYear);
+
+  const res = await apiRequest(`/api/attendance?${params.toString()}`);
+  if (!res || !res.success || !Array.isArray(res.attendance)) {
+    return res || { success: false, message: "Failed to load attendance records." };
+  }
+
+  if (!Array.isArray(ACADEMIC.dailyAttendance)) ACADEMIC.dailyAttendance = [];
+  const serverDocs = res.attendance;
+
+  if (!filters.division && !filters.isoDate) {
+    ACADEMIC.dailyAttendance = [
+      ...ACADEMIC.dailyAttendance.filter(d => !d || d.subject !== subjectId),
+      ...serverDocs
+    ];
+  } else {
+    for (const sDoc of serverDocs) {
+      if (!sDoc) continue;
+      const idx = ACADEMIC.dailyAttendance.findIndex(d =>
+        d &&
+        ((sDoc.attendanceId && (d.attendanceId === sDoc.attendanceId || d.id === sDoc.attendanceId)) ||
+         (d.subject === sDoc.subject && d.division === sDoc.division && d.semester === sDoc.semester && d.isoDate === sDoc.isoDate && (!sDoc.academicYear || !d.academicYear || d.academicYear === sDoc.academicYear)))
+      );
+      if (idx >= 0) {
+        ACADEMIC.dailyAttendance[idx] = sDoc;
+      } else {
+        ACADEMIC.dailyAttendance.push(sDoc);
+      }
+    }
+  }
+
+  updateStudentOverallAttendance(subjectId, { skipBackendSync: true });
+  return { success: true, attendance: serverDocs };
+}
+
+function updateStudentOverallAttendance(subjectId, options = {}) {
   if (!subjectId) return;
+  const activeYear = String(options.academicYear || (typeof getActiveOperationalAcademicYear === "function" ? getActiveOperationalAcademicYear() : "") || "").trim();
   const dailyLogs = ACADEMIC.dailyAttendance || [];
-  const subjectLogs = dailyLogs.filter(log => log.subject === subjectId);
+  const subjectLogs = dailyLogs.filter(log => {
+    if (!log || log.subject !== subjectId) return false;
+    if (activeYear && log.academicYear && String(log.academicYear).trim() !== activeYear) return false;
+    return true;
+  });
 
   USERS.student.forEach(student => {
+    if (!student) return;
+    const stuYear = String(student.academicYear || "").trim();
+    if (activeYear && stuYear && stuYear !== activeYear) return;
+
     let totalClasses = 0;
     let presentClasses = 0;
 
@@ -1364,20 +1767,23 @@ function updateStudentOverallAttendance(subjectId) {
       }
     });
 
+    const record = ensureStudentRecord(student.username);
     if (totalClasses > 0) {
-      const record = ensureStudentRecord(student.username);
       record.attendance[subjectId] = Math.round((presentClasses / totalClasses) * 100);
+    } else if (record.attendance && Object.prototype.hasOwnProperty.call(record.attendance, subjectId)) {
+      delete record.attendance[subjectId];
     }
   });
 
-  saveAcademicData();
+  saveAcademicData({ skipBackendSync: Boolean(options.skipBackendSync) });
 }
 
-function saveAcademicData() {
+function saveAcademicData(options = {}) {
   window.dispatchEvent(new CustomEvent("academicDataUpdated"));
   updateNoticeBadges();
   updateNotesBadges();
-  if (typeof syncAcademicDataToBackend === "function") {
+  const isFaculty = currentUser && currentUser.role === "faculty";
+  if (!options.skipBackendSync && !isFaculty && typeof syncAcademicDataToBackend === "function") {
     syncAcademicDataToBackend();
   }
 }
@@ -1404,18 +1810,71 @@ function getStudentRecord(username) {
   return s;
 }
 
+function computeCieMarkSummary(markEntry, subjectId) {
+  const cfg = getSubjectMarksConfig(subjectId);
+  const m1Max = (markEntry && typeof markEntry.maxInternal1 === "number") ? markEntry.maxInternal1 : (cfg.maxInternal1 || 20);
+  const m2Max = (markEntry && typeof markEntry.maxInternal2 === "number") ? markEntry.maxInternal2 : (cfg.maxInternal2 || 20);
+  const assignMax = 10;
+  const totMax = m1Max + m2Max + assignMax;
+
+  let i1Val = null;
+  let i2Val = null;
+  let assignVal = null;
+  let hasMarks = false;
+
+  if (markEntry && typeof markEntry === "object") {
+    if (typeof markEntry.internal1 === "number" && Number.isFinite(markEntry.internal1)) { i1Val = markEntry.internal1; hasMarks = true; }
+    if (typeof markEntry.internal2 === "number" && Number.isFinite(markEntry.internal2)) { i2Val = markEntry.internal2; hasMarks = true; }
+    if (typeof markEntry.assignment === "number" && Number.isFinite(markEntry.assignment)) { assignVal = markEntry.assignment; hasMarks = true; }
+  } else if (typeof markEntry === "number" && Number.isFinite(markEntry)) {
+    i1Val = markEntry;
+    hasMarks = true;
+  }
+
+  if (!hasMarks) {
+    return { i1Val, i2Val, assignVal, m1Max, m2Max, assignMax, totMax, total: null, pct: null, hasMarks: false, display: "Awaiting Marks" };
+  }
+  const tot = (i1Val || 0) + (i2Val || 0) + (assignVal || 0);
+  const pct = totMax > 0 ? Math.round((tot / totMax) * 100) : 0;
+  return { i1Val, i2Val, assignVal, m1Max, m2Max, assignMax, totMax, total: tot, pct, hasMarks: true, display: `${tot}/${totMax}` };
+}
+
 function getSubjectClassesSummary(username, subjectId) {
   const dailyLogs = ACADEMIC.dailyAttendance || [];
-  const subjectLogs = dailyLogs.filter(log => log.subject === subjectId);
+  const activeYear = typeof getActiveOperationalAcademicYear === "function" ? getActiveOperationalAcademicYear() : "";
+  const stuObj = (USERS && Array.isArray(USERS.student))
+    ? USERS.student.find(u => u && String(u.username || "").toLowerCase() === String(username || "").toLowerCase())
+    : (currentUser && String(currentUser.username || "").toLowerCase() === String(username || "").toLowerCase() ? currentUser : null);
+  const stuPlacement = stuObj ? getEffectiveStudentDisplayPlacement(stuObj) : null;
+  const targetYear = activeYear || (stuPlacement && stuPlacement.academicYear) || "";
+  const targetSemNorm = (stuPlacement && stuPlacement.semester)
+    ? String(stuPlacement.semester).trim().toLowerCase().replace(/[\s_-]+/g, "")
+    : "";
+
+  const subjectLogs = dailyLogs.filter(log => {
+    if (!log || typeof log !== "object") return false;
+    if (typeof isSameClientSubject === "function" ? !isSameClientSubject(log.subject, subjectId) : log.subject !== subjectId) return false;
+    const logYear = String(log.academicYear || "").trim();
+    if (targetYear && logYear && logYear !== targetYear) return false;
+    if (targetSemNorm && log.semester) {
+      const lSemNorm = String(log.semester).trim().toLowerCase().replace(/[\s_-]+/g, "");
+      if (lSemNorm !== targetSemNorm) return false;
+    }
+    return true;
+  });
 
   let classesTaken = 0;
   let classesAttended = 0;
 
   subjectLogs.forEach(log => {
-    if (log.records && typeof log.records[username] === "string") {
-      classesTaken++;
-      if (log.records[username] === "P") {
-        classesAttended++;
+    if (log.records && typeof log.records === "object") {
+      const recKey = Object.keys(log.records).find(k => String(k).toLowerCase() === String(username || "").toLowerCase());
+      const statusVal = recKey ? log.records[recKey] : undefined;
+      if (typeof statusVal === "string" && (statusVal === "P" || statusVal === "A")) {
+        classesTaken++;
+        if (statusVal === "P") {
+          classesAttended++;
+        }
       }
     }
   });
@@ -1423,6 +1882,7 @@ function getSubjectClassesSummary(username, subjectId) {
   const record = getStudentRecord(username);
   let overallPct = 0;
   let hasData = false;
+  let hasSessionCount = true;
 
   if (classesTaken > 0) {
     hasData = true;
@@ -1430,13 +1890,14 @@ function getSubjectClassesSummary(username, subjectId) {
   } else if (record && typeof record.attendance[subjectId] === "number") {
     hasData = true;
     overallPct = record.attendance[subjectId];
-    classesTaken = 20;
-    classesAttended = Math.round((overallPct / 100) * 20);
+    classesTaken = null;
+    classesAttended = null;
+    hasSessionCount = false;
   }
 
   let neededFor75 = 0;
   let canMiss = 0;
-  if (hasData && classesTaken > 0) {
+  if (hasData && hasSessionCount && typeof classesTaken === "number" && classesTaken > 0) {
     if (overallPct < 75) {
       neededFor75 = Math.max(0, Math.ceil(3 * classesTaken - 4 * classesAttended));
     } else {
@@ -1444,7 +1905,7 @@ function getSubjectClassesSummary(username, subjectId) {
     }
   }
 
-  return { classesTaken, classesAttended, overallPct, hasData, neededFor75, canMiss };
+  return { classesTaken, classesAttended, overallPct, hasData, hasSessionCount, neededFor75, canMiss };
 }
 
 function ensureStudentRecord(username) {
@@ -1619,38 +2080,80 @@ function getGroupedSubjectOptionsHTML(selectedIds = [], query = "") {
   return html;
 }
 
-function renderDirectSubjectSearchResults({ containerId, query, selectedIds, onAddFnName }) {
+function renderDirectSubjectSearchResults({ containerId, query, selectedIds, onAddFnName, subjectsOverride = null, showAllWhenEmpty = false, excludeSelected = false }) {
   const container = $(containerId);
   if (!container) return;
 
   const q = (query || "").trim().toLowerCase();
-  if (!q) {
+  if (!q && !showAllWhenEmpty) {
     container.innerHTML = "";
     return;
   }
 
-  const subjectsSource = (ACADEMIC && ACADEMIC.subjects && ACADEMIC.subjects.length) ? ACADEMIC.subjects : SUBJECTS;
-  const matches = subjectsSource.filter(s => {
-    const name = (s.name || "").toLowerCase();
-    const short = (s.short || "").toLowerCase();
-    const id = (s.id || "").toLowerCase();
-    const sem = (s.semester || getSemesterForSubject(s.id) || "").toLowerCase();
-    const yr = (getCourseYearForSemester(s.semester || getSemesterForSubject(s.id)) || "").toLowerCase();
-    return name.includes(q) || short.includes(q) || id.includes(q) || sem.includes(q) || yr.includes(q);
+  const rawSource = Array.isArray(subjectsOverride)
+    ? subjectsOverride
+    : ((ACADEMIC && ACADEMIC.subjects && ACADEMIC.subjects.length) ? ACADEMIC.subjects : SUBJECTS);
+
+  // Deduplicate by lowercased id so duplicate subject entries can never render
+  const seenIds = new Set();
+  const subjectsSource = [];
+  rawSource.forEach(s => {
+    if (!s || !s.id) return;
+    const key = String(s.id).trim().toLowerCase();
+    if (!key || seenIds.has(key)) return;
+    seenIds.add(key);
+    subjectsSource.push(s);
   });
 
+  const semOrder = sem => {
+    const m = String(sem || "").match(/(\d+)/);
+    return m ? Number(m[1]) : 99;
+  };
+
+  const matches = subjectsSource
+    .filter(s => {
+      if (!q) return true;
+      const name = (s.name || "").toLowerCase();
+      const short = (s.short || "").toLowerCase();
+      const id = (s.id || "").toLowerCase();
+      const sem = (s.semester || getSemesterForSubject(s.id) || "").toLowerCase();
+      const yr = (s.courseYear || getCourseYearForSemester(s.semester || getSemesterForSubject(s.id)) || "").toLowerCase();
+      return name.includes(q) || short.includes(q) || id.includes(q) || sem.includes(q) || yr.includes(q);
+    })
+    .sort((a, b) => {
+      const sd = semOrder(a.semester || getSemesterForSubject(a.id)) - semOrder(b.semester || getSemesterForSubject(b.id));
+      if (sd !== 0) return sd;
+      return String(a.name || a.id).localeCompare(String(b.name || b.id));
+    });
+
   if (!matches.length) {
+    const emptyMsg = q
+      ? `No subjects match "<strong>${escapeHtml(String(query || "").trim())}</strong>". Try a subject name, code, or semester.`
+      : "No institutional subjects are currently configured. Please contact the administrator.";
     container.innerHTML = `
-      <div style="padding: 12px; border-radius: 10px; background: #f8fafc; border: 1px dashed #cbd5e1; text-align: center; color: #64748b; font-size: 12px;">
-        No subjects found matching "<strong>${escapeHtml(query)}</strong>". Try another keyword (e.g. Python, Java, DBMS, Web, Lab).
+      <div class="subject-search-empty" style="padding: 10px 12px; border-radius: 8px; background: #f8fafc; border: 1px dashed #cbd5e1; text-align: center; color: #64748b; font-size: 12px;">
+        ${emptyMsg}
       </div>`;
     return;
   }
 
-  container.innerHTML = matches.map(s => {
+  const selectedLower = new Set((selectedIds || []).map(x => String(x || "").toLowerCase()));
+  const visibleMatches = excludeSelected
+    ? matches.filter(s => !selectedLower.has(String(s.id || "").toLowerCase()))
+    : matches;
+
+  if (excludeSelected && !visibleMatches.length) {
+    container.innerHTML = `
+      <div class="subject-search-empty" style="padding: 10px 12px; border-radius: 8px; background: #f8fafc; border: 1px dashed #cbd5e1; text-align: center; color: #64748b; font-size: 12px;">
+        All subjects matching "<strong>${escapeHtml(String(query || "").trim())}</strong>" are already selected.
+      </div>`;
+    return;
+  }
+
+  container.innerHTML = visibleMatches.map(s => {
     const sem = s.semester || getSemesterForSubject(s.id);
-    const yr = getCourseYearForSemester(sem);
-    const isAdded = (selectedIds || []).includes(s.id);
+    const yr = s.courseYear || getCourseYearForSemester(sem);
+    const isAdded = selectedLower.has(String(s.id || "").toLowerCase());
 
     return `
       <div class="direct-subject-card ${isAdded ? 'is-added' : ''}">
@@ -1800,6 +2303,7 @@ signupModal.innerHTML = `
       <div class="input-wrap"><span class="input-icon">${renderIcon("mail", 17)}</span><input id="signupEmail" type="email" required placeholder="Enter your email address" autocomplete="email"></div>
       
       <div id="studentDetailsFields">
+        <div id="modalSignupAcademicYearBanner" style="font-size:12px; padding:8px 10px; border-radius:8px; border:1px solid #cbd5e1; background:#f8fafc; color:#334155; margin-bottom:10px;"></div>
         <label for="signupCourse">Course</label>
         <div class="input-wrap"><span class="input-icon">${renderIcon("graduation-cap", 18)}</span><input id="signupCourse" readonly value="Bachelor of Computer Applications (BCA)" style="color: #0A2540; font-weight: 700;"></div>
         <label for="signupCourseYear">Course Year</label>
@@ -1899,8 +2403,10 @@ function updateSignupSemesterOptions(courseYear, selectedSem) {
 
 if ($("signupCourseYear")) {
   $("signupCourseYear").addEventListener("change", () => {
-    updateSignupSemesterOptions($("signupCourseYear").value);
-    populateSignupDivisionSelect("", $("signupCourseYear").value);
+    const yr = $("signupCourseYear").value;
+    updateSignupSemesterOptions(yr);
+    populateSignupDivisionSelect("", yr);
+    refreshSignupAcademicYearInfo($("modalSignupAcademicYearBanner"), yr);
   });
 }
 if ($("signupSemester")) {
@@ -2278,7 +2784,7 @@ facultyEditProfileModal.innerHTML = `
     <div class="modal-title">
       <span>FACULTY PROFILE</span>
       <h2 id="facultyEditProfileTitle">Edit Profile Details</h2>
-      <p>Update your full name, email address, and assigned division below.</p>
+      <p>Update your personal details below. Division and subject allocations are managed by the Administrator.</p>
     </div>
     <form id="facultyEditProfileForm">
       <label for="facultyEditName">1. Full Name</label>
@@ -2290,27 +2796,19 @@ facultyEditProfileModal.innerHTML = `
       <label for="facultyEditEmail">3. Email Address</label>
       <div class="input-wrap"><span class="input-icon">${renderIcon("mail", 17)}</span><input id="facultyEditEmail" type="email" required placeholder="Email address"></div>
 
-      <label for="facultyEditDivision">4. Assigned Division</label>
+      <label for="facultyEditDivision">4. Assigned Division <small style="color:#64748b; font-weight:600;">(Admin Managed)</small></label>
       <div class="input-wrap">
-        <select id="facultyEditDivision" style="padding:10px 12px; border-radius:10px; border:1px solid #cbd5e1; font-weight:600; width:100%;">
-          <option value="Both Divisions">Both Divisions (Div A & Div B)</option>
-          <option value="Div A">Div A</option>
-          <option value="Div B">Div B</option>
-        </select>
+        <span class="input-icon">${renderIcon("layers", 17)}</span>
+        <input id="facultyEditDivision" type="text" disabled readonly aria-readonly="true" style="background:#f8fafc; color:#475569; cursor:not-allowed;">
       </div>
 
       <div style="margin-top:12px; margin-bottom:14px;">
-        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px;">
-          <label style="margin: 0; font-weight: 700; color: #334155;">5. Managed Classes & Subjects</label>
-          <span style="font-size: 11px; color: #64748b; font-weight: 600;">(Add/remove subjects across any year)</span>
+        <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; flex-wrap: wrap; gap: 4px;">
+          <span id="facultyEditClassesLabel" style="margin: 0; font-size: 13px; font-weight: 700; color: #334155;">5. Assigned Classes & Subjects</span>
+          <span style="font-size: 11px; color: #64748b; font-weight: 600;">(Read-only • Assigned by Admin)</span>
         </div>
-        <div id="facultyEditSelectedSubjectsWrap" style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:10px; padding:6px 10px; margin-bottom:8px; min-height:40px; display:flex; flex-wrap:wrap; align-items:center; gap:4px;">
+        <div id="facultyEditSelectedSubjectsWrap" role="region" aria-labelledby="facultyEditClassesLabel" style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:10px; padding:8px 10px; min-height:40px; display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
         </div>
-        <div class="subject-search-wrap" style="margin-bottom:6px;">
-          <input type="text" id="facultyEditSubjectSearch" placeholder="Filter subjects by name or code..." class="search-input" aria-label="Filter subjects by name or code">
-          <button type="button" id="btnSearchFacultyEditSubject" class="search-btn"><span>Filter</span></button>
-        </div>
-        <div id="facultyEditDirectSubjectsList" class="direct-subjects-list"></div>
       </div>
 
       <button class="primary-btn" type="submit"><span>Save Faculty Profile</span><span class="arrow">→</span></button>
@@ -2357,6 +2855,7 @@ function closeSignupModal() {
   currentFacultySubjectSearchQuery = "";
   renderSignupDirectSubjectsList("");
   signupFacultySelectedSubjects = [];
+  signupFacultySubjectDivisions = {};
   if ($("signupSelectedSubjectsWrap")) {
     $("signupSelectedSubjectsWrap").innerHTML = "";
     $("signupSelectedSubjectsWrap").style.display = "none";
@@ -2401,7 +2900,8 @@ function openSignup(role, user = null) {
   $("signupUsername").value = user ? user.username : "";
   $("signupPassword").value = "";
   $("signupPassword").type = "password";
-  $("signupPassword").placeholder = user ? "Leave blank to keep current password" : "Create a password";
+  $("signupPassword").required = !user;
+  $("signupPassword").placeholder = user ? "Leave blank to keep current password" : "At least 10 chars (letters & numbers)";
   const signupToggleBtn = $("toggleSignupPassword");
   if (signupToggleBtn) {
     signupToggleBtn.classList.remove("is-visible");
@@ -2420,6 +2920,7 @@ function openSignup(role, user = null) {
     if ($("signupLanguage")) $("signupLanguage").value = user ? (user.languageChoice || "") : "";
     if ($("signupMathChoice")) $("signupMathChoice").value = user ? (user.mathChoice || "") : "";
     if ($("signupCourse")) $("signupCourse").value = user ? (user.course || "Bachelor of Computer Applications (BCA)") : "Bachelor of Computer Applications (BCA)";
+    refreshSignupAcademicYearInfo($("modalSignupAcademicYearBanner"), courseYear);
     signupFacultySelectedSubjects = [];
   } else {
     if ($("signupDepartment")) $("signupDepartment").value = user ? (user.department || "Department of Computer Science & Applications") : "Department of Computer Science & Applications";
@@ -2509,7 +3010,7 @@ $("signupForm").addEventListener("submit", async e => {
     return;
   }
 
-  const error = validateUserInput({ username, password, email, role, subject, currentUsername });
+  const error = validateUserInput({ username, password, email, role, subject, courseYear, semester, currentUsername });
   if (error) {
     $("signupMessage").textContent = error;
     $("signupMessage").className = "message error";
@@ -2630,7 +3131,6 @@ $("loginForm").addEventListener("submit", async e => {
         const knownIndex = roleList.findIndex(u => u.username.toLowerCase() === user.username.toLowerCase());
         if (knownIndex >= 0) roleList[knownIndex] = user;
         else roleList.push(user);
-        saveUsers();
         sessionStorage.setItem("portalUser", JSON.stringify(user));
 
         try {
@@ -3109,13 +3609,13 @@ function renderAiCharts(analytics, mode = "marks") {
             datasets: [{
               data: [distinctionCount, firstClassCount, secondClassCount, thirdClassCount, failCount],
               backgroundColor: [
-                "rgba(34, 197, 94, 0.85)",
-                "rgba(59, 130, 246, 0.85)",
-                "rgba(168, 85, 247, 0.85)",
-                "rgba(245, 158, 11, 0.85)",
-                "rgba(239, 68, 68, 0.85)"
+                "rgba(21, 128, 61, 0.85)",
+                "rgba(37, 99, 235, 0.88)",
+                "rgba(96, 165, 250, 0.88)",
+                "rgba(217, 119, 6, 0.85)",
+                "rgba(220, 38, 38, 0.85)"
               ],
-              borderColor: ["#16a34a", "#2563eb", "#7e22ce", "#d97706", "#dc2626"],
+              borderColor: ["#15803d", "#102A56", "#0284C7", "#b45309", "#b91c1c"],
               borderWidth: 1.5
             }]
           },
@@ -3150,16 +3650,16 @@ function renderAiCharts(analytics, mode = "marks") {
               {
                 label: "1st Internal Marks",
                 data: i1Values,
-                backgroundColor: "rgba(59, 130, 246, 0.85)",
-                borderColor: "#2563eb",
+                backgroundColor: "rgba(16, 42, 86, 0.88)",
+                borderColor: "#102A56",
                 borderWidth: 1.5,
                 borderRadius: 6
               },
               {
                 label: "2nd Internal Marks",
                 data: i2Values,
-                backgroundColor: "rgba(168, 85, 247, 0.85)",
-                borderColor: "#7e22ce",
+                backgroundColor: "rgba(59, 130, 246, 0.86)",
+                borderColor: "#2563EB",
                 borderWidth: 1.5,
                 borderRadius: 6
               }
@@ -3197,13 +3697,13 @@ function renderAiCharts(analytics, mode = "marks") {
             datasets: [{
               data: [distinctionCount, firstClassCount, secondClassCount, thirdClassCount, failCount],
               backgroundColor: [
-                "rgba(34, 197, 94, 0.85)",
-                "rgba(59, 130, 246, 0.85)",
-                "rgba(168, 85, 247, 0.85)",
-                "rgba(245, 158, 11, 0.85)",
-                "rgba(239, 68, 68, 0.85)"
+                "rgba(21, 128, 61, 0.85)",
+                "rgba(37, 99, 235, 0.88)",
+                "rgba(96, 165, 250, 0.88)",
+                "rgba(217, 119, 6, 0.85)",
+                "rgba(220, 38, 38, 0.85)"
               ],
-              borderColor: ["#16a34a", "#2563eb", "#7e22ce", "#d97706", "#dc2626"],
+              borderColor: ["#15803d", "#102A56", "#0284C7", "#b45309", "#b91c1c"],
               borderWidth: 1.5
             }]
           },
@@ -3275,13 +3775,13 @@ function renderAiCharts(analytics, mode = "marks") {
             datasets: [{
               data: [distinctionCount, firstClassCount, secondClassCount, thirdClassCount, failCount],
               backgroundColor: [
-                "rgba(34, 197, 94, 0.85)",
-                "rgba(59, 130, 246, 0.85)",
-                "rgba(168, 85, 247, 0.85)",
-                "rgba(245, 158, 11, 0.85)",
-                "rgba(239, 68, 68, 0.85)"
+                "rgba(21, 128, 61, 0.85)",
+                "rgba(37, 99, 235, 0.88)",
+                "rgba(96, 165, 250, 0.88)",
+                "rgba(217, 119, 6, 0.85)",
+                "rgba(220, 38, 38, 0.85)"
               ],
-              borderColor: ["#16a34a", "#2563eb", "#7e22ce", "#d97706", "#dc2626"],
+              borderColor: ["#15803d", "#102A56", "#0284C7", "#b45309", "#b91c1c"],
               borderWidth: 1.5
             }]
           },
@@ -3619,6 +4119,27 @@ function bindAiAnalysisEvents() {
 }
 
 function openPortal() {
+  // Defense-in-depth client gate: pending, rejected, or inactive faculty accounts cannot enter the dashboard
+  if (currentUser && currentUser.role === "faculty" && !isActiveFaculty(currentUser)) {
+    const blockedStatus = String(currentUser.status || "").trim().toLowerCase();
+    try {
+      sessionStorage.removeItem("portalAuthToken");
+      sessionStorage.removeItem("portalUser");
+    } catch (_) {}
+    currentUser = null;
+    if (typeof window.CampusSpherePublic?.showLogin === "function") {
+      window.CampusSpherePublic.showLogin(true);
+    }
+    if ($("loginMessage")) {
+      $("loginMessage").textContent = blockedStatus === "pending"
+        ? "Your faculty account is pending administrator approval. Please wait for an administrator to approve your registration before logging in."
+        : (blockedStatus === "rejected"
+          ? "Your faculty registration was rejected by the administrator. Please contact the college office for assistance."
+          : "Your faculty account is currently inactive. Please contact the administrator.");
+      $("loginMessage").className = "message error auth-error-summary";
+    }
+    return;
+  }
   if (currentUser && currentUser.role === "faculty") {
     try { resetAttendanceFilters(); } catch (e) { console.warn("resetAttendanceFilters error:", e); }
   }
@@ -3672,14 +4193,12 @@ function roleLabel(role, subject) {
 
 function canDeleteNotice(notice, user) {
   if (!user || !notice) return false;
-  if (notice.authorRole === "faculty") {
-    return user.role === "faculty";
-  }
-  if (notice.authorRole === "admin") {
-    return user.role === "admin";
-  }
   if (user.role === "admin") return true;
-  if (user.role === "faculty") return true;
+  if (user.role === "faculty") {
+    if (String(notice.authorRole || "").trim().toLowerCase() === "admin") return false;
+    const owner = String(notice.authorUsername || notice.postedBy || "").trim().toLowerCase();
+    return Boolean(owner && user.username && owner === String(user.username).trim().toLowerCase());
+  }
   return false;
 }
 
@@ -3690,16 +4209,40 @@ function isFacultyNotice(n) {
 
 function getRelevantNoticesForUser(user) {
   if (!user || !ACADEMIC || !Array.isArray(ACADEMIC.notices)) return [];
+  const activeYear = typeof getActiveOperationalAcademicYear === "function" ? getActiveOperationalAcademicYear() : "";
   return ACADEMIC.notices.filter(n => {
-    const target = n.target || "all";
+    if (!n || typeof n !== "object") return false;
+    const target = String(n.target || "all").trim().toLowerCase();
     if (user.role === "admin") {
       return true;
     }
     if (user.role === "faculty") {
-      return true;
+      const owner = String(n.authorUsername || n.postedBy || "").trim().toLowerCase();
+      if (owner && user.username && owner === String(user.username).trim().toLowerCase()) return true;
+      return target === "all" || target === "faculty";
     }
     if (user.role === "student") {
-      return target === "student" || target === "all";
+      if (String(user.status || "").trim().toLowerCase() === "graduated") return false;
+      if (target !== "student" && target !== "all") return false;
+      const nYear = String(n.academicYear || "").trim();
+      if (activeYear && nYear && nYear !== activeYear) return false;
+
+      const effPlacement = getEffectiveStudentDisplayPlacement(user);
+      const userDiv = String(effPlacement.division || "").trim();
+      const userSem = String(effPlacement.semester || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+      const isFacAuth = String(n.authorRole || "").trim().toLowerCase() === "faculty";
+      const nSem = String(n.targetSemester || (isFacAuth ? "" : "all")).trim().toLowerCase().replace(/[\s_-]+/g, "");
+      const nDiv = String(n.targetDivision || (isFacAuth ? "" : "all")).trim();
+
+      if (isFacAuth) {
+        if (!nDiv || !nSem || nSem === "all" || nSem === "allsemesters") return false;
+        if (!userSem || nSem !== userSem) return false;
+        if (isUniversalClientDivision(nDiv)) return Boolean(userDiv);
+        return Boolean(userDiv && userDiv.toLowerCase() === nDiv.toLowerCase());
+      }
+      if (nSem && nSem !== "all" && nSem !== "allsemesters" && (!userSem || nSem !== userSem)) return false;
+      if (nDiv && !isUniversalClientDivision(nDiv) && (!userDiv || nDiv.toLowerCase() !== userDiv.toLowerCase())) return false;
+      return true;
     }
     return true;
   });
@@ -3759,10 +4302,13 @@ function getRelevantNotesForUser(user) {
   }
   if (user.role === "student") {
     const studentSubjects = getSubjectsForStudent(user).map(s => s.id);
-    const studentDiv = user.division || "Div A";
+    const effPlacement = getEffectiveStudentDisplayPlacement(user);
+    const studentDiv = effPlacement.division || "Div A";
+    const activeYear = typeof getActiveOperationalAcademicYear === "function" ? getActiveOperationalAcademicYear() : "";
     return ACADEMIC.notes.filter(n => {
+      if (activeYear && n.academicYear && String(n.academicYear).trim() !== activeYear) return false;
       const matchSubject = !n.subject || studentSubjects.includes(n.subject) || n.subject === "general";
-      const matchDiv = !n.division || n.division === "All Divisions" || n.division === studentDiv;
+      const matchDiv = !n.division || n.division === "All Divisions" || n.division === "Both Divisions" || n.division === studentDiv;
       return matchSubject && matchDiv;
     });
   }
@@ -4138,13 +4684,32 @@ function handleIncomingNoticeBroadcast(notice) {
   });
 }
 
+let notifPromptTimer = null;
+
+function clearPendingNotificationPrompt() {
+  if (notifPromptTimer) {
+    clearTimeout(notifPromptTimer);
+    notifPromptTimer = null;
+  }
+  document.querySelectorAll(".notif-permission-toast").forEach(el => el.remove());
+}
+
 function checkPromptDesktopNotifications() {
   if (!isDesktopNotificationSupported()) return;
   if (Notification.permission === "default") {
+    if (document.querySelector(".notif-permission-toast")) return;
     if (sessionStorage.getItem("notifPromptShown")) return;
     sessionStorage.setItem("notifPromptShown", "1");
 
-    setTimeout(() => {
+    if (notifPromptTimer) {
+      clearTimeout(notifPromptTimer);
+      notifPromptTimer = null;
+    }
+
+    notifPromptTimer = setTimeout(() => {
+      notifPromptTimer = null;
+      if (!currentUser || !isDesktopNotificationSupported() || Notification.permission !== "default") return;
+
       let toastContainer = $("notifToastContainer");
       if (!toastContainer) {
         toastContainer = document.createElement("div");
@@ -4152,6 +4717,8 @@ function checkPromptDesktopNotifications() {
         toastContainer.className = "notif-toast-container";
         document.body.appendChild(toastContainer);
       }
+
+      if (toastContainer.querySelector(".notif-permission-toast")) return;
 
       const promptToast = document.createElement("div");
       promptToast.className = "notif-toast notif-permission-toast";
@@ -4192,10 +4759,15 @@ function checkPromptDesktopNotifications() {
 }
 
 function buildNav() {
-  const isStudentOrFaculty = currentUser && (currentUser.role === "student" || currentUser.role === "faculty");
-  const items = isStudentOrFaculty
-    ? [["dashboard", "home", "Dashboard"], ["profile", "user", "Profile"], ["attendance", "bar-chart-3", "Attendance"], ["marks", "trending-up", "Marks"], ["assignments", "file-edit", "Assignments"], ["notes", "book-open", "Notes"], ["timetable", "calendar-days", "Timetable"], ["notices", "megaphone", "Notices"]]
-    : [["dashboard", "home", "Dashboard"], ["profile", "user", "Admin Profile"], ["divisions", "school", "Divisions"], ["subjects", "book-open", "Semester Subjects"], ["academicYears", "calendar-range", "Academic Years & Cycles"], ["students", "users", "Students"], ["faculty", "graduation-cap", "Faculty"], ["timetable", "calendar-days", "Timetable"], ["notices", "megaphone", "Notices"], ["syllabus", "book-open", "Courses & Syllabus"]];
+  let items;
+  if (currentUser && currentUser.role === "student") {
+    items = [["dashboard", "home", "Dashboard"], ["profile", "user", "Profile"], ["advancement", "trending-up", "Advancement"], ["attendance", "bar-chart-3", "Attendance"], ["marks", "trending-up", "Marks"], ["assignments", "file-edit", "Assignments"], ["notes", "book-open", "Notes"], ["timetable", "calendar-days", "Timetable"], ["notices", "megaphone", "Notices"]];
+  } else if (currentUser && currentUser.role === "faculty") {
+    items = [["dashboard", "home", "Dashboard"], ["profile", "user", "Profile"], ["attendance", "bar-chart-3", "Attendance"], ["marks", "trending-up", "Marks"], ["assignments", "file-edit", "Assignments"], ["notes", "book-open", "Notes"], ["timetable", "calendar-days", "Timetable"], ["notices", "megaphone", "Notices"]];
+  } else {
+    const progLabel = currentUser && currentUser.isHeadAdmin ? "Progression & Graduation" : "Lifecycle & Graduation";
+    items = [["dashboard", "home", "Dashboard"], ["profile", "user", "Admin Profile"], ["divisions", "school", "Divisions"], ["subjects", "book-open", "Semester Subjects"], ["academicYears", "calendar-range", "Academic Years & Cycles"], ["progression", "trending-up", progLabel], ["students", "users", "Students"], ["faculty", "graduation-cap", "Faculty"], ["timetable", "calendar-days", "Timetable"], ["notices", "megaphone", "Notices"], ["syllabus", "book-open", "Courses & Syllabus"]];
+  }
 
   const unreadNoticeCount = getUnreadNoticeCount();
   const unreadNotesCount = getUnreadNotesCount();
@@ -4294,9 +4866,9 @@ function navigate(page, updateHash = true) {
 
   document.querySelectorAll(".nav-item").forEach(b => b.classList.toggle("active", b.dataset.page === page));
   const titles = {
-    dashboard: "Dashboard", profile: (currentUser && currentUser.role === "admin") ? "Admin Profile & Credentials" : "My Profile", attendance: "Attendance", marks: "Marks",
+    dashboard: "Dashboard", profile: (currentUser && currentUser.role === "admin") ? "Admin Profile & Credentials" : "My Profile", advancement: "Semester Advancement & History", attendance: "Attendance", marks: "Marks",
     assignments: "Assignments", notes: "Subject Notes", timetable: "Timetable", notices: "Notices",
-    students: "Students", faculty: "Faculty", subjects: "Semester-wise Subjects", divisions: "Class Divisions Management",
+    students: "Students", progression: (currentUser && currentUser.isHeadAdmin) ? "Semester Advancement & Graduation" : "Student Lifecycle & Graduation", faculty: "Faculty", subjects: "Semester-wise Subjects", divisions: "Class Divisions Management",
     academicYears: "Academic Years & Institutional Cycles",
     syllabus: (currentUser && currentUser.role === "admin") ? "Courses & Syllabus Management" : "Courses & Syllabus"
   };
@@ -4320,6 +4892,9 @@ window.addEventListener("hashchange", () => {
 
 function render() {
   if (currentUser && currentPage && pages[currentPage]) {
+    if (typeof isUniversalSyncInProgress !== "undefined" && isUniversalSyncInProgress && (currentPage === "progression" || currentPage === "advancement")) {
+      return;
+    }
     const sidebarNav = $("sidebarNav");
     if (sidebarNav && sidebarNav.children.length === 0) {
       buildNav();
@@ -4332,6 +4907,12 @@ function render() {
 }
 
 function initPage(page) {
+  if (page === "dashboard" && currentUser && currentUser.role === "student") {
+    initStudentDashboardPage();
+  }
+  if (page === "dashboard" && currentUser && currentUser.role === "admin") {
+    initAdminDashboardPage();
+  }
   if (page === "dashboard" && currentUser && currentUser.role === "faculty") {
     initFacultyDashboardPage();
     hydrateUsersFromServer().then(() => {
@@ -4354,6 +4935,8 @@ function initPage(page) {
   if (page === "subjects") initAdminSubjectsPage();
   if (page === "divisions") initAdminDivisionsPage();
   if (page === "academicYears") initAcademicYearsPage();
+  if (page === "advancement") initStudentAdvancementPage();
+  if (page === "progression") initAdminProgressionPage();
   if (page === "students") {
     initAdminUserManagement("student");
     hydrateUsersFromServer().then(() => {
@@ -4368,18 +4951,296 @@ function initPage(page) {
   }
   if (page === "faculty") {
     initAdminUserManagement("faculty");
-    hydrateUsersFromServer().then(() => {
-      if (currentPage === "faculty") {
-        const content = $("content");
-        if (content) {
-          content.innerHTML = pages.faculty();
-          initAdminUserManagement("faculty");
+    if (currentUser && currentUser.role === "admin") {
+      loadAdminFacultyRegistrations();
+      hydrateUsersFromServer().then(() => {
+        if (currentPage === "faculty") {
+          const content = $("content");
+          if (content) {
+            content.innerHTML = pages.faculty();
+            initAdminUserManagement("faculty");
+          }
         }
-      }
-    }).catch(e => console.warn("Background faculty list hydration failed:", e));
+      }).catch(e => console.warn("Background faculty list hydration failed:", e));
+    }
   }
   if (page === "syllabus") {
     initSyllabusPage();
+  }
+}
+
+const CLIENT_CANONICAL_SUBJECT_ALIASES = {
+  java: ["java", "core java"],
+  javalab: ["javalab", "java lab"],
+  python: ["python", "python programming"],
+  pythonlab: ["pythonlab", "python lab"],
+  cloud: ["cloud", "cloud computing"],
+  cloudlab: ["cloudlab", "cloud lab"],
+  os: ["os", "operating system", "operating systems"],
+  oslab: ["oslab", "os lab"],
+  ost: ["ost", "open source tool", "open source tools"],
+  ds: ["ds", "data structure", "data structures"],
+  dslab: ["dslab", "ds lab"],
+  advjava: ["advjava", "advance java", "advanced java", "adv java", "adv.java"],
+  advjavalab: ["advjavalab", "advance java lab", "adv java lab", "adv.java lab"],
+  cn: ["cn", "computer networks", "computer network"],
+  cnlab: ["cnlab", "cn lab"],
+  webtech: ["webtech", "web technology", "web technologies"],
+  weblab: ["weblab", "web lab"],
+  ai: ["ai", "artificial intelligence"],
+  ailab: ["ailab", "ai lab"],
+  ml: ["ml", "machine learning"],
+  mllab: ["mllab", "ml lab"],
+  iot: ["iot", "internet of things"],
+  iotlab: ["iotlab", "iot lab"],
+  cprog: ["cprog", "c programming", "programming in c"],
+  clab: ["clab", "c lab"],
+  dbms: ["dbms", "database management system", "database management systems"],
+  dbmslab: ["dbmslab", "dbms lab"],
+  nsm: ["nsm", "numerical & statistical methods", "numerical and statistical methods"],
+  nsmlab: ["nsmlab", "nsm lab"]
+};
+
+function resolveClientSubjectCanonicalKey(value) {
+  const clean = String(value || "").trim().toLowerCase().replace(/[\s_.-]+/g, "");
+  if (!clean) return "";
+
+  for (const [key, aliases] of Object.entries(CLIENT_CANONICAL_SUBJECT_ALIASES)) {
+    if (clean === key || aliases.some(a => a.replace(/[\s_.-]+/g, "") === clean)) {
+      return key;
+    }
+  }
+
+  const catalogMatch = (typeof SUBJECTS !== "undefined" ? SUBJECTS : []).find(s => {
+    const idClean = String(s.id || "").trim().toLowerCase().replace(/[\s_.-]+/g, "");
+    const nameClean = String(s.name || "").trim().toLowerCase().replace(/[\s_.-]+/g, "");
+    const shortClean = String(s.short || "").trim().toLowerCase().replace(/[\s_.-]+/g, "");
+    return clean === idClean || clean === nameClean || clean === shortClean;
+  });
+  return catalogMatch ? String(catalogMatch.id || "").trim().toLowerCase().replace(/[\s_.-]+/g, "") : clean;
+}
+
+function isSameClientSubject(subA, subB) {
+  if (!subA || !subB) return false;
+  return resolveClientSubjectCanonicalKey(subA) === resolveClientSubjectCanonicalKey(subB);
+}
+
+function resolveClientTimetableDefaultDivision(semester, preferredSubjectId = "") {
+  const semYr = typeof getCourseYearForSemester === "function" ? getCourseYearForSemester(semester) : "2025-2026";
+  const available = typeof getAvailableDivisions === "function" ? getAvailableDivisions(semYr) : ["Div A", "Div B"];
+  if (!currentUser || currentUser.role !== "faculty") {
+    return available[0] || "Div A";
+  }
+
+  const semSubjects = getFacultyEligibleSubjects(currentUser).filter(s => (s.semester || getSemesterForSubject(s.id)) === semester);
+  const targetSubId = preferredSubjectId || (semSubjects[0] && semSubjects[0].id) || currentUser.subject || "";
+  const rawRule = targetSubId ? getFacultySubjectDivision(currentUser, targetSubId) : (currentUser.division || "");
+  if (!rawRule || /^(all|both|all divisions|both divisions)$/i.test(String(rawRule).trim())) {
+    return available[0] || "Div A";
+  }
+  const tokens = String(rawRule).split(/[,&+/]/).map(t => t.trim()).filter(Boolean);
+  const matched = available.find(d => tokens.some(t => d.toLowerCase() === t.toLowerCase()));
+  return matched || available[0] || "Div A";
+}
+
+function invalidateFacultyDashboardScheduleCache() {
+  window._facultyDashboardSchedule = {
+    academicYear: "",
+    entries: [],
+    loading: false,
+    loaded: false,
+    error: "",
+    message: ""
+  };
+}
+
+async function syncFacultyDashboardTimetableFromServer(forceReload = false) {
+  if (!currentUser || currentUser.role !== "faculty") return;
+  const state = window._facultyDashboardSchedule || { academicYear: "", entries: [], loading: false, loaded: false, error: "", message: "" };
+  let activeYear = typeof getActiveOperationalAcademicYear === "function" ? getActiveOperationalAcademicYear() : "";
+
+  if (!forceReload && state.loading) return;
+  if (!forceReload && state.loaded && state.academicYear === activeYear) return;
+
+  window._facultyDashboardSchedule = { ...state, loading: true, error: "" };
+
+  try {
+    if (!activeYear && typeof fetchAcademicYearsData === "function") {
+      await fetchAcademicYearsData();
+      activeYear = typeof getActiveOperationalAcademicYear === "function" ? getActiveOperationalAcademicYear() : "";
+    }
+
+    if (!activeYear) {
+      window._facultyDashboardSchedule = {
+        academicYear: "",
+        entries: [],
+        loading: false,
+        loaded: true,
+        error: "",
+        message: "No active academic year is configured."
+      };
+      return;
+    }
+
+    const res = await apiRequest(`/api/timetable/faculty-view?academicYear=${encodeURIComponent(activeYear)}`);
+    if (!res || !res.success) {
+      const errMsg = typeof formatScopedApiError === "function"
+        ? formatScopedApiError(res, "Unable to load authoritative teaching schedule.")
+        : ((res && res.message) || "Unable to load authoritative teaching schedule.");
+      window._facultyDashboardSchedule = {
+        academicYear: activeYear,
+        entries: [],
+        loading: false,
+        loaded: true,
+        error: errMsg,
+        message: ""
+      };
+      return;
+    }
+
+    const entries = (Array.isArray(res.facultyView) ? res.facultyView : []).map(item => {
+      const divList = Array.isArray(item.divisions) ? item.divisions.filter(Boolean) : [];
+      return {
+        subject: item.assignedSubject || item.subject,
+        subjectLabel: item.subject,
+        semester: item.semester || "",
+        academicYear: item.academicYear || res.academicYear || activeYear,
+        day: item.day || "",
+        time: item.time || "",
+        divisions: divList,
+        division: item.divisionLabel || (divList.length ? divList.join(" + ") : "Div A")
+      };
+    });
+
+    window._facultyDashboardSchedule = {
+      academicYear: res.academicYear || activeYear,
+      entries,
+      loading: false,
+      loaded: true,
+      error: "",
+      message: res.message || ""
+    };
+  } catch (err) {
+    console.error("Failed to sync faculty dashboard timetable:", err);
+    window._facultyDashboardSchedule = {
+      academicYear: activeYear,
+      entries: [],
+      loading: false,
+      loaded: true,
+      error: (err && err.message) || "Unable to load authoritative teaching schedule.",
+      message: ""
+    };
+  } finally {
+    if (currentPage === "dashboard" && currentUser && currentUser.role === "faculty") {
+      render();
+    }
+  }
+}
+
+function initStudentDashboardPage() {
+  if (!currentUser || currentUser.role !== "student" || !window.CampusSphereCharts) return;
+  const visibleSubjects = getSubjectsForStudent(currentUser);
+  const record = getStudentRecord(currentUser.username);
+  const attRows = visibleSubjects
+    .map(s => {
+      const sum = getSubjectClassesSummary(currentUser.username, s.id);
+      return sum && sum.hasData
+        ? {
+            short: s.short || s.name,
+            name: s.name,
+            pct: Math.round(sum.overallPct),
+            attended: typeof sum.classesAttended === "number" ? sum.classesAttended : undefined,
+            taken: typeof sum.classesTaken === "number" ? sum.classesTaken : undefined
+          }
+        : null;
+    })
+    .filter(Boolean);
+  const marksRows = visibleSubjects
+    .map(s => {
+      const cie = computeCieMarkSummary(record.marks[s.id], s.id);
+      if (!cie || !cie.hasMarks) return null;
+      return {
+        short: s.short || s.name,
+        name: s.name,
+        tot: Number(cie.total || 0),
+        max: Number(cie.totMax || 50),
+        pct: typeof cie.pct === "number" ? cie.pct : undefined,
+        display: cie.display
+      };
+    })
+    .filter(Boolean);
+
+  if (attRows.length && document.getElementById("studentDashboardAttChart")) {
+    window.CampusSphereCharts.renderAttendanceChart("studentDashboardAttChart", attRows);
+  }
+  if (marksRows.length && document.getElementById("studentDashboardMarksChart")) {
+    window.CampusSphereCharts.renderMarksChart("studentDashboardMarksChart", marksRows);
+  }
+}
+
+function initAdminDashboardPage() {
+  if (!currentUser || currentUser.role !== "admin" || !window.CampusSphereCharts) return;
+  const semesters = ["1st Semester", "2nd Semester", "3rd Semester", "4th Semester", "5th Semester", "6th Semester"];
+  const subjectsSource = (ACADEMIC && ACADEMIC.subjects && ACADEMIC.subjects.length) ? ACADEMIC.subjects : SUBJECTS;
+  const studentList = (USERS && Array.isArray(USERS.student)) ? USERS.student : [];
+
+  const semStudentRows = semesters.map((sem, idx) => ({
+    label: `Sem ${idx + 1}`,
+    count: studentList.filter(stu => {
+      if (!stu) return false;
+      const pl = getEffectiveStudentDisplayPlacement(stu);
+      return pl && pl.semester === sem;
+    }).length
+  }));
+
+  const semSubjectRows = semesters.map((sem, idx) => {
+    const subs = subjectsSource.filter(s => s.semester === sem);
+    const theory = subs.filter(s => !isLabSubject(s)).length;
+    const labs = subs.filter(s => isLabSubject(s)).length;
+    return { label: `Sem ${idx + 1}`, theory, labs };
+  });
+
+  const divCountsMap = new Map();
+  getAvailableDivisions().forEach(d => divCountsMap.set(d, 0));
+  studentList.forEach(stu => {
+    if (!stu) return;
+    const pl = getEffectiveStudentDisplayPlacement(stu);
+    const divName = (pl && pl.division) ? pl.division : "Unassigned";
+    divCountsMap.set(divName, (divCountsMap.get(divName) || 0) + 1);
+  });
+  const divisionRows = Array.from(divCountsMap.entries())
+    .map(([label, count]) => ({ label, count }))
+    .filter(r => r.count > 0);
+
+  if (studentList.length && document.getElementById("adminDashboardStudentsChart")) {
+    window.CampusSphereCharts.renderAdminStudentsChart("adminDashboardStudentsChart", semStudentRows);
+  }
+  if (subjectsSource.length && document.getElementById("adminDashboardSubjectsChart")) {
+    window.CampusSphereCharts.renderAdminSubjectsChart("adminDashboardSubjectsChart", semSubjectRows);
+  }
+  if (divisionRows.length && document.getElementById("adminDashboardDivisionChart")) {
+    window.CampusSphereCharts.renderAdminDivisionChart("adminDashboardDivisionChart", divisionRows);
+  }
+}
+
+function initFacultyDashboardCharts() {
+  if (!currentUser || currentUser.role !== "faculty" || !window.CampusSphereCharts) return;
+  const allFacultySubjects = getFacultyEligibleSubjects(currentUser);
+  if (!allFacultySubjects.length) return;
+  const activeDashYear = getActiveOperationalAcademicYear();
+  const classRows = allFacultySubjects.map(s => {
+    const sDiv = getFacultySubjectDivision(currentUser, s.id);
+    const students = getStudentsForSubject(s.id, sDiv).length;
+    const assignments = (ACADEMIC && Array.isArray(ACADEMIC.assignments)) ? countDistinctAssignments(ACADEMIC.assignments, [s.id], activeDashYear) : 0;
+    const notes = (ACADEMIC && Array.isArray(ACADEMIC.notes)) ? ACADEMIC.notes.filter(n => n && n.subject === s.id && (!activeDashYear || !n.academicYear || n.academicYear === activeDashYear)).length : 0;
+    return { label: s.short || s.name, students, assignments, notes };
+  });
+
+  if (document.getElementById("facultyDashboardEnrollChart")) {
+    window.CampusSphereCharts.renderFacultyEnrollmentChart("facultyDashboardEnrollChart", classRows);
+  }
+  if (document.getElementById("facultyDashboardResourcesChart")) {
+    window.CampusSphereCharts.renderFacultyResourcesChart("facultyDashboardResourcesChart", classRows);
   }
 }
 
@@ -4396,6 +5257,8 @@ function initFacultyDashboardPage() {
       if (target) navigate(target);
     });
   });
+  initFacultyDashboardCharts();
+  syncFacultyDashboardTimetableFromServer();
 }
 
 
@@ -4774,8 +5637,6 @@ function initFacultyProfilePage() {
     const username = $("facultyProfileUsername").value.trim();
     const email = $("facultyProfileEmail").value.trim().toLowerCase();
     const department = $("facultyProfileDepartment") ? $("facultyProfileDepartment").value.trim() : "";
-    const divisionSelect = $("facultyProfileDivision");
-    const division = divisionSelect ? divisionSelect.value : (currentUser.division || "Both Divisions");
     const currentPassword = $("facultyCurrentPassword") ? $("facultyCurrentPassword").value : ($("facultyAuthUsername") ? $("facultyAuthUsername").value.trim() : "");
     const newPassword = $("facultyNewPassword") ? $("facultyNewPassword").value : "";
     const confirmPassword = $("facultyConfirmPassword") ? $("facultyConfirmPassword").value : "";
@@ -4865,7 +5726,6 @@ function initFacultyProfilePage() {
         newUsername: username,
         email,
         department,
-        division,
         profilePic: pendingProfilePic
       };
       if (newPassword) {
@@ -4875,13 +5735,13 @@ function initFacultyProfilePage() {
 
       const updated = await updateUserOnServer("faculty", oldUsername, payload);
 
-      // Update current user session state
+      // Update current user session state (preserve server-authoritative division/allocations)
       currentUser.id = updated?.id || currentUser.id;
       currentUser.name = updated?.name || name;
       currentUser.username = updated?.username || username;
       currentUser.email = updated?.email !== undefined ? updated.email : email;
       if (updated?.department !== undefined) currentUser.department = updated.department;
-      currentUser.division = updated?.division !== undefined ? updated.division : division;
+      if (updated?.division !== undefined) currentUser.division = updated.division;
       currentUser.profilePic = updated?.profilePic !== undefined ? updated.profilePic : pendingProfilePic;
 
       // Update USERS.faculty in local storage state
@@ -5287,6 +6147,15 @@ function bindEditProfileEvents() {
       return;
     }
 
+    const placementErr = typeof validateStudentBcaPlacement === "function"
+      ? validateStudentBcaPlacement(courseYear, semester)
+      : null;
+    if (placementErr) {
+      $("editProfileMessage").textContent = placementErr;
+      $("editProfileMessage").className = "message error";
+      return;
+    }
+
     const submitButton = editProfileModal.querySelector('button[type="submit"]');
     await withActionLock(submitButton, async () => {
       try {
@@ -5339,115 +6208,27 @@ function bindEditProfileEvents() {
 
 bindEditProfileEvents();
 
-let facultyEditSelectedSubjects = [];
-let facultyEditSubjectDivisions = {};
-
-function renderFacultyEditSubjectChips() {
-  const container = $("facultyEditSelectedSubjectsWrap");
-  if (!container) return;
-  if (!facultyEditSelectedSubjects.length) {
-    container.innerHTML = `<small style="color:#94a3b8; font-style:italic;">No subjects selected. Please add at least one subject below.</small>`;
-    return;
-  }
-  container.innerHTML = facultyEditSelectedSubjects.map((id, idx) => {
-    const s = subjectById(id) || { name: id, short: id };
-    const sem = s.semester || getSemesterForSubject(id);
-    const yr = getCourseYearForSemester(sem);
-    const isPrimary = id === currentUser.subject || (idx === 0 && !facultyEditSelectedSubjects.includes(currentUser.subject));
-    const currentDiv = facultyEditSubjectDivisions[id] || "Both Divisions";
-    return `
-      <div class="assigned-subject-config-item" style="display:flex; align-items:center; justify-content:space-between; gap:8px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:6px 10px; margin:3px 0; width:100%;">
-        <div style="min-width:0; flex:1; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-          <span style="font-weight:700; color:#1e40af; font-size:12.5px;">${escapeHtml(s.short || s.name)}</span>
-          <small style="color:#3b82f6; font-size:11px; font-weight:600;">(${escapeHtml(sem)} • ${escapeHtml(yr)})</small>
-          ${isPrimary ? `<span style="font-size:9.5px; background:#dbeafe; color:#1d4ed8; padding:1px 5px; border-radius:4px; font-weight:700;">Active</span>` : ''}
-        </div>
-        <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
-          <select data-onchange="update-faculty-edit-division" data-subject-id="${escapeHtml(id)}" title="Assigned division for this subject" style="padding:3px 6px; font-size:11px; font-weight:700; border-radius:6px; border:1px solid #93c5fd; background:#ffffff; color:#1e293b; cursor:pointer;">
-            ${renderFacultyDivisionSelectOptions(currentDiv, yr)}
-          </select>
-          ${facultyEditSelectedSubjects.length > 1 ? `<button type="button" data-action="remove-faculty-edit-subject" data-subject-id="${escapeHtml(id)}" style="border:none; background:transparent; color:#ef4444; font-size:14px; cursor:pointer; padding:0 3px; line-height:1; font-weight:bold;" title="Remove">✕</button>` : ''}
-        </div>
-      </div>
-    `;
-  }).join("");
-}
-
-function updateFacultyEditSubjectDivision(id, val) {
-  if (id) {
-    facultyEditSubjectDivisions[id] = val || "Both Divisions";
-    renderFacultyEditSubjectChips();
-  }
-}
-
-let currentFacultyEditSubjectSearchQuery = "";
-
-function renderFacultyEditDirectSubjectsList(query = currentFacultyEditSubjectSearchQuery) {
-  currentFacultyEditSubjectSearchQuery = query;
-  renderDirectSubjectSearchResults({
-    containerId: "facultyEditDirectSubjectsList",
-    query,
-    selectedIds: facultyEditSelectedSubjects,
-    onAddFnName: "addFacultyEditSubject"
-  });
-}
-
-function addFacultyEditSubject(subId) {
-  const id = subId || "";
-  if (!id) return;
-  if (!facultyEditSelectedSubjects.includes(id)) {
-    facultyEditSelectedSubjects.push(id);
-  }
-  if (!facultyEditSubjectDivisions[id]) {
-    facultyEditSubjectDivisions[id] = "Both Divisions";
-  }
-  renderFacultyEditSubjectChips();
-  renderFacultyEditDirectSubjectsList();
-  if ($("facultyEditMessage")) $("facultyEditMessage").textContent = "";
-}
-
-function removeFacultyEditSubject(id) {
-  if (facultyEditSelectedSubjects.length <= 1) {
-    if ($("facultyEditMessage")) {
-      $("facultyEditMessage").textContent = "You must have at least one assigned subject.";
-      $("facultyEditMessage").className = "message error";
-    }
-    return;
-  }
-  facultyEditSelectedSubjects = facultyEditSelectedSubjects.filter(item => item !== id);
-  delete facultyEditSubjectDivisions[id];
-  renderFacultyEditSubjectChips();
-  renderFacultyEditDirectSubjectsList();
-}
-
-function populateFacultyEditSubjectSelect(query = "") {
-  renderFacultyEditDirectSubjectsList(query);
-}
-
 function openFacultyEditProfileModal() {
   if (!currentUser || currentUser.role !== "faculty") return;
   $("facultyEditName").value = currentUser.name || "";
   $("facultyEditUsername").value = currentUser.username || "";
   $("facultyEditEmail").value = currentUser.email || `${currentUser.username}@campussphere.edu`;
-  if ($("facultyEditDivision")) $("facultyEditDivision").value = currentUser.division || "All Divisions";
-
-  facultyEditSelectedSubjects = Array.isArray(currentUser.subjects) && currentUser.subjects.length
-    ? [...currentUser.subjects]
-    : (currentUser.subject ? [currentUser.subject] : []);
-  if (currentUser.subject && !facultyEditSelectedSubjects.includes(currentUser.subject)) {
-    facultyEditSelectedSubjects.unshift(currentUser.subject);
+  if ($("facultyEditDivision")) {
+    $("facultyEditDivision").value = currentUser.division || "Assigned by Administrator";
   }
-  facultyEditSubjectDivisions = { ...(currentUser.subjectDivisions || {}) };
-  facultyEditSelectedSubjects.forEach(id => {
-    if (!facultyEditSubjectDivisions[id]) {
-      facultyEditSubjectDivisions[id] = getFacultySubjectDivision(currentUser, id);
-    }
-  });
 
-  renderFacultyEditSubjectChips();
-  currentFacultyEditSubjectSearchQuery = "";
-  if ($("facultyEditSubjectSearch")) $("facultyEditSubjectSearch").value = "";
-  renderFacultyEditDirectSubjectsList("");
+  const eligibleSubjects = getFacultyEligibleSubjects(currentUser);
+  const chipsWrap = $("facultyEditSelectedSubjectsWrap");
+  if (chipsWrap) {
+    if (eligibleSubjects.length === 0) {
+      chipsWrap.innerHTML = `<span style="color:#64748b; font-size:12.5px;">No classes assigned yet. Contact your Administrator.</span>`;
+    } else {
+      chipsWrap.innerHTML = eligibleSubjects.map(s => {
+        const subDiv = getFacultySubjectDivision(currentUser, s.id);
+        return `<span class="chip-sm" style="background:#e2e8f0; color:#1e293b; font-weight:700; font-size:11.5px; padding:4px 8px; border-radius:6px;">${escapeHtml(s.short || s.name)} (${escapeHtml(subDiv)})</span>`;
+      }).join("");
+    }
+  }
 
   $("facultyEditMessage").textContent = "";
   $("facultyEditMessage").className = "message";
@@ -5462,9 +6243,6 @@ function openFacultyEditProfileModal() {
 function closeFacultyEditProfileModal() {
   const modal = $("facultyEditProfileModal");
   if (modal) modal.classList.add("hidden");
-  currentFacultyEditSubjectSearchQuery = "";
-  if ($("facultyEditSubjectSearch")) $("facultyEditSubjectSearch").value = "";
-  renderFacultyEditDirectSubjectsList("");
 }
 
 function bindFacultyEditProfileEvents() {
@@ -5473,28 +6251,12 @@ function bindFacultyEditProfileEvents() {
   if (closeBtn) closeBtn.addEventListener("click", closeFacultyEditProfileModal);
   if (modal) modal.addEventListener("click", e => { if (e.target === modal) closeFacultyEditProfileModal(); });
 
-  const editSearchInput = $("facultyEditSubjectSearch");
-  const editSearchBtn = $("btnSearchFacultyEditSubject");
-  if (editSearchInput && editSearchBtn) {
-    const runEditSearch = () => {
-      renderFacultyEditDirectSubjectsList(editSearchInput.value);
-    };
-    editSearchBtn.addEventListener("click", runEditSearch);
-    editSearchInput.addEventListener("keyup", e => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        runEditSearch();
-      }
-    });
-  }
-
   const form = $("facultyEditProfileForm");
   if (form) {
     form.addEventListener("submit", async e => {
       e.preventDefault();
       const name = $("facultyEditName").value.trim();
       const email = $("facultyEditEmail").value.trim().toLowerCase();
-      const division = $("facultyEditDivision") ? $("facultyEditDivision").value : (currentUser.division || "All Divisions");
       const submitBtn = form.querySelector("button[type='submit']");
 
       if (!name || !email) {
@@ -5509,32 +6271,15 @@ function bindFacultyEditProfileEvents() {
         return;
       }
 
-      if (!facultyEditSelectedSubjects.length) {
-        $("facultyEditMessage").textContent = "Please add at least one assigned subject/class.";
-        $("facultyEditMessage").className = "message error";
-        return;
-      }
-
-      const primarySubject = facultyEditSelectedSubjects.includes(currentUser.subject)
-        ? currentUser.subject
-        : facultyEditSelectedSubjects[0];
-
       await withActionLock(submitBtn, async () => {
         try {
           const updated = await updateUserOnServer("faculty", currentUser.username, {
             name,
             email,
-            division,
-            department: currentUser.department || "Department of Computer Science & Applications",
-            subject: primarySubject,
-            subjects: facultyEditSelectedSubjects,
-            subjectDivisions: facultyEditSubjectDivisions
+            department: currentUser.department || "Department of Computer Science & Applications"
           });
 
           currentUser = sanitizeClientUser(updated);
-          currentUser.subjects = facultyEditSelectedSubjects;
-          currentUser.subject = primarySubject;
-          currentUser.subjectDivisions = facultyEditSubjectDivisions;
 
           const targetFacultyIndex = (USERS.faculty || []).findIndex(f => f.username.toLowerCase() === currentUser.username.toLowerCase());
           if (targetFacultyIndex >= 0) {
@@ -5829,8 +6574,8 @@ function syncAssignmentsForStudents() {
   assignmentGroups.forEach(group => {
     let targetStudents = getStudentsForSubject(group.subject);
     const targetDiv = group.targetDivision || "All Divisions";
-    if (targetDiv && targetDiv !== "All Divisions") {
-      targetStudents = targetStudents.filter(s => (s.division || "Div A") === targetDiv);
+    if (targetDiv && targetDiv !== "All Divisions" && targetDiv !== "Both Divisions") {
+      targetStudents = targetStudents.filter(s => (getEffectiveStudentDisplayPlacement(s).division || "Div A") === targetDiv);
     }
     targetStudents.forEach(st => {
       if (!st || !st.username) return;
@@ -5872,12 +6617,13 @@ function getStudentAssignments(username) {
   if (!username) return [];
   const normUser = String(username).toLowerCase();
   const st = (USERS.student || []).find(u => String(u.username).toLowerCase() === normUser);
-  const studentDiv = st ? (st.division || "Div A") : "Div A";
+  const effPlacement = st ? getEffectiveStudentDisplayPlacement(st) : null;
+  const studentDiv = effPlacement ? (effPlacement.division || "Div A") : "Div A";
 
   return ACADEMIC.assignments.filter(a => {
     if (String(a.student).toLowerCase() !== normUser) return false;
     const aDiv = a.targetDivision || "All Divisions";
-    if (aDiv !== "All Divisions" && aDiv !== studentDiv) return false;
+    if (aDiv !== "All Divisions" && aDiv !== "Both Divisions" && aDiv !== studentDiv) return false;
     return true;
   });
 }
@@ -6003,6 +6749,17 @@ function initAttendancePage() {
 
   if (currentUser.role !== "faculty") return;
 
+  const activeYearForLoad = getActiveOperationalAcademicYear();
+  const attLoadKey = `${currentUser.username || ""}::${currentUser.subject || ""}::${activeYearForLoad}`;
+  if (currentUser.subject && window._attLastFetchedKey !== attLoadKey) {
+    window._attLastFetchedKey = attLoadKey;
+    syncSubjectAttendanceFromServer(currentUser.subject, { academicYear: activeYearForLoad }).then(loadRes => {
+      if (loadRes && loadRes.success && currentPage === "attendance" && !isAttendanceDetailsEntered) {
+        navigate("attendance");
+      }
+    }).catch(() => {});
+  }
+
   const divSelect = $("attDivisionSelect");
   if (divSelect) {
     divSelect.addEventListener("change", e => {
@@ -6063,7 +6820,7 @@ function initAttendancePage() {
 
   const submitBtn = $("submitAttDetailsBtn");
   if (submitBtn) {
-    submitBtn.addEventListener("click", () => {
+    submitBtn.addEventListener("click", async () => {
       const err = $("attFilterErrorMsg");
       const todayISO = getTodayISODate();
       if (attendanceFilterDate > todayISO) {
@@ -6077,10 +6834,27 @@ function initAttendancePage() {
         return;
       }
       if (err) err.style.display = "none";
-      attendanceSaveSuccessMessage = "";
-      isAttendanceReadOnly = false;
-      isAttendanceDetailsEntered = true;
-      navigate("attendance");
+
+      await withActionLock(submitBtn, async () => {
+        const fetchRes = await syncSubjectAttendanceFromServer(currentUser.subject, {
+          division: attendanceFilterDivision,
+          semester: attendanceFilterSemester,
+          isoDate: attendanceFilterDate
+        });
+        if (fetchRes && fetchRes.success === false && fetchRes.status && fetchRes.status >= 400) {
+          const loadErr = formatScopedApiError(fetchRes, "Failed to fetch attendance records.");
+          if (err) {
+            err.textContent = loadErr;
+            err.style.display = "block";
+          }
+          showToast(loadErr, "error");
+          return;
+        }
+        attendanceSaveSuccessMessage = "";
+        isAttendanceReadOnly = false;
+        isAttendanceDetailsEntered = true;
+        navigate("attendance");
+      }, { loadingText: "Fetching..." });
     });
   }
 
@@ -6178,8 +6952,9 @@ function initAttendancePage() {
       const activeSubDiv = getFacultySubjectDivision(currentUser, currentUser.subject);
       const allSubStudents = getStudentsForSubject(currentUser.subject, activeSubDiv);
       const currentStudents = allSubStudents.filter(s => {
-        const studentDiv = s.division || "Div A";
-        return !attendanceFilterDivision || studentDiv === attendanceFilterDivision;
+        const authPlacement = getAuthoritativeStudentPlacement(s);
+        const studentDiv = authPlacement ? authPlacement.division : "";
+        return studentDiv && (!attendanceFilterDivision || studentDiv === attendanceFilterDivision);
       });
 
       // Find all students who remain in neutral "Not Marked" state
@@ -6215,43 +6990,40 @@ function initAttendancePage() {
         if (!ACADEMIC.dailyAttendance) ACADEMIC.dailyAttendance = [];
         const isoDate = attendanceFilterDate;
         const formattedDate = formatDateDDMMYY(isoDate);
+        const activeYear = getActiveOperationalAcademicYear();
 
-        let existingIndex = ACADEMIC.dailyAttendance.findIndex(entry =>
+        const existingIndex = ACADEMIC.dailyAttendance.findIndex(entry =>
+          entry &&
           entry.subject === currentUser.subject &&
           entry.isoDate === isoDate &&
           entry.division === attendanceFilterDivision &&
           entry.semester === attendanceFilterSemester &&
-          entry.courseYear === attendanceFilterCourseYear
+          (!activeYear || !entry.academicYear || entry.academicYear === activeYear)
         );
+        const existingLog = existingIndex >= 0 ? ACADEMIC.dailyAttendance[existingIndex] : null;
+        const existingAttId = existingLog ? (existingLog.attendanceId || existingLog.id || "") : "";
 
-        const recordToSave = {
-          id: existingIndex >= 0 ? ACADEMIC.dailyAttendance[existingIndex].id : "att-" + Date.now(),
-          date: formattedDate,
-          isoDate: isoDate,
+        const attPayload = {
           subject: currentUser.subject,
           division: attendanceFilterDivision,
           semester: attendanceFilterSemester,
           courseYear: attendanceFilterCourseYear,
+          date: formattedDate,
+          isoDate: isoDate,
           records: { ...activeAttendanceMap },
-          updatedAt: new Date().toISOString()
+          ...(activeYear ? { academicYear: activeYear } : {})
         };
+        const endpoint = existingAttId ? `/api/attendance/${encodeURIComponent(existingAttId)}` : "/api/attendance";
+        const method = existingAttId ? "PUT" : "POST";
 
-        if (existingIndex >= 0) {
-          ACADEMIC.dailyAttendance[existingIndex] = recordToSave;
-        } else {
-          ACADEMIC.dailyAttendance.push(recordToSave);
-        }
+        const syncRes = await apiRequest(endpoint, {
+          method,
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(attPayload)
+        });
 
-        updateStudentOverallAttendance(currentUser.subject);
-        saveAcademicData();
-
-        let syncRes = null;
-        if (typeof syncAcademicDataToBackend === "function") {
-          syncRes = await syncAcademicDataToBackend();
-        }
-
-        if (syncRes && syncRes.success === false) {
-          const errMsg = syncRes.message || "Failed to sync attendance to the server. Your selections have been preserved; please retry.";
+        if (!syncRes || syncRes.success === false) {
+          const errMsg = formatScopedApiError(syncRes, "Failed to sync attendance to the server. Your selections have been preserved; please retry.");
           if (msg) {
             msg.textContent = `${errMsg}`;
             msg.className = "message error";
@@ -6259,6 +7031,21 @@ function initAttendancePage() {
           showToast(errMsg, "error");
           return;
         }
+
+        const savedEntry = syncRes.attendance || {
+          ...attPayload,
+          id: existingAttId || ("att-" + Date.now()),
+          attendanceId: existingAttId || ("att-" + Date.now()),
+          updatedAt: new Date().toISOString()
+        };
+
+        if (existingIndex >= 0) {
+          ACADEMIC.dailyAttendance[existingIndex] = savedEntry;
+        } else {
+          ACADEMIC.dailyAttendance.push(savedEntry);
+        }
+
+        updateStudentOverallAttendance(currentUser.subject, { skipBackendSync: true });
 
         const successMsg = `Daily attendance for ${formattedDate} (${attendanceFilterDivision}) saved successfully!`;
         showToast("Daily attendance saved successfully!", "success");
@@ -6312,71 +7099,87 @@ function initAttendancePage() {
     });
   });
 
-  // Delete past log button (Instant 0ms DOM removal)
+  // Delete past log button via dedicated /api/attendance/:id endpoint
   document.querySelectorAll(".delete-log-btn").forEach(btn => {
-    btn.addEventListener("click", (e) => {
+    btn.addEventListener("click", async (e) => {
       if (e) e.preventDefault();
       const dDate = btn.dataset.date;
       const dDiv = btn.dataset.div;
       const dSem = btn.dataset.sem;
       const dYear = btn.dataset.year;
 
-      if (confirm("Are you sure you want to delete this attendance record?")) {
-        // INSTANT 0ms DOM REMOVAL
+      if (!confirm("Are you sure you want to delete this attendance record?")) return;
+
+      const activeOpsYear = getActiveOperationalAcademicYear();
+      const toDeleteEntries = (ACADEMIC.dailyAttendance || []).filter(entry =>
+        entry &&
+        entry.subject === currentUser.subject &&
+        entry.isoDate === dDate &&
+        entry.division === dDiv &&
+        entry.semester === dSem &&
+        (!dYear || dYear === "undefined" || !entry.courseYear || entry.courseYear === dYear) &&
+        (!activeOpsYear || !entry.academicYear || entry.academicYear === activeOpsYear)
+      );
+
+      await withActionLock(btn, async () => {
+        const targetEntry = toDeleteEntries[0];
+        const targetId = targetEntry ? (targetEntry.attendanceId || targetEntry.id || "") : "";
+        const activeYear = (targetEntry && targetEntry.academicYear) || getActiveOperationalAcademicYear();
+
+        if (targetId) {
+          const delUrl = `/api/attendance/${encodeURIComponent(targetId)}${activeYear ? `?academicYear=${encodeURIComponent(activeYear)}` : ""}`;
+          const delRes = await apiRequest(delUrl, { method: "DELETE" });
+          if (!delRes || delRes.success === false) {
+            showToast(formatScopedApiError(delRes, "Failed to delete attendance log."), "error");
+            return;
+          }
+        }
+
         const logItem = btn.closest(".history-item, tr, .card, .att-log-card");
         if (logItem) logItem.remove();
 
-        if (!ACADEMIC.deletedDailyAttendance) ACADEMIC.deletedDailyAttendance = [];
-        const toDeleteEntries = (ACADEMIC.dailyAttendance || []).filter(entry =>
-          entry.subject === currentUser.subject &&
-          entry.isoDate === dDate &&
-          entry.division === dDiv &&
-          entry.semester === dSem &&
-          entry.courseYear === dYear
-        );
-        toDeleteEntries.forEach(entry => {
-          if (entry && (entry.id || entry.attendanceId)) {
-            ACADEMIC.deletedDailyAttendance.push(entry.id || entry.attendanceId);
-          }
-        });
-
-        ACADEMIC.dailyAttendance = (ACADEMIC.dailyAttendance || []).filter(entry =>
-          !(entry.subject === currentUser.subject &&
-            entry.isoDate === dDate &&
-            entry.division === dDiv &&
-            entry.semester === dSem &&
-            entry.courseYear === dYear)
-        );
-        updateStudentOverallAttendance(currentUser.subject);
-        saveAcademicData();
-      }
+        const delSet = new Set(toDeleteEntries);
+        ACADEMIC.dailyAttendance = (ACADEMIC.dailyAttendance || []).filter(entry => !delSet.has(entry));
+        updateStudentOverallAttendance(currentUser.subject, { skipBackendSync: true });
+        showToast("Attendance record deleted successfully!", "success");
+      }, { loadingText: "Deleting..." });
     });
   });
 
-  // Clear all past logs button (Instant 0ms DOM clear)
+  // Clear all past logs button via dedicated subject-scoped DELETE endpoint
   const deleteAllBtn = $("deleteAllLogsBtn");
   if (deleteAllBtn) {
-    deleteAllBtn.addEventListener("click", (e) => {
+    deleteAllBtn.addEventListener("click", async (e) => {
       if (e) e.preventDefault();
       const subjectObj = subjectById(currentUser ? currentUser.subject : "") || { name: "this subject" };
-      if (confirm(`Are you sure you want to delete ALL stored attendance records for ${subjectObj.name}?`)) {
-        // INSTANT 0ms DOM CLEAR
-        const historyWrap = document.querySelector(".attendance-history-list, .att-history-wrap");
-        if (historyWrap) {
-          historyWrap.innerHTML = `<div class="empty-state" style="padding:20px; text-align:center; color:#64748b;">${renderIcon("trash-2", 18)} All stored attendance records cleared.</div>`;
+      if (!confirm(`Are you sure you want to delete ALL stored attendance records for ${subjectObj.name}?`)) return;
+
+      await withActionLock(deleteAllBtn, async () => {
+        const activeYear = getActiveOperationalAcademicYear();
+        const params = new URLSearchParams();
+        if (activeYear) params.set("academicYear", activeYear);
+        const clearUrl = `/api/attendance/subject/${encodeURIComponent(currentUser.subject)}${params.toString() ? `?${params.toString()}` : ""}`;
+        const clearRes = await apiRequest(clearUrl, { method: "DELETE" });
+        if (!clearRes || clearRes.success === false) {
+          showToast(formatScopedApiError(clearRes, "Failed to clear attendance records."), "error");
+          return;
         }
 
-        if (!ACADEMIC.deletedDailyAttendance) ACADEMIC.deletedDailyAttendance = [];
-        (ACADEMIC.dailyAttendance || []).filter(entry => entry.subject === currentUser.subject).forEach(entry => {
-          if (entry && (entry.id || entry.attendanceId)) {
-            ACADEMIC.deletedDailyAttendance.push(entry.id || entry.attendanceId);
+        const deletedIdSet = new Set((clearRes.deletedIds || []).map(String));
+        ACADEMIC.dailyAttendance = (ACADEMIC.dailyAttendance || []).filter(entry => {
+          if (!entry) return false;
+          if (deletedIdSet.size > 0) {
+            const eid = String(entry.attendanceId || entry.id || "");
+            if (eid && deletedIdSet.has(eid)) return false;
+            return true;
           }
+          return entry.subject !== currentUser.subject;
         });
 
-        ACADEMIC.dailyAttendance = (ACADEMIC.dailyAttendance || []).filter(entry => entry.subject !== currentUser.subject);
-        updateStudentOverallAttendance(currentUser.subject);
-        saveAcademicData();
-      }
+        updateStudentOverallAttendance(currentUser.subject, { skipBackendSync: true });
+        showToast("Attendance logs cleared successfully!", "success");
+        navigate("attendance");
+      }, { loadingText: "Clearing..." });
     });
   }
 }
@@ -6386,14 +7189,34 @@ function initMarksPage() {
 
   const configForm = $("maxMarksConfigForm");
   if (configForm) {
-    configForm.addEventListener("submit", e => {
+    configForm.addEventListener("submit", async e => {
       e.preventDefault();
       const m1 = parseInt($("maxInternal1Select").value, 10) || 20;
       const m2 = parseInt($("maxInternal2Select").value, 10) || 20;
-      if (!ACADEMIC.subjectMarksConfig) ACADEMIC.subjectMarksConfig = {};
-      ACADEMIC.subjectMarksConfig[currentUser.subject] = { maxInternal1: m1, maxInternal2: m2 };
-      saveAcademicData();
-      navigate("marks");
+      const cfgBtn = configForm.querySelector('button[type="submit"]');
+
+      await withActionLock(cfgBtn, async () => {
+        const activeYear = getActiveOperationalAcademicYear();
+        const res = await apiRequest("/api/academic/marks-config", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            subject: currentUser.subject,
+            maxInternal1: m1,
+            maxInternal2: m2,
+            ...(activeYear ? { academicYear: activeYear } : {})
+          })
+        });
+        if (!res || res.success === false) {
+          showToast(formatScopedApiError(res, "Failed to update subject marks configuration."), "error");
+          return;
+        }
+        if (!ACADEMIC.subjectMarksConfig) ACADEMIC.subjectMarksConfig = {};
+        ACADEMIC.subjectMarksConfig[currentUser.subject] = res.config || { maxInternal1: m1, maxInternal2: m2, maxAssignment: 10 };
+        saveAcademicData({ skipBackendSync: true });
+        showToast("Maximum marks configuration updated!", "success");
+        navigate("marks");
+      }, { loadingText: "Updating..." });
     });
   }
 
@@ -6556,6 +7379,7 @@ function initMarksPage() {
 
       const submitBtn = batchForm.querySelector('button[type="submit"]');
       await withActionLock(submitBtn, async () => {
+        const entries = [];
         filteredStudents.forEach(s => {
           const row = document.querySelector(`tr[data-student-row="${s.username}"]`);
           if (!row) return;
@@ -6572,26 +7396,34 @@ function initMarksPage() {
           const i2 = i2Val !== "" ? parseFloat(i2Val) : null;
           const assign = assignVal !== "" ? parseFloat(assignVal) : null;
 
-          const record = ensureStudentRecord(s.username);
-          record.marks[currentUser.subject] = {
+          entries.push({
+            studentUsername: s.username,
             internal1: i1,
             internal2: i2,
-            assignment: assign,
-            maxInternal1: maxI1,
-            maxInternal2: maxI2,
-            maxAssignment: 10
-          };
+            assignment: assign
+          });
         });
 
-        saveAcademicData();
-
-        let syncRes = null;
-        if (typeof syncAcademicDataToBackend === "function") {
-          syncRes = await syncAcademicDataToBackend();
+        if (entries.length === 0) {
+          showToast("No students to save marks for.", "error");
+          return;
         }
 
-        if (syncRes && syncRes.success === false) {
-          const errMsg = syncRes.message || "Failed to sync marks to the server. Your entered marks have been preserved; please retry.";
+        const activeYear = getActiveOperationalAcademicYear();
+        const syncRes = await apiRequest("/api/academic/marks", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            subject: currentUser.subject,
+            division: targetDiv,
+            semester: facultySem,
+            ...(activeYear ? { academicYear: activeYear } : {}),
+            entries
+          })
+        });
+
+        if (!syncRes || syncRes.success === false) {
+          const errMsg = formatScopedApiError(syncRes, "Failed to sync marks to the server. Your entered marks have been preserved; please retry.");
           if (msg) {
             msg.textContent = `${errMsg}`;
             msg.className = "message error";
@@ -6599,6 +7431,13 @@ function initMarksPage() {
           showToast(errMsg, "error");
           return;
         }
+
+        const updatedMap = syncRes.updatedMarks || {};
+        for (const [stuUsername, savedMark] of Object.entries(updatedMap)) {
+          const record = ensureStudentRecord(stuUsername);
+          record.marks[currentUser.subject] = savedMark;
+        }
+        saveAcademicData({ skipBackendSync: true });
 
         const unsavedBar = $("marksUnsavedWarning");
         if (unsavedBar) unsavedBar.style.display = "none";
@@ -6634,62 +7473,98 @@ function initAssignmentsPage() {
           return;
         }
         const targetSub = (currentUser && currentUser.subject) ? currentUser.subject : ($("assignmentTargetSubject") ? $("assignmentTargetSubject").value : "");
-        const targetDiv = (currentUser && currentUser.division && currentUser.division !== "Both Divisions" && currentUser.division !== "All Divisions") ? currentUser.division : "All Divisions";
-        let targetStudents = getStudentsForSubject(targetSub, currentUser ? currentUser.division : null);
-        if (targetDiv && targetDiv !== "All Divisions") {
-          const divStudents = targetStudents.filter(s => (s.division || "Div A") === targetDiv);
-          if (divStudents.length) targetStudents = divStudents;
+        const facSubDiv = currentUser ? getFacultySubjectDivision(currentUser, targetSub) : "Both Divisions";
+        const targetDivInput = $("assignmentTargetDivision");
+        const selectedTargetDiv = targetDivInput ? String(targetDivInput.value || "").trim() : "";
+        const facultySem = getSemesterForSubject(targetSub);
+        const facultyYear = getCourseYearForSemester(facultySem);
+        const allowedDivMeta = getFacultyAllowedDivisionsForSubject(currentUser, targetSub, facultyYear);
+        const targetDiv = selectedTargetDiv || ((facSubDiv && !isUniversalClientDivision(facSubDiv)) ? facSubDiv : (allowedDivMeta.isUniversal ? "All Divisions" : (allowedDivMeta.divisions[0] || "")));
+
+        if (!targetDiv) {
+          $("assignmentMessage").textContent = "Please select a valid authorized division for this assignment.";
+          $("assignmentMessage").className = "message error";
+          return;
+        }
+
+        if (fileInput && fileInput.files && fileInput.files[0]) {
+          const attCheck = validateClientAttachmentFile(fileInput.files[0]);
+          if (!attCheck.valid) {
+            if ($("assignmentMessage")) {
+              $("assignmentMessage").textContent = attCheck.message;
+              $("assignmentMessage").className = "message error";
+            }
+            showToast(attCheck.message, "error");
+            return;
+          }
+        }
+
+        let targetStudents = getStudentsForSubject(targetSub, targetDiv);
+        if (targetDiv && !isUniversalClientDivision(targetDiv)) {
+          const divStudents = targetStudents.filter(s => {
+            const p = getAuthoritativeStudentPlacement(s);
+            return ((p && p.division) || s.division || "") === targetDiv;
+          });
+          targetStudents = divStudents;
         }
 
         if (!targetStudents.length) {
-          targetStudents = (USERS.student || []).filter(s => !targetDiv || targetDiv === "All Divisions" || (s.division || "Div A") === targetDiv);
-        }
-
-        if (!targetStudents.length && (USERS.student || []).length) {
-          targetStudents = USERS.student;
-        }
-
-        if (!targetStudents.length) {
-          targetStudents = [{ username: "all", name: "All Students", division: targetDiv || "Div A" }];
+          targetStudents = [{ username: "all", name: "All Students", division: targetDiv }];
         }
 
         const submitBtn = form.querySelector('button[type="submit"]');
         await withActionLock(submitBtn, async () => {
           const saveAndNavigate = async (fileName, fileData) => {
             const assignBaseId = "assign_" + Date.now();
-            const todayISO = getTodayISODate();
-            if (!Array.isArray(ACADEMIC.deletedAssignments)) ACADEMIC.deletedAssignments = [];
+            const activeYear = getActiveOperationalAcademicYear();
 
-            targetStudents.forEach((s, sIdx) => {
-              const deleteKey = `${String(s.username).toLowerCase()}___${targetSub}___${title}___${due}`;
-              ACADEMIC.deletedAssignments = ACADEMIC.deletedAssignments.filter(k => k !== deleteKey);
-              ACADEMIC.assignments.push({
-                id: `${assignBaseId}_${encodeURIComponent(s.username || sIdx)}`,
-                student: s.username,
-                subject: targetSub,
-                targetDivision: targetDiv,
+            const res = await apiRequest("/api/academic/assignments", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                id: assignBaseId,
                 title,
                 description,
+                subject: targetSub,
+                targetDivision: targetDiv,
+                ...(facultySem ? { semester: facultySem } : {}),
+                due,
                 fileName: fileName || "",
                 fileData: fileData || "",
-                due,
                 status,
-                submittedDate: status === "Submitted" ? todayISO : ""
-              });
+                students: targetStudents.map(s => s.username),
+                ...(activeYear ? { academicYear: activeYear } : {})
+              })
             });
-            saveAcademicData();
-            if (typeof syncAcademicDataToBackend === "function") {
-              await syncAcademicDataToBackend();
+
+            if (!res || res.success === false) {
+              const errMsg = formatScopedApiError(res, "Failed to publish assignment. Your entered details have been preserved; please retry.");
+              if ($("assignmentMessage")) {
+                $("assignmentMessage").textContent = errMsg;
+                $("assignmentMessage").className = "message error";
+              }
+              showToast(errMsg, "error");
+              return;
             }
+
+            if (!Array.isArray(ACADEMIC.assignments)) ACADEMIC.assignments = [];
+            const createdList = Array.isArray(res.assignments) ? res.assignments : [];
+            createdList.forEach(entry => {
+              const idx = ACADEMIC.assignments.findIndex(a => a && ((entry.assignmentId && a.assignmentId === entry.assignmentId) || (entry.id && a.id === entry.id && a.student === entry.student)));
+              if (idx >= 0) ACADEMIC.assignments[idx] = entry;
+              else ACADEMIC.assignments.push(entry);
+            });
+            saveAcademicData({ skipBackendSync: true });
             showToast("Assignment published successfully!", "success");
             navigate("assignments");
           };
 
           if (fileInput && fileInput.files && fileInput.files[0]) {
             const file = fileInput.files[0];
-            if (file.size > 2 * 1024 * 1024) {
+            const attCheck = validateClientAttachmentFile(file);
+            if (!attCheck.valid) {
               if ($("assignmentMessage")) {
-                $("assignmentMessage").textContent = "Attachment size exceeds 2 MB limit. Please upload a smaller file.";
+                $("assignmentMessage").textContent = attCheck.message;
                 $("assignmentMessage").className = "message error";
               }
               return;
@@ -6700,8 +7575,13 @@ function initAssignmentsPage() {
                 await saveAndNavigate(file.name, e.target.result);
                 resolve();
               };
-              reader.onerror = async function () {
-                await saveAndNavigate(file.name, "");
+              reader.onerror = function () {
+                const errMsg = "Failed to read the selected attachment file. Please try another file.";
+                if ($("assignmentMessage")) {
+                  $("assignmentMessage").textContent = errMsg;
+                  $("assignmentMessage").className = "message error";
+                }
+                showToast(errMsg, "error");
                 resolve();
               };
               reader.readAsDataURL(file);
@@ -6765,54 +7645,6 @@ function initAssignmentsPage() {
         navigate("assignments");
       });
     }
-
-    const clearAllBtn = $("btnClearAllAssignments");
-    if (clearAllBtn) {
-      clearAllBtn.addEventListener("click", (e) => {
-        if (e) e.preventDefault();
-        const subjectObj = subjectById(currentUser ? currentUser.subject : "") || { name: (currentUser ? currentUser.subject : "") || "Subject" };
-        const facSub = currentUser ? String(currentUser.subject || "").trim().toLowerCase() : "";
-
-        let scopeText = `ALL assignment status records for ${subjectObj.name}`;
-        if (assignmentFilterDivision && assignmentFilterDivision !== "All Divisions") {
-          scopeText = `all assignment status records for ${assignmentFilterDivision} in ${subjectObj.name}`;
-        }
-
-        if (confirm(`Are you sure you want to clear ${scopeText}? This action cannot be undone.`)) {
-          if (!Array.isArray(ACADEMIC.deletedAssignments)) ACADEMIC.deletedAssignments = [];
-
-          ACADEMIC.assignments.forEach(a => {
-            const matchSub = !facSub || String(a.subject || "").trim().toLowerCase() === facSub;
-            if (matchSub) {
-              const deleteKey = `${String(a.student).toLowerCase()}___${a.subject}___${a.title}___${a.due}`;
-              if (!ACADEMIC.deletedAssignments.includes(deleteKey)) {
-                ACADEMIC.deletedAssignments.push(deleteKey);
-              }
-            }
-          });
-
-          if (assignmentFilterDivision && assignmentFilterDivision !== "All Divisions") {
-            ACADEMIC.assignments = ACADEMIC.assignments.filter(a => {
-              const matchSub = !facSub || String(a.subject || "").trim().toLowerCase() === facSub;
-              if (matchSub) {
-                const st = (USERS.student || []).find(u => String(u.username).toLowerCase() === String(a.student).toLowerCase());
-                const div = st ? (st.division || "Div A") : "Div A";
-                return div !== assignmentFilterDivision;
-              }
-              return true;
-            });
-          } else {
-            ACADEMIC.assignments = ACADEMIC.assignments.filter(a => {
-              const matchSub = facSub && String(a.subject || "").trim().toLowerCase() === facSub;
-              return !matchSub;
-            });
-          }
-
-          saveAcademicData();
-          navigate("assignments");
-        }
-      });
-    }
   }
 }
 
@@ -6829,8 +7661,13 @@ function initNotesPage() {
         const msgEl = $("notesMessage");
 
         const title = titleEl ? titleEl.value.trim() : "";
-        const targetSubject = (currentUser && currentUser.subject) ? currentUser.subject : (subEl ? subEl.value : "general");
-        const division = (currentUser && currentUser.division && currentUser.division !== "Both Divisions" && currentUser.division !== "All Divisions") ? currentUser.division : "All Divisions";
+        const targetSubject = (currentUser && currentUser.subject) ? currentUser.subject : (subEl ? subEl.value : "");
+        const facSubDiv = currentUser ? getFacultySubjectDivision(currentUser, targetSubject) : "Both Divisions";
+        const facultySem = getSemesterForSubject(targetSubject);
+        const facultyYear = getCourseYearForSemester(facultySem);
+        const allowedDivMeta = getFacultyAllowedDivisionsForSubject(currentUser, targetSubject, facultyYear);
+        const selectedDiv = divEl ? String(divEl.value || "").trim() : "";
+        const division = selectedDiv || ((facSubDiv && !isUniversalClientDivision(facSubDiv)) ? facSubDiv : (allowedDivMeta.isUniversal ? "All Divisions" : (allowedDivMeta.divisions[0] || "")));
 
         if (!title) {
           if (msgEl) {
@@ -6839,34 +7676,68 @@ function initNotesPage() {
           }
           return;
         }
+        if (!division) {
+          if (msgEl) {
+            msgEl.textContent = "Please select an authorized target division for the study notes.";
+            msgEl.className = "message error";
+          }
+          return;
+        }
+
+        if (fileEl && fileEl.files && fileEl.files[0]) {
+          const attCheck = validateClientAttachmentFile(fileEl.files[0]);
+          if (!attCheck.valid) {
+            if (msgEl) {
+              msgEl.textContent = attCheck.message;
+              msgEl.className = "message error";
+            }
+            showToast(attCheck.message, "error");
+            return;
+          }
+        }
 
         await withActionLock(uploadBtn, async () => {
           const saveAndNavigate = async (fileName, fileData) => {
-            if (!Array.isArray(ACADEMIC.notes)) ACADEMIC.notes = [];
-            ACADEMIC.notes.unshift({
-              id: "note_" + Date.now(),
-              subject: targetSubject,
-              title: title,
-              division: division || "All Divisions",
-              fileName: fileName || "",
-              fileData: fileData || "",
-              uploadedBy: currentUser.username,
-              uploadedByName: currentUser.name || "Faculty",
-              date: new Date().toISOString().slice(0, 10)
+            const activeYear = getActiveOperationalAcademicYear();
+            const res = await apiRequest("/api/academic/notes", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                id: "note_" + Date.now(),
+                subject: targetSubject,
+                ...(facultySem ? { semester: facultySem } : {}),
+                title: title,
+                division: division,
+                fileName: fileName || "",
+                fileData: fileData || "",
+                date: new Date().toISOString().slice(0, 10),
+                ...(activeYear ? { academicYear: activeYear } : {})
+              })
             });
-            saveAcademicData();
-            if (typeof syncAcademicDataToBackend === "function") {
-              await syncAcademicDataToBackend();
+
+            if (!res || res.success === false) {
+              const errMsg = formatScopedApiError(res, "Failed to upload study notes. Your entered details have been preserved; please retry.");
+              if (msgEl) {
+                msgEl.textContent = errMsg;
+                msgEl.className = "message error";
+              }
+              showToast(errMsg, "error");
+              return;
             }
+
+            if (!Array.isArray(ACADEMIC.notes)) ACADEMIC.notes = [];
+            if (res.note) ACADEMIC.notes.unshift(res.note);
+            saveAcademicData({ skipBackendSync: true });
             showToast("Study notes uploaded successfully!", "success");
             navigate("notes");
           };
 
           if (fileEl && fileEl.files && fileEl.files[0]) {
             const file = fileEl.files[0];
-            if (file.size > 2 * 1024 * 1024) {
+            const attCheck = validateClientAttachmentFile(file);
+            if (!attCheck.valid) {
               if (msgEl) {
-                msgEl.textContent = "Attachment size exceeds 2 MB limit. Please upload a smaller file.";
+                msgEl.textContent = attCheck.message;
                 msgEl.className = "message error";
               }
               return;
@@ -6877,8 +7748,13 @@ function initNotesPage() {
                 await saveAndNavigate(file.name, e.target.result);
                 resolve();
               };
-              reader.onerror = async function () {
-                await saveAndNavigate(file.name, "");
+              reader.onerror = function () {
+                const errMsg = "Failed to read the selected attachment file. Please try another file.";
+                if (msgEl) {
+                  msgEl.textContent = errMsg;
+                  msgEl.className = "message error";
+                }
+                showToast(errMsg, "error");
                 resolve();
               };
               reader.readAsDataURL(file);
@@ -6891,22 +7767,30 @@ function initNotesPage() {
     }
 
     document.querySelectorAll(".btn-delete-note").forEach(btn => {
-      btn.addEventListener("click", (e) => {
+      btn.addEventListener("click", async (e) => {
         if (e) e.preventDefault();
         const noteId = btn.dataset.noteId;
-        if (noteId && Array.isArray(ACADEMIC.notes)) {
-          if (confirm("Are you sure you want to delete this study note?")) {
-            // INSTANT 0ms DOM REMOVAL
-            const card = btn.closest(".note-card-item, .card, .panel, tr");
-            if (card) card.remove();
+        if (!noteId || !Array.isArray(ACADEMIC.notes)) return;
+        if (!confirm("Are you sure you want to delete this study note?")) return;
 
-            ACADEMIC.notes = ACADEMIC.notes.filter(n => n.id !== noteId);
-            if (!Array.isArray(ACADEMIC.deletedNotes)) ACADEMIC.deletedNotes = [];
-            if (!ACADEMIC.deletedNotes.includes(noteId)) ACADEMIC.deletedNotes.push(noteId);
-            saveAcademicData();
-            updateNotesBadges();
+        await withActionLock(btn, async () => {
+          const targetNote = ACADEMIC.notes.find(n => n && (n.id === noteId || n.noteId === noteId));
+          const activeYear = (targetNote && targetNote.academicYear) || getActiveOperationalAcademicYear();
+          const delUrl = `/api/academic/notes/${encodeURIComponent(noteId)}${activeYear ? `?academicYear=${encodeURIComponent(activeYear)}` : ""}`;
+          const res = await apiRequest(delUrl, { method: "DELETE" });
+          if (!res || res.success === false) {
+            showToast(formatScopedApiError(res, "Failed to delete study note."), "error");
+            return;
           }
-        }
+
+          const card = btn.closest(".note-card-item, .card, .panel, tr");
+          if (card) card.remove();
+
+          ACADEMIC.notes = ACADEMIC.notes.filter(n => n && n.id !== noteId && n.noteId !== noteId);
+          saveAcademicData({ skipBackendSync: true });
+          updateNotesBadges();
+          showToast("Study note deleted successfully!", "success");
+        }, { loadingText: "Deleting..." });
       });
     });
   }
@@ -6939,6 +7823,45 @@ function initNotesPage() {
 function initNoticesPage() {
   markNoticesAsSeen();
   if (currentUser && (currentUser.role === "faculty" || currentUser.role === "admin")) {
+    const noticeSubSel = $("noticeTargetSubject");
+    const noticeDivSel = $("noticeTargetDivision");
+    const syncNoticeScopeControls = () => {
+      if (currentUser.role !== "faculty") return;
+      const facSubs = getFacultyEligibleSubjects(currentUser);
+      const subId = noticeSubSel ? noticeSubSel.value : (currentUser.subject || (facSubs[0] && facSubs[0].id) || "");
+      const subObj = facSubs.find(s => s.id === subId) || subjectById(subId) || { name: subId, semester: "" };
+      const sem = subObj.semester || getSemesterForSubject(subId) || "";
+      const courseYr = getCourseYearForSemester(sem);
+      const divMeta = getFacultyAllowedDivisionsForSubject(currentUser, subId, courseYr);
+
+      if (noticeDivSel && noticeDivSel.tagName === "SELECT") {
+        const prev = noticeDivSel.value;
+        let opts = "";
+        if (divMeta.isUniversal && divMeta.divisions.length > 1) {
+          opts += `<option value="Both Divisions">All Assigned Divisions (${escapeHtml(divMeta.divisions.join(" & "))})</option>`;
+        }
+        divMeta.divisions.forEach(d => {
+          opts += `<option value="${escapeAttr(d)}">${escapeHtml(d)}</option>`;
+        });
+        noticeDivSel.innerHTML = opts;
+        if (prev && (divMeta.divisions.includes(prev) || (prev === "Both Divisions" && divMeta.isUniversal))) {
+          noticeDivSel.value = prev;
+        }
+      }
+
+      const semInput = $("noticeTargetSemester");
+      if (semInput) semInput.value = sem;
+      const previewEl = $("noticeScopePreviewText");
+      if (previewEl) {
+        const curDiv = noticeDivSel ? noticeDivSel.value : (divMeta.isUniversal ? "Both Divisions" : (divMeta.divisions[0] || ""));
+        const divDisplay = isUniversalClientDivision(curDiv) && divMeta.divisions.length ? divMeta.divisions.join(" & ") : (curDiv || "Assigned Divisions");
+        previewEl.textContent = `${subObj.name || subId} • ${sem || "Assigned Semester"} • ${divDisplay}`;
+      }
+    };
+
+    if (noticeSubSel) noticeSubSel.addEventListener("change", syncNoticeScopeControls);
+    if (noticeDivSel) noticeDivSel.addEventListener("change", syncNoticeScopeControls);
+
     const form = $("noticeForm");
     if (form) {
       form.addEventListener("submit", async event => {
@@ -6953,10 +7876,25 @@ function initNoticesPage() {
         const fileInput = $("noticeFile");
 
         let target = "student";
+        let targetDivision = "all";
+        let targetSemester = "all";
+        let subject = "";
+
         if (currentUser.role === "admin") {
           target = targetAudienceInput ? targetAudienceInput.value : "all";
         } else if (currentUser.role === "faculty") {
           target = "student";
+          const facSubs = getFacultyEligibleSubjects(currentUser);
+          subject = ($("noticeTargetSubject") ? $("noticeTargetSubject").value : "") || currentUser.subject || (facSubs[0] && facSubs[0].id) || "";
+          const matchedSub = facSubs.find(s => s.id === subject);
+          targetSemester = ($("noticeTargetSemester") ? $("noticeTargetSemester").value.trim() : "") || (matchedSub && matchedSub.semester) || getSemesterForSubject(subject) || "";
+          const divMeta = getFacultyAllowedDivisionsForSubject(currentUser, subject, getCourseYearForSemester(targetSemester));
+          targetDivision = ($("noticeTargetDivision") ? $("noticeTargetDivision").value.trim() : "") || (divMeta.isUniversal ? "Both Divisions" : (divMeta.divisions[0] || ""));
+          if (!subject || !targetSemester || !targetDivision) {
+            $("noticeMessage").textContent = "Notice targeting failed: An authorized class subject, semester, and division are required.";
+            $("noticeMessage").className = "message error";
+            return;
+          }
         }
 
         if (!title || !text || !date) {
@@ -6965,46 +7903,68 @@ function initNoticesPage() {
           return;
         }
 
+        const file = (fileInput && fileInput.files && fileInput.files.length) ? fileInput.files[0] : null;
+        if (file) {
+          const attCheck = validateClientAttachmentFile(file);
+          if (!attCheck.valid) {
+            $("noticeMessage").textContent = attCheck.message;
+            $("noticeMessage").className = "message error";
+            showToast(attCheck.message, "error");
+            return;
+          }
+        }
+
         const submitBtn = form.querySelector('button[type="submit"]');
         await withActionLock(submitBtn, async () => {
           const publishNoticeObj = async (fileName = "", fileData = "") => {
-            const newNotice = {
+            const activeYear = getActiveOperationalAcademicYear();
+            const payload = {
               id: "notice-" + Date.now(),
               title,
               text,
               date,
               category,
               target,
-              authorRole: currentUser.role,
-              authorName: currentUser.name || (currentUser.role === "admin" ? "Admin" : "Faculty"),
+              ...(currentUser.role === "faculty" ? { targetDivision, targetSemester, subject } : {}),
               fileName,
-              fileData
+              fileData,
+              ...(activeYear ? { academicYear: activeYear } : {})
             };
+            const res = await apiRequest("/api/academic/notices", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(payload)
+            });
 
-            ACADEMIC.notices.push(newNotice);
-
-            saveAcademicData();
-            updateNoticeBadges();
-
-            if (typeof syncAcademicDataToBackend === "function") {
-              await syncAcademicDataToBackend();
+            if (!res || res.success === false) {
+              const errMsg = formatScopedApiError(res, "Failed to publish notice. Your entered notice has been preserved; please retry.");
+              $("noticeMessage").textContent = errMsg;
+              $("noticeMessage").className = "message error";
+              showToast(errMsg, "error");
+              return;
             }
 
+            if (!Array.isArray(ACADEMIC.notices)) ACADEMIC.notices = [];
+            if (res.notice) ACADEMIC.notices.push(res.notice);
+
+            saveAcademicData({ skipBackendSync: true });
+            updateNoticeBadges();
             showToast("Notice published successfully!", "success");
             navigate("notices");
           };
 
-          const file = (fileInput && fileInput.files && fileInput.files.length) ? fileInput.files[0] : null;
           if (file) {
-            if (file.size > 2 * 1024 * 1024) {
-              $("noticeMessage").textContent = "Attachment size exceeds 2 MB limit. Please upload a smaller file.";
-              $("noticeMessage").className = "message error";
-              return;
-            }
             await new Promise((resolve) => {
               const reader = new FileReader();
               reader.onload = async function (e) {
                 await publishNoticeObj(file.name, e.target.result);
+                resolve();
+              };
+              reader.onerror = function () {
+                const errMsg = "Failed to read the selected attachment file. Please try another file.";
+                $("noticeMessage").textContent = errMsg;
+                $("noticeMessage").className = "message error";
+                showToast(errMsg, "error");
                 resolve();
               };
               reader.readAsDataURL(file);
@@ -7017,32 +7977,39 @@ function initNoticesPage() {
     }
 
     document.querySelectorAll("[data-delete-notice-index]").forEach(btn => {
-      btn.addEventListener("click", (e) => {
+      btn.addEventListener("click", async (e) => {
         if (e) e.preventDefault();
         const idx = parseInt(btn.dataset.deleteNoticeIndex, 10);
-        if (!isNaN(idx) && idx >= 0) {
-          const sortedList = getNoticeList();
-          const targetNotice = sortedList[idx];
-          if (targetNotice && canDeleteNotice(targetNotice, currentUser)) {
-            if (confirm(`Delete notice "${targetNotice.title}"?`)) {
-              // INSTANT 0ms DOM REMOVAL
-              const card = btn.closest(".notice-card, .card, tr, .notice-item");
-              if (card) card.remove();
+        if (isNaN(idx) || idx < 0) return;
 
-              const originalIdx = ACADEMIC.notices.indexOf(targetNotice);
-              if (originalIdx !== -1) {
-                ACADEMIC.notices.splice(originalIdx, 1);
-                if (!Array.isArray(ACADEMIC.deletedNotices)) ACADEMIC.deletedNotices = [];
-                const delId = targetNotice.id || targetNotice.noticeId;
-                if (delId && !ACADEMIC.deletedNotices.includes(delId)) {
-                  ACADEMIC.deletedNotices.push(delId);
-                }
-                saveAcademicData();
-                updateNoticeBadges();
-              }
+        const sortedList = getNoticeList();
+        const targetNotice = sortedList[idx];
+        if (!targetNotice || !canDeleteNotice(targetNotice, currentUser)) return;
+        if (!confirm(`Delete notice "${targetNotice.title}"?`)) return;
+
+        await withActionLock(btn, async () => {
+          const delId = targetNotice.id || targetNotice.noticeId || "";
+          const activeYear = targetNotice.academicYear || getActiveOperationalAcademicYear();
+          if (delId) {
+            const delUrl = `/api/academic/notices/${encodeURIComponent(delId)}${activeYear ? `?academicYear=${encodeURIComponent(activeYear)}` : ""}`;
+            const res = await apiRequest(delUrl, { method: "DELETE" });
+            if (!res || res.success === false) {
+              showToast(formatScopedApiError(res, "Failed to delete notice."), "error");
+              return;
             }
           }
-        }
+
+          const card = btn.closest(".notice-card, .card, tr, .notice-item");
+          if (card) card.remove();
+
+          const originalIdx = ACADEMIC.notices.indexOf(targetNotice);
+          if (originalIdx !== -1) {
+            ACADEMIC.notices.splice(originalIdx, 1);
+          }
+          saveAcademicData({ skipBackendSync: true });
+          updateNoticeBadges();
+          showToast("Notice deleted successfully!", "success");
+        }, { loadingText: "Deleting..." });
       });
     });
   }
@@ -7050,15 +8017,66 @@ function initNoticesPage() {
 
 function initAdminUserManagement(role = "student") {
   const searchInput = document.querySelector(`[data-user-search="${role}"]`);
+  const applyFilters = () => {
+    const q = searchInput ? searchInput.value.trim().toLowerCase() : "";
+    const statusFilter = role === "student" ? (adminStudentStatusFilter || "all") : "all";
+    document.querySelectorAll(`[data-user-row="${role}"]`).forEach(row => {
+      const name = (row.dataset.userName || "").toLowerCase();
+      const username = (row.dataset.userUsername || "").toLowerCase();
+      const div = (row.dataset.userDivision || "").toLowerCase();
+      const rowStatus = (row.dataset.userStatus || "active").toLowerCase();
+      const rowPlacement = (row.dataset.placementState || "").toLowerCase();
+
+      const textMatch = !q || name.includes(q) || username.includes(q) || div.includes(q);
+      let filterMatch = true;
+      if (role === "student" && statusFilter !== "all") {
+        if (statusFilter === "active") filterMatch = rowStatus === "active";
+        else if (statusFilter === "graduated") filterMatch = rowStatus === "graduated";
+        else if (statusFilter === "conflict") filterMatch = rowPlacement === "student_modified_pending_review";
+        else if (statusFilter === "archived") filterMatch = rowStatus !== "active";
+      }
+      row.style.display = (textMatch && filterMatch) ? "" : "none";
+    });
+  };
   if (searchInput) {
-    searchInput.addEventListener("input", () => {
-      const q = searchInput.value.trim().toLowerCase();
-      document.querySelectorAll(`[data-user-row="${role}"]`).forEach(row => {
-        const name = (row.dataset.userName || "").toLowerCase();
-        const username = (row.dataset.userUsername || "").toLowerCase();
-        const div = (row.dataset.userDivision || "").toLowerCase();
-        const match = !q || name.includes(q) || username.includes(q) || div.includes(q);
-        row.style.display = match ? "" : "none";
+    searchInput.addEventListener("input", applyFilters);
+  }
+  if (role === "student") {
+    document.querySelectorAll("[data-student-status-filter]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        adminStudentStatusFilter = btn.dataset.studentStatusFilter || "all";
+        document.querySelectorAll("[data-student-status-filter]").forEach(b => {
+          b.classList.toggle("active", (b.dataset.studentStatusFilter || "all") === adminStudentStatusFilter);
+        });
+        applyFilters();
+      });
+    });
+    document.querySelectorAll("[data-open-lifecycle-username]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        openStudentLifecycleModal(decodeURIComponent(btn.dataset.openLifecycleUsername || ""));
+      });
+    });
+    applyFilters();
+  }
+
+  if (role === "faculty") {
+    document.querySelectorAll("[data-admin-faculty-tab]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        adminFacultyTab = btn.dataset.adminFacultyTab || "active";
+        const content = $("content");
+        if (content && currentPage === "faculty") {
+          content.innerHTML = pages.faculty();
+          initAdminUserManagement("faculty");
+        }
+      });
+    });
+    document.querySelectorAll("[data-fac-approval-action]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const username = decodeURIComponent(btn.dataset.facApprovalUsername || "");
+        const action = btn.dataset.facApprovalAction || "";
+        if (username && (action === "approve" || action === "reject")) {
+          openFacultyApprovalDecisionModal(username, action);
+        }
       });
     });
   }
@@ -7100,6 +8118,9 @@ async function refreshAdminUserList(role = "student") {
   try {
     await hydrateUsersFromServer();
     await hydrateAcademicDataFromServer();
+    if (role === "faculty" && currentUser && currentUser.role === "admin") {
+      await loadAdminFacultyRegistrations({ silentRender: true });
+    }
     if (currentPage === (role === "student" ? "students" : "faculty")) {
       const content = $("content");
       if (content) {
@@ -7462,21 +8483,51 @@ function getTimetableCell(doc, dayIdx, slotIdx) {
 let loadedTimetableCacheKey = "";
 
 async function loadTimetableDoc(semester, division, forceReload = false) {
-  const cacheKey = `${semester}__${division}`;
+  let activeYear = typeof getActiveOperationalAcademicYear === "function" ? getActiveOperationalAcademicYear() : "";
+  if (!activeYear && typeof fetchAcademicYearsData === "function") {
+    try {
+      await fetchAcademicYearsData();
+      activeYear = typeof getActiveOperationalAcademicYear === "function" ? getActiveOperationalAcademicYear() : "";
+    } catch (_) {}
+  }
+
+  const cacheKey = `${activeYear || "none"}__${semester}__${division}`;
   if (!forceReload && currentTimetableDoc && loadedTimetableCacheKey === cacheKey) {
     return;
   }
+
+  if (!activeYear) {
+    timetableLoadError = "No active academic year is configured. Please ask an administrator to activate an academic year before viewing or saving timetables.";
+    isTimetableEditMode = false;
+    currentTimetableDoc = createDefaultTimetableDoc(semester, division);
+    loadedTimetableCacheKey = cacheKey;
+    render();
+    return;
+  }
+
   isTimetableLoading = true;
+  timetableLoadError = "";
   try {
-    const res = await apiRequest(`/api/timetable?semester=${encodeURIComponent(semester)}&division=${encodeURIComponent(division)}`);
-    if (res && res.success && res.timetable && (Array.isArray(res.timetable.days) || Array.isArray(res.timetable.cells))) {
-      currentTimetableDoc = normalizeTimetableDoc(res.timetable, semester, division);
+    const res = await apiRequest(`/api/timetable?semester=${encodeURIComponent(semester)}&division=${encodeURIComponent(division)}&academicYear=${encodeURIComponent(activeYear)}`);
+    if (res && res.success) {
+      if (res.timetable && (Array.isArray(res.timetable.days) || Array.isArray(res.timetable.cells))) {
+        currentTimetableDoc = normalizeTimetableDoc(res.timetable, semester, division);
+      } else {
+        currentTimetableDoc = createDefaultTimetableDoc(semester, division);
+      }
+      timetableLoadError = "";
     } else {
+      timetableLoadError = typeof formatScopedApiError === "function"
+        ? formatScopedApiError(res, "Failed to load timetable for this semester and division.")
+        : ((res && res.message) || "Failed to load timetable for this semester and division.");
+      isTimetableEditMode = false;
       currentTimetableDoc = createDefaultTimetableDoc(semester, division);
     }
     loadedTimetableCacheKey = cacheKey;
   } catch (err) {
     console.error("Failed to load timetable:", err);
+    timetableLoadError = (err && err.message) || "Failed to load timetable.";
+    isTimetableEditMode = false;
     currentTimetableDoc = createDefaultTimetableDoc(semester, division);
     loadedTimetableCacheKey = cacheKey;
   } finally {
@@ -7487,11 +8538,29 @@ async function loadTimetableDoc(semester, division, forceReload = false) {
 
 async function loadFacultySubjectView(forceReload = false) {
   try {
-    const res = await apiRequest("/api/timetable/faculty-view");
+    let activeYear = typeof getActiveOperationalAcademicYear === "function" ? getActiveOperationalAcademicYear() : "";
+    if (!activeYear && typeof fetchAcademicYearsData === "function") {
+      try {
+        await fetchAcademicYearsData();
+        activeYear = typeof getActiveOperationalAcademicYear === "function" ? getActiveOperationalAcademicYear() : "";
+      } catch (_) {}
+    }
+    if (!activeYear) {
+      facultySubjectViewData = [];
+      timetableLoadError = "No active academic year is configured.";
+      return;
+    }
+    const res = await apiRequest(`/api/timetable/faculty-view?academicYear=${encodeURIComponent(activeYear)}`);
     if (res && res.success && Array.isArray(res.facultyView)) {
       facultySubjectViewData = res.facultyView;
+      timetableLoadError = "";
     } else {
       facultySubjectViewData = [];
+      if (res && !res.success) {
+        timetableLoadError = typeof formatScopedApiError === "function"
+          ? formatScopedApiError(res, "Failed to load faculty subject timetable.")
+          : (res.message || "Failed to load faculty subject timetable.");
+      }
     }
   } catch (err) {
     console.error("Failed to load faculty view:", err);
@@ -7797,8 +8866,9 @@ function deleteTimetableSlot(slotIdx) {
 
 async function saveTimetableDoc(e) {
   if (e && typeof e.preventDefault === "function") e.preventDefault();
-  if (!currentTimetableDoc) return;
+  if (!currentTimetableDoc || isTimetableSaving) return;
 
+  isTimetableSaving = true;
   const msgElem = $("timetableSaveMsg");
   const saveBtn = $("btnSaveTimetable");
 
@@ -7814,6 +8884,28 @@ async function saveTimetableDoc(e) {
   try {
     // 1. Commit active inputs from the DOM into memory before creating payload
     commitTimetableDomInputs();
+
+    let activeYear = typeof getActiveOperationalAcademicYear === "function" ? getActiveOperationalAcademicYear() : "";
+    if (!activeYear && typeof fetchAcademicYearsData === "function") {
+      try {
+        await fetchAcademicYearsData();
+        activeYear = typeof getActiveOperationalAcademicYear === "function" ? getActiveOperationalAcademicYear() : "";
+      } catch (_) {}
+    }
+
+    if (!activeYear) {
+      const errMsg = "No active academic year is configured. Please activate an academic year before saving.";
+      if (msgElem) {
+        msgElem.className = "message error";
+        msgElem.textContent = errMsg;
+      }
+      showToast(errMsg, "error");
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.innerHTML = `<span>${renderIcon("save", 18)} Save</span>`;
+      }
+      return;
+    }
 
     const cleanDays = (currentTimetableDoc.days || TIMETABLE_DEFAULT_DAYS).map((d, idx) => {
       if (typeof d === "object" && d !== null) {
@@ -7835,6 +8927,7 @@ async function saveTimetableDoc(e) {
     const payload = {
       semester: targetSemester,
       division: targetDivision,
+      academicYear: activeYear,
       days: cleanDays,
       timeSlots: cleanTimeSlots,
       cells: (currentTimetableDoc.cells || []).filter(c => {
@@ -7869,16 +8962,24 @@ async function saveTimetableDoc(e) {
         msgElem.textContent = "Timetable saved successfully!";
       }
       isTimetableEditMode = false;
+      timetableLoadError = "";
+      const savedYear = (res.timetable && res.timetable.academicYear) || activeYear;
       if (res.timetable) {
         currentTimetableDoc = normalizeTimetableDoc(res.timetable, targetSemester, targetDivision);
-        loadedTimetableCacheKey = `${targetSemester}__${targetDivision}`;
+        loadedTimetableCacheKey = `${savedYear}__${targetSemester}__${targetDivision}`;
+      }
+      if (currentUser && currentUser.role === "faculty") {
+        invalidateFacultyDashboardScheduleCache();
+        syncFacultyDashboardTimetableFromServer(true);
       }
       showToast("Timetable saved successfully!", "success");
       setTimeout(() => {
         render();
       }, 300);
     } else {
-      const errMsg = (res && res.message) || "Failed to save timetable.";
+      const errMsg = typeof formatScopedApiError === "function"
+        ? formatScopedApiError(res, "Failed to save timetable.")
+        : ((res && res.message) || "Failed to save timetable.");
       if (msgElem) {
         msgElem.className = "message error";
         msgElem.textContent = errMsg;
@@ -7901,6 +9002,8 @@ async function saveTimetableDoc(e) {
       saveBtn.disabled = false;
       saveBtn.innerHTML = `<span>${renderIcon("save", 18)} Save</span>`;
     }
+  } finally {
+    isTimetableSaving = false;
   }
 }
 
@@ -7909,11 +9012,15 @@ function initTimetablePage() {
   const isFaculty = currentUser && currentUser.role === "faculty";
   const isAdmin = currentUser && currentUser.role === "admin";
 
-  const targetSemester = isStudent ? (currentUser.semester || "1st Semester") : (activeTimetableSemester || "1st Semester");
-  const targetDivision = isStudent ? (currentUser.division || "Div A") : (activeTimetableDivision || "Div A");
+  const stuPlacement = isStudent ? getEffectiveStudentDisplayPlacement(currentUser) : null;
+  const targetSemester = isStudent ? (stuPlacement.semester || "1st Semester") : (activeTimetableSemester || "1st Semester");
+  const targetDivision = isStudent
+    ? (stuPlacement.division || "Div A")
+    : (activeTimetableDivision || (isFaculty ? resolveClientTimetableDefaultDivision(targetSemester) : "Div A"));
+  const activeYear = typeof getActiveOperationalAcademicYear === "function" ? getActiveOperationalAcademicYear() : "";
 
   // Initial doc fetch if cache key mismatch
-  const currentKey = `${targetSemester}__${targetDivision}`;
+  const currentKey = `${activeYear || "none"}__${targetSemester}__${targetDivision}`;
   if (!currentTimetableDoc || loadedTimetableCacheKey !== currentKey) {
     loadTimetableDoc(targetSemester, targetDivision);
   }
@@ -8098,26 +9205,87 @@ const pages = {
     if (currentUser.role === "admin") return adminDashboard();
     if (currentUser.role === "faculty") return facultyDashboard();
     const visibleSubjects = getSubjectsForStudent(currentUser);
+    const stuPlacement = getEffectiveStudentDisplayPlacement(currentUser);
     const record = getStudentRecord(currentUser.username);
-    const attendance = Math.round(recordAverage(record.attendance, visibleSubjects.map(s => s.id)));
+    const attSummaries = visibleSubjects.map(s => getSubjectClassesSummary(currentUser.username, s.id)).filter(st => st.hasData);
+    const attendance = attSummaries.length
+      ? Math.round(attSummaries.reduce((sum, st) => sum + st.overallPct, 0) / attSummaries.length)
+      : Math.round(recordAverage(record.attendance, visibleSubjects.map(s => s.id)));
     const assignmentCount = getStudentAssignments(currentUser.username).length;
     const noticeCount = getNoticeList().length;
-    return `<div class="welcome student-welcome">
+    const hasStudentAttData = attSummaries.length > 0;
+    const hasStudentMarksData = visibleSubjects.some(s => computeCieMarkSummary(record.marks[s.id], s.id).hasMarks);
+    const isGraduatedArchive = (String(currentUser.status || "active").trim().toLowerCase() || "active") === "graduated";
+    const statusBadgeText = isGraduatedArchive ? "Alumni Archive (Read-Only)" : "Active Enrollment";
+    const statusBadgeTitle = isGraduatedArchive ? "Academic Status: Graduated — Alumni Archive (Read-Only)" : "Academic Status: Active Enrollment";
+    return `${getStudentPlacementPendingBannerMarkup(currentUser)}<div class="welcome student-welcome">
       <div class="welcome-copy">
         <p class="eyebrow">Academic Overview • Student Portal</p>
         <h1>${escapeHtml(currentUser.name)}</h1>
-        <p class="welcome-meta">${escapeHtml(currentUser.course || "Bachelor of Computer Applications (BCA)")} • ${escapeHtml(currentUser.semester || "4th Semester")}${currentUser.division ? ` • ${escapeHtml(currentUser.division)}` : ""} • Academic Year: ${escapeHtml(window.activeInstitutionalAcademicYear || "Not configured")}</p>
+        <p class="welcome-meta">${escapeHtml(currentUser.course || "Bachelor of Computer Applications (BCA)")} • ${escapeHtml(stuPlacement.semester || "1st Semester")}${stuPlacement.division ? ` • ${escapeHtml(stuPlacement.division)}` : ""} • Academic Year: ${escapeHtml(window.activeInstitutionalAcademicYear || "Not configured")}</p>
       </div>
-      <div class="student-status-badge" title="Academic Status: Active Enrollment">
+      <div class="student-status-badge" title="${escapeAttr(statusBadgeTitle)}">
         <span class="status-indicator-dot" aria-hidden="true"></span>
-        <span class="status-indicator-text">Active Enrollment</span>
+        <span class="status-indicator-text">${escapeHtml(statusBadgeText)}</span>
       </div>
     </div>
-    <div class="stat-grid">
+    <div class="stat-grid stat-grid-4">
       <div class="stat" data-navigate="attendance" style="cursor: pointer;"><span>${renderIcon("book-open", 18)}</span><b>${visibleSubjects.length}</b><small>Enrolled Subjects</small></div>
       <div class="stat" data-navigate="attendance" style="cursor: pointer;"><span>${renderIcon("bar-chart-3", 18)}</span><b>${attendance}%</b><small>Average Attendance</small></div>
+      <div class="stat" data-navigate="assignments" style="cursor: pointer;"><span>${renderIcon("file-edit", 18)}</span><b>${assignmentCount}</b><small>Active Assignments</small></div>
       <div class="stat" data-navigate="notices" style="cursor: pointer;"><span>${renderIcon("megaphone", 18)}</span><b>${noticeCount}</b><small>Active Notices</small></div>
     </div>
+    <section class="panel cs-analytics-section" style="margin-top: 18px; margin-bottom: 20px;">
+      <div class="panel-head">
+        <div>
+          <h3>Academic Analytics Overview</h3>
+          <span class="panel-subtitle">Live Chart.js insights computed directly from your verified attendance and CIE records</span>
+        </div>
+        <span class="badge">Live Data</span>
+      </div>
+      <div class="dashboard-analytics-grid">
+        <div class="analytics-chart-card">
+          <div class="analytics-chart-head">
+            <div>
+              <h4>Attendance Overview</h4>
+              <p>Subject-wise percentage vs 75% mandatory threshold</p>
+            </div>
+            <span class="analytics-chart-pill">Attendance</span>
+          </div>
+          ${hasStudentAttData ? `
+            <div class="analytics-canvas-wrap">
+              <canvas id="studentDashboardAttChart" aria-label="Student subject-wise attendance percentage bar chart" role="img"></canvas>
+            </div>
+          ` : `
+            <div class="analytics-empty-state">
+              <div class="analytics-empty-icon" aria-hidden="true">${renderIcon("bar-chart-3", 22)}</div>
+              <strong>No Attendance Recorded Yet</strong>
+              <span>Once faculty record daily lectures, your subject-wise attendance overview will appear here automatically.</span>
+            </div>
+          `}
+        </div>
+        <div class="analytics-chart-card">
+          <div class="analytics-chart-head">
+            <div>
+              <h4>CIE Internal Performance</h4>
+              <p>Continuous internal evaluation scores posted by faculty</p>
+            </div>
+            <span class="analytics-chart-pill">CIE Marks</span>
+          </div>
+          ${hasStudentMarksData ? `
+            <div class="analytics-canvas-wrap">
+              <canvas id="studentDashboardMarksChart" aria-label="Student subject-wise CIE performance bar chart" role="img"></canvas>
+            </div>
+          ` : `
+            <div class="analytics-empty-state">
+              <div class="analytics-empty-icon" aria-hidden="true">${renderIcon("trending-up", 22)}</div>
+              <strong>Awaiting Marks</strong>
+              <span>Internal assessment charts populate automatically once your faculty post verified CIE marks.</span>
+            </div>
+          `}
+        </div>
+      </div>
+    </section>
     <section class="panel academic-services-panel" style="margin-top: 18px; margin-bottom: 22px;">
       <div class="panel-head">
         <div>
@@ -8239,7 +9407,8 @@ const pages = {
         <span class="badge">BCA • NEP Curriculum</span>
       </div>
       <div class="subject-grid">${visibleSubjects.map(s => {
-      const markValue = typeof record.marks[s.id] === "number" ? `${record.marks[s.id]}/100` : "--";
+      const cie = computeCieMarkSummary(record.marks[s.id], s.id);
+      const markValue = cie.hasMarks ? escapeHtml(cie.display) : "Awaiting Marks";
       return `<div class="subject-card">
         <div class="subject-card-lead">
           <span class="subject-code-badge">${escapeHtml(s.short)}</span>
@@ -8258,19 +9427,26 @@ const pages = {
   },
   profile() {
     if (currentUser.role === "student") {
+      const stuPlacement = getEffectiveStudentDisplayPlacement(currentUser);
       const course = currentUser.course || "Not Selected";
-      const year = currentUser.courseYear || "Not Selected";
-      const sem = currentUser.semester || "Not Selected";
-      const div = currentUser.division || "Not Selected";
+      const year = stuPlacement.courseYear || "Not Selected";
+      const sem = stuPlacement.semester || "Not Selected";
+      const div = stuPlacement.division || "Not Selected";
       const email = currentUser.email || "Not provided";
-      const isConfigured = Boolean(currentUser.courseYear && currentUser.semester && currentUser.division && currentUser.languageChoice);
+      const isConfigured = Boolean(stuPlacement.courseYear && stuPlacement.semester && stuPlacement.division && currentUser.languageChoice);
 
       const subtitleParts = [course, year, sem, div].filter(p => p !== "Not Selected");
       const subtitleText = subtitleParts.length ? subtitleParts.join(" • ") : "Profile setup pending";
       const profileStatus = getProfileStatusMessage();
       const statusMarkup = profileStatus ? `<p id="profileStatusMessage" class="message ${escapeAttr(profileStatus.type)}">${escapeHtml(profileStatus.message)}</p>` : "";
 
-      const setupBanner = !isConfigured ? `
+      const isGraduatedArchive = (String(currentUser.status || "active").trim().toLowerCase() || "active") === "graduated";
+      const archiveBanner = isGraduatedArchive ? `
+        <div class="profile-notice-banner" style="background:#fefce8; border:1px solid #fde047; color:#854d0e; padding:14px 18px; border-radius:16px; margin-bottom:20px; font-size:14px;">
+          <strong>${renderIcon("archive", 18)} Graduated — Alumni Archive (Read-Only):</strong> Your historical attendance, marks, assignments, and syllabi remain accessible in read-only mode. Profile modifications are disabled.
+        </div>` : "";
+
+      const setupBanner = (!isConfigured && !isGraduatedArchive) ? `
         <div class="profile-notice-banner" style="background:#eff6ff; border:1px solid #bfdbfe; color:#1e40af; padding:14px 18px; border-radius:16px; margin-bottom:20px; font-size:14px; display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
           <div><strong>${renderIcon("alert-triangle", 18)} Profile Setup Required:</strong> You haven't selected your academic details yet. Click <b>Edit Profile</b> to choose your Course Year, Semester, Division, and Language.</div>
           <button data-action="open-edit-profile" class="primary-btn" style="padding:6px 14px; font-size:13px;" type="button">Edit Profile Now</button>
@@ -8281,9 +9457,9 @@ const pages = {
       const labSubjects = allEnrolled.filter(s => s.name.toLowerCase().includes("lab") || s.id.toLowerCase().includes("lab"));
 
       const renderStudentSubjectTag = (s, isLab) => {
-        const bg = isLab ? "#e0f2fe" : "#eef2ff";
-        const color = isLab ? "#075985" : "#3730a3";
-        const border = isLab ? "#bae6fd" : "#c7d2fe";
+        const bg = isLab ? "#e0f2fe" : "#eff6ff";
+        const color = isLab ? "#075985" : "#102a56";
+        const border = isLab ? "#bae6fd" : "#bfdbfe";
         const icon = isLab ? "flask-conical" : "book-open";
         const creditsBadge = s.credits ? ` <span style="font-size:11px; opacity:0.85; font-weight:500;">(${escapeHtml(s.credits)} cr)</span>` : "";
         return `<span class="subject-tag ${isLab ? 'lab-tag' : 'theory-tag'}" style="background:${bg}; color:${color}; padding:6px 14px; border-radius:10px; font-size:13px; font-weight:600; border:1px solid ${border};">${renderIcon(icon, 16)} ${escapeHtml(s.name)}${creditsBadge}</span>`;
@@ -8302,6 +9478,8 @@ const pages = {
         : `<b style="color: #64748b; font-size: 14px; display: block;">${isConfigured ? "No practical lab subjects for this semester" : "Please select your semester in Edit Profile to view enrolled labs"}</b>`;
 
       return `<section class="panel profile">
+        ${archiveBanner}
+        ${getStudentPlacementPendingBannerMarkup(currentUser)}
         ${setupBanner}
         <div class="profile-head">
           <div class="profile-avatar-container">
@@ -8311,14 +9489,14 @@ const pages = {
             <h2>${escapeHtml(currentUser.name)} <span class="role-badge-chip">${renderIcon("graduation-cap", 18)} Student</span></h2>
             <p>${escapeHtml(subtitleText)}</p>
           </div>
-          <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+          ${isGraduatedArchive ? `<span class="status warn" style="padding:6px 12px;">Read-Only Archive</span>` : `<div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
             <button id="openStudentCredentialsBtn" class="primary-btn profile-edit-btn" type="button" style="width: auto !important; margin: 0; padding: 10px 18px;">
               <span>${renderIcon("pen-square", 18)} Edit Details</span>
             </button>
             <button id="openEditProfileBtn" class="secondary-btn profile-edit-btn" type="button" style="width: auto !important; margin: 0; padding: 10px 16px;">
               <span>${renderIcon("settings", 18)} Academic Setup</span>
             </button>
-          </div>
+          </div>`}
         </div>
         ${statusMarkup}
         <div class="profile-subhead">
@@ -8336,7 +9514,7 @@ const pages = {
           <div><small>Email Address</small><b>${escapeHtml(email)}</b></div>
           <div><small>Account Role</small><b>Student</b></div>
           <div style="grid-column: 1 / -1; background: #f8fafc; padding: 16px 20px; border-radius: 14px; border: 1px solid #e2e8f0; margin-top: 8px;">
-            <small style="color: #4f46e5; font-weight: 700; text-transform: uppercase; font-size: 11px; display: block; margin-bottom: 8px; letter-spacing: 0.5px;">${renderIcon("book-open", 18)} Enrolled Semester Subjects (${escapeHtml(sem)})</small>
+            <small style="color: #2563EB; font-weight: 700; text-transform: uppercase; font-size: 11px; display: block; margin-bottom: 8px; letter-spacing: 0.5px;">${renderIcon("book-open", 18)} Enrolled Semester Subjects (${escapeHtml(sem)})</small>
             ${theorySubjectsMarkup}
           </div>
           <div style="grid-column: 1 / -1; background: #f0f9ff; padding: 16px 20px; border-radius: 14px; border: 1px solid #bae6fd; margin-top: 8px;">
@@ -8352,7 +9530,7 @@ const pages = {
             <h3 style="display: flex; align-items: center; gap: 8px;">
               <span>${renderIcon("key-round", 18)}</span> Change Username, Password & Profile Info
             </h3>
-            <span class="badge" style="background: #eef2ff; color: #4338ca;">Credentials Manager</span>
+            <span class="badge" style="background: #EFF6FF; color: #102A56;">Credentials Manager</span>
           </div>
           <button type="button" id="closeStudentCredentialsBtn" class="secondary-btn" style="width: auto !important; margin: 0; padding: 6px 14px; font-size: 13px;">
             <span>✕ Close</span>
@@ -8439,7 +9617,7 @@ const pages = {
               <span style="font-size: 12px; color: #64748b;">(Optional — Leave blank to keep current password)</span>
             </div>
 
-            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px;">
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 16px;">
               <div>
                 <label for="studentCurrentPassword" style="display: block; font-size: 12.5px; font-weight: 700; color: #334155; margin-bottom: 6px;">
                   Current Password
@@ -8459,7 +9637,7 @@ const pages = {
                 </label>
                 <div class="password-wrap">
                   <span class="input-icon">${renderIcon("key", 18)}</span>
-                  <input id="studentNewPassword" type="password" placeholder="At least 6 characters" autocomplete="new-password">
+                  <input id="studentNewPassword" type="password" minlength="10" placeholder="At least 10 chars (letters & numbers)" autocomplete="new-password">
                   <button type="button" class="eye-btn student-eye-toggle" data-target="studentNewPassword" aria-label="Show password" title="Show password">
                     ${eyeOpenSVG}
                   </button>
@@ -8505,7 +9683,7 @@ const pages = {
             <img src="${escapeHtml(getProfilePicUrl(currentUser))}" alt="${escapeHtml(currentUser.name)}" class="profile-picture-img">
           </div>
           <div class="profile-main-info">
-            <h2>${escapeHtml(currentUser.name)} <span class="role-badge-chip" style="background:#f3e8ff; color:#7e22ce;">${renderIcon("graduation-cap", 18)} Faculty</span></h2>
+            <h2>${escapeHtml(currentUser.name)} <span class="role-badge-chip" style="background:#DBEAFE; color:#102A56;">${renderIcon("graduation-cap", 18)} Faculty</span></h2>
             <p>${escapeHtml(roleLabel(currentUser.role, currentUser.subject))}</p>
           </div>
           <button id="openFacultyCredentialsBtn" class="primary-btn profile-edit-btn" type="button" style="width: auto !important; margin: 0; padding: 10px 20px;">
@@ -8534,7 +9712,7 @@ const pages = {
             <h3 style="display: flex; align-items: center; gap: 8px;">
               <span>${renderIcon("key-round", 18)}</span> Change Username, Password & Profile Info
             </h3>
-            <span class="badge" style="background: #eef2ff; color: #4338ca;">Credentials Manager</span>
+            <span class="badge" style="background: #EFF6FF; color: #102A56;">Credentials Manager</span>
           </div>
           <button type="button" id="closeFacultyCredentialsBtn" class="secondary-btn" style="width: auto !important; margin: 0; padding: 6px 14px; font-size: 13px;">
             <span>✕ Close</span>
@@ -8542,26 +9720,26 @@ const pages = {
         </div>
 
         <form id="facultyProfileForm" class="admin-credentials-form" autocomplete="off">
-          <div id="facultyProfileFeedback" class="message" style="display: none; margin-bottom: 18px;"></div>
+          <div id="facultyProfileFeedback" class="message" role="alert" aria-live="polite" style="display: none; margin-bottom: 18px;"></div>
 
           <div class="credentials-photo-section" id="credentialsPhotoSection">
             <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; flex-wrap: wrap; gap: 8px;">
-              <label style="font-weight: 700; color: #1e293b; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; display: flex; align-items: center; gap: 6px; margin: 0;">
+              <span style="font-weight: 700; color: #1e293b; font-size: 13px; text-transform: uppercase; letter-spacing: 0.5px; display: flex; align-items: center; gap: 6px; margin: 0;">
                 <span>${renderIcon("camera", 18)}</span> Profile Picture
-              </label>
+              </span>
             </div>
 
             <div style="display: flex; align-items: center; gap: 20px; flex-wrap: wrap;">
               <div class="credentials-avatar-interactive" id="credentialsAvatarTrigger" title="Click to upload or change profile photo">
-                <img id="credentialsPreviewImg" src="${escapeHtml(getProfilePicUrl(currentUser))}" alt="Profile Picture" class="credentials-preview-img" style="border-color: #7c3aed;">
+                <img id="credentialsPreviewImg" src="${escapeHtml(getProfilePicUrl(currentUser))}" alt="Profile Picture" class="credentials-preview-img" style="border-color: #2563EB;">
                 <div class="avatar-hover-overlay">
                   <span>${renderIcon("camera", 18)}</span>
                   <small>Change</small>
                 </div>
-                <div class="avatar-badge-check" style="background: #7c3aed;" title="Active Profile Photo">✓</div>
+                <div class="avatar-badge-check" style="background: #2563EB;" title="Active Profile Photo">✓</div>
               </div>
 
-              <div style="display: flex; flex-direction: column; gap: 10px; flex: 1; min-width: 240px;">
+              <div style="display: flex; flex-direction: column; gap: 10px; flex: 1; min-width: min(100%, 220px);">
                 <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
                   <label for="credentialsPicInput" class="primary-btn" style="cursor: pointer; padding: 8px 16px; font-size: 12.5px; display: inline-flex; align-items: center; gap: 6px; width: fit-content; margin: 0; border-radius: 10px;">
                     <span>${renderIcon("folder", 18)} Upload Photo</span>
@@ -8578,7 +9756,7 @@ const pages = {
             </div>
           </div>
 
-          <div class="admin-form-row" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 18px; margin-bottom: 16px;">
+          <div class="admin-form-row" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 18px; margin-bottom: 16px;">
             <div>
               <label for="facultyProfileName" style="display: block; font-size: 13px; font-weight: 700; color: #334155; margin-bottom: 6px;">
                 Faculty Full Name <span style="color: #e11d48;">*</span>
@@ -8603,7 +9781,7 @@ const pages = {
             </div>
           </div>
 
-          <div class="admin-form-row" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 18px; margin-bottom: 20px;">
+          <div class="admin-form-row" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 18px; margin-bottom: 20px;">
             <div>
               <label for="facultyProfileEmail" style="display: block; font-size: 13px; font-weight: 700; color: #334155; margin-bottom: 6px;">
                 Faculty Email Address
@@ -8626,13 +9804,13 @@ const pages = {
 
             <div>
               <label for="facultyProfileDivision" style="display: block; font-size: 13px; font-weight: 700; color: #334155; margin-bottom: 6px;">
-                Assigned Division
+                Assigned Division <small style="color:#64748b; font-weight:600;">(Admin Managed)</small>
               </label>
               <div class="input-wrap">
-                <select id="facultyProfileDivision" style="padding:10px 14px; border-radius:10px; border:1px solid #cbd5e1; font-weight:600; width:100%;">
-                  ${renderFacultyDivisionSelectOptions(currentUser.division || "Both Divisions")}
-                </select>
+                <span class="input-icon">${renderIcon("layers", 18)}</span>
+                <input id="facultyProfileDivision" type="text" value="${escapeAttr(currentUser.division || "Both Divisions")}" disabled readonly aria-readonly="true" style="background:#f8fafc; color:#475569; cursor:not-allowed;">
               </div>
+              <small style="display:block; margin-top:4px; color:#64748b; font-size:11.5px;">Official division and subject allocations are managed by the Administrator.</small>
             </div>
           </div>
 
@@ -8644,7 +9822,7 @@ const pages = {
               <span style="font-size: 12px; color: #64748b;">(Optional — Leave blank to keep existing password)</span>
             </div>
 
-            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px;">
+            <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 210px), 1fr)); gap: 16px;">
               <div>
                 <label for="facultyCurrentPassword" style="display: block; font-size: 12.5px; font-weight: 700; color: #334155; margin-bottom: 6px; min-height: 18px;">
                   Current Password
@@ -8664,7 +9842,7 @@ const pages = {
                 </label>
                 <div class="password-wrap">
                   <span class="input-icon">${renderIcon("key", 18)}</span>
-                  <input id="facultyNewPassword" type="password" placeholder="At least 6 characters" autocomplete="new-password">
+                  <input id="facultyNewPassword" type="password" minlength="10" placeholder="At least 10 chars (letters & numbers)" autocomplete="new-password">
                   <button type="button" class="eye-btn faculty-eye-toggle" data-target="facultyNewPassword" aria-label="Show password" title="Show password">
                     ${eyeOpenSVG}
                   </button>
@@ -8687,7 +9865,7 @@ const pages = {
           </div>
 
           <div style="display: flex; align-items: center; justify-content: flex-start; gap: 14px; flex-wrap: wrap;">
-            <button id="facultySaveProfileBtn" type="submit" class="primary-btn" style="width: auto !important; min-width: 220px; padding: 12px 28px; font-size: 14px; font-weight: 700; margin: 0;">
+            <button id="facultySaveProfileBtn" type="submit" class="primary-btn" style="width: auto !important; min-width: min(100%, 220px); padding: 12px 28px; font-size: 14px; font-weight: 700; margin: 0;">
               <span>${renderIcon("save", 18)} Update Profile & Credentials</span>
             </button>
             <button type="button" class="secondary-btn" id="facultyCancelBtn" style="margin: 0; padding: 10px 18px;">
@@ -8713,10 +9891,10 @@ const pages = {
         <div class="profile-main-info">
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
             <h2 style="font-size: 24px; font-weight: 800; color: #1e293b; margin: 0;">${escapeHtml(adminName)}</h2>
-            <span class="badge" style="background: linear-gradient(135deg, #e0e7ff, #ede9fe); color: #4338ca; border: 1px solid #c7d2fe; font-weight: 700; padding: 4px 10px; border-radius: 999px; font-size: 12px;">${renderIcon("shield", 18)} Super Administrator</span>
+            <span class="badge" style="background: linear-gradient(135deg, #DBEAFE, #EFF6FF); color: #102A56; border: 1px solid #BFDBFE; font-weight: 700; padding: 4px 10px; border-radius: 999px; font-size: 12px;">${renderIcon("shield", 18)} Super Administrator</span>
           </div>
           <p style="margin: 6px 0 0; color: #64748b; font-size: 14px;">
-            Account ID: <code style="background: #f1f5f9; padding: 2px 6px; border-radius: 6px; font-weight: 700; color: #334155;">${escapeHtml(adminId)}</code> • Username: <code style="background: #f1f5f9; padding: 2px 6px; border-radius: 6px; font-weight: 700; color: #4f46e5;">@${escapeHtml(adminUsername)}</code> • Full Access Level
+            Account ID: <code style="background: #f1f5f9; padding: 2px 6px; border-radius: 6px; font-weight: 700; color: #334155;">${escapeHtml(adminId)}</code> • Username: <code style="background: #EFF6FF; padding: 2px 6px; border-radius: 6px; font-weight: 700; color: #2563EB;">@${escapeHtml(adminUsername)}</code> • Full Access Level
           </p>
         </div>
         <button id="openAdminCredentialsBtn" class="primary-btn profile-edit-btn" type="button" style="width: auto !important; margin: 0; padding: 10px 20px;">
@@ -8736,7 +9914,7 @@ const pages = {
         </div>
         <div class="admin-detail-box">
           <small style="color: #64748b; font-weight: 600;">Username</small>
-          <b id="adminDisplayUsername" style="font-size: 15px; color: #4f46e5;">@${escapeHtml(adminUsername)}</b>
+          <b id="adminDisplayUsername" style="font-size: 15px; color: #2563EB;">@${escapeHtml(adminUsername)}</b>
         </div>
         <div class="admin-detail-box">
           <small style="color: #64748b; font-weight: 600;">Email Address</small>
@@ -8755,7 +9933,7 @@ const pages = {
           <h3 style="display: flex; align-items: center; gap: 8px;">
             <span>${renderIcon("key-round", 18)}</span> Change Username, Password & Profile Info
           </h3>
-          <span class="badge" style="background: #eef2ff; color: #4338ca;">Credentials Manager</span>
+          <span class="badge" style="background: #EFF6FF; color: #102A56;">Credentials Manager</span>
         </div>
         <button type="button" id="closeAdminCredentialsBtn" class="secondary-btn" style="width: auto !important; margin: 0; padding: 6px 14px; font-size: 13px;">
           <span>✕ Close</span>
@@ -8774,12 +9952,12 @@ const pages = {
 
           <div style="display: flex; align-items: center; gap: 20px; flex-wrap: wrap;">
             <div class="credentials-avatar-interactive" id="credentialsAvatarTrigger" title="Click to upload or change profile photo">
-              <img id="credentialsPreviewImg" src="${escapeHtml(getProfilePicUrl(currentUser))}" alt="Profile Picture" class="credentials-preview-img" style="border-color: #4f46e5;">
+              <img id="credentialsPreviewImg" src="${escapeHtml(getProfilePicUrl(currentUser))}" alt="Profile Picture" class="credentials-preview-img" style="border-color: #2563EB;">
               <div class="avatar-hover-overlay">
                 <span>${renderIcon("camera", 18)}</span>
                 <small>Change</small>
               </div>
-              <div class="avatar-badge-check" style="background: #4f46e5;" title="Active Profile Photo">✓</div>
+              <div class="avatar-badge-check" style="background: #2563EB;" title="Active Profile Photo">✓</div>
             </div>
 
             <div style="display: flex; flex-direction: column; gap: 10px; flex: 1; min-width: 240px;">
@@ -8859,7 +10037,7 @@ const pages = {
               </label>
               <div class="password-wrap">
                 <span class="input-icon">${renderIcon("key", 18)}</span>
-                <input id="adminNewPassword" type="password" placeholder="At least 6 characters" autocomplete="new-password">
+                <input id="adminNewPassword" type="password" minlength="10" placeholder="At least 10 chars (letters & numbers)" autocomplete="new-password">
                 <button type="button" class="eye-btn admin-eye-toggle" data-target="adminNewPassword" aria-label="Show password" title="Show password">
                   ${eyeOpenSVG}
                 </button>
@@ -8912,6 +10090,7 @@ const pages = {
 
       const facultySem = getSemesterForSubject(currentUser.subject);
       const facultyYear = getCourseYearForSemester(facultySem);
+      const activeOpsYear = getActiveOperationalAcademicYear();
 
       attendanceFilterSemester = facultySem;
       attendanceFilterCourseYear = facultyYear;
@@ -8919,17 +10098,19 @@ const pages = {
       // Filter students matching faculty subject's semester, courseYear and assigned division
       const allSubjectStudents = getStudentsForSubject(currentUser.subject, activeClassDivision);
       const filteredStudents = allSubjectStudents.filter(s => {
-        const studentDiv = s.division || "Div A";
-        return !attendanceFilterDivision || studentDiv === attendanceFilterDivision;
+        const authPlacement = getAuthoritativeStudentPlacement(s);
+        const studentDiv = authPlacement ? authPlacement.division : "";
+        return studentDiv && (!attendanceFilterDivision || studentDiv === attendanceFilterDivision);
       });
 
-      // Find existing daily log for date + class + subject
+      // Find existing daily log for date + class + subject + operational academic year
       const existingLog = (ACADEMIC.dailyAttendance || []).find(entry =>
         entry.subject === currentUser.subject &&
         entry.isoDate === attendanceFilterDate &&
         entry.division === attendanceFilterDivision &&
         entry.semester === attendanceFilterSemester &&
-        entry.courseYear === attendanceFilterCourseYear
+        (!entry.courseYear || entry.courseYear === attendanceFilterCourseYear) &&
+        (!activeOpsYear || !entry.academicYear || entry.academicYear === activeOpsYear)
       );
 
       // Sync activeAttendanceMap (defaults to unselected "")
@@ -8949,41 +10130,50 @@ const pages = {
         else unmarkedCount++;
       });
 
-      // Get stored logs for this subject
+      // Get stored logs for this subject scoped to active operational academic year & authorized division
       const subjectLogs = (ACADEMIC.dailyAttendance || [])
-        .filter(entry => entry.subject === currentUser.subject)
+        .filter(entry => {
+          if (!entry || entry.subject !== currentUser.subject) return false;
+          if (activeOpsYear && entry.academicYear && entry.academicYear !== activeOpsYear) return false;
+          if (!isBothDivisions && entry.division && entry.division !== activeClassDivision) return false;
+          if (facultySem && entry.semester && entry.semester !== facultySem) return false;
+          return true;
+        })
         .sort((a, b) => (b.isoDate || "").localeCompare(a.isoDate || ""));
 
       const historyRows = subjectLogs.map(log => {
         const total = Object.keys(log.records || {}).length;
         const presents = Object.values(log.records || {}).filter(val => val === "P").length;
         const absents = total - presents;
+        const logSem = log.semester || facultySem || getSemesterForSubject(log.subject) || "1st Semester";
+        const logCourseYear = log.courseYear || getCourseYearForSemester(logSem) || facultyYear || "1st Year";
+        const logDiv = log.division || (!isBothDivisions ? activeClassDivision : "Div A");
         return `
           <tr>
             <td><strong class="date-highlight">${escapeHtml(log.date || formatDateDDMMYY(log.isoDate))}</strong></td>
-            <td><span class="chip-sm">${escapeHtml(log.courseYear || "2nd Year")} • ${escapeHtml(log.semester || "3rd Sem")} • ${escapeHtml(log.division || "Sec A")}</span></td>
+            <td><span class="chip-sm">${escapeHtml(logCourseYear)} • ${escapeHtml(logSem)} • ${escapeHtml(logDiv)}</span></td>
             <td><span class="badge-p">${presents} P</span> <span class="badge-a">${absents} A</span></td>
             <td>
               <div class="action-buttons-wrap">
                 <button type="button" class="btn-sm edit-log-btn" 
                   data-date="${escapeHtml(log.isoDate)}" 
-                  data-div="${escapeHtml(log.division)}" 
-                  data-sem="${escapeHtml(log.semester)}" 
-                  data-year="${escapeHtml(log.courseYear)}">
+                  data-div="${escapeHtml(logDiv)}" 
+                  data-sem="${escapeHtml(logSem)}" 
+                  data-year="${escapeHtml(logCourseYear)}">
                   ${renderIcon("pen-square", 18)} Edit
                 </button>
                 <button type="button" class="btn-sm load-log-btn" 
                   data-date="${escapeHtml(log.isoDate)}" 
-                  data-div="${escapeHtml(log.division)}" 
-                  data-sem="${escapeHtml(log.semester)}" 
-                  data-year="${escapeHtml(log.courseYear)}">
+                  data-div="${escapeHtml(logDiv)}" 
+                  data-sem="${escapeHtml(logSem)}" 
+                  data-year="${escapeHtml(logCourseYear)}">
                   ${renderIcon("download", 18)} Load
                 </button>
                 <button type="button" class="btn-sm delete-log-btn" 
                   data-date="${escapeHtml(log.isoDate)}" 
-                  data-div="${escapeHtml(log.division)}" 
-                  data-sem="${escapeHtml(log.semester)}" 
-                  data-year="${escapeHtml(log.courseYear)}">
+                  data-div="${escapeHtml(logDiv)}" 
+                  data-sem="${escapeHtml(logSem)}" 
+                  data-year="${escapeHtml(logCourseYear)}">
                   ${renderIcon("trash-2", 18)} Delete
                 </button>
               </div>
@@ -9045,7 +10235,7 @@ const pages = {
                 <span>${renderIcon("rotate-cw", 18)} Reset Details</span>
               </button>
             </div>
-            <p id="attFilterErrorMsg" class="message error" style="display:none; grid-column:1/-1; margin-top:6px;"></p>
+            <p id="attFilterErrorMsg" class="message error" role="alert" aria-live="polite" style="display:none; grid-column:1/-1; margin-top:6px;"></p>
             ${attendanceSaveSuccessMessage ? `
               <p id="attFilterSuccessMsg" class="message success" style="grid-column:1/-1; margin-top:6px;">${escapeHtml(attendanceSaveSuccessMessage)}</p>
             ` : ''}
@@ -9096,12 +10286,16 @@ const pages = {
                     ${filteredStudents.map((s, idx) => {
         const status = activeAttendanceMap[s.username] || "";
         const rowClass = status === "P" ? "att-row-present" : (status === "A" ? "att-row-absent" : "att-row-unmarked");
+        const rowPlacement = getAuthoritativeStudentPlacement(s);
+        const stuSem = (rowPlacement && rowPlacement.semester) || s.semester || facultySem || "1st Semester";
+        const stuCourseYr = (rowPlacement && rowPlacement.courseYear) || s.courseYear || getCourseYearForSemester(stuSem) || facultyYear || "1st Year";
+        const stuDiv = (rowPlacement && rowPlacement.division) || s.division || attendanceFilterDivision || "Div A";
         return `
                         <tr data-username="${escapeHtml(s.username)}" class="att-student-row ${rowClass}">
                           <td>${idx + 1}</td>
                           <td><strong class="student-name">${escapeHtml(s.name)}</strong></td>
                           <td><code class="uucms-code">${escapeHtml(s.username)}</code></td>
-                          <td><span class="chip-sm">${escapeHtml(s.courseYear || "2nd Year")} • ${escapeHtml(s.semester || "3rd Sem")} • ${escapeHtml(s.division || "Sec A")}</span></td>
+                          <td><span class="chip-sm">${escapeHtml(stuCourseYr)} • ${escapeHtml(stuSem)} • ${escapeHtml(stuDiv)}</span></td>
                           <td style="text-align:center;">
                             <div class="pa-toggle-group" role="group" aria-label="Attendance selection for ${escapeHtml(s.name)}">
                               <button type="button" class="btn-pa btn-p ${status === "P" ? "active" : ""}" ${isAttendanceReadOnly ? 'disabled style="pointer-events:none; opacity:0.85;"' : ''} data-username="${escapeHtml(s.username)}" data-status="P" title="Mark Present" aria-label="Mark ${escapeHtml(s.name)} Present">P</button>
@@ -9127,7 +10321,7 @@ const pages = {
                     <span>${renderIcon("save", 18)} Save Daily Attendance (${escapeHtml(displayDate)})</span>
                     <span class="arrow">→</span>
                   </button>
-                  <p id="attSaveMessage" class="message" style="margin:0;"></p>
+                  <p id="attSaveMessage" class="message" role="status" aria-live="polite" style="margin:0;"></p>
                 </div>
               ` : ''}
             ` : `
@@ -9186,11 +10380,20 @@ const pages = {
     const studentSubjects = getSubjectsForStudent(currentUser);
     const ids = studentSubjects.map(s => s.id);
     const studentUser = currentUser;
+    const stuPlacement = getEffectiveStudentDisplayPlacement(studentUser);
+    const activeAttYear = typeof getActiveOperationalAcademicYear === "function" ? getActiveOperationalAcademicYear() : "";
+    const targetAttYear = activeAttYear || stuPlacement.academicYear || "";
+    const targetAttSemNorm = stuPlacement.semester ? String(stuPlacement.semester).trim().toLowerCase().replace(/[\s_-]+/g, "") : "";
 
-    // Group student's daily attendance records by date
+    // Group student's daily attendance records by date scoped to active year & semester
     const dailyLogsByDate = {};
     (ACADEMIC.dailyAttendance || []).forEach(log => {
-      if (log.records && log.records[studentUser.username] !== undefined) {
+      if (!log || !log.records || typeof log.records !== "object") return;
+      const logYear = String(log.academicYear || "").trim();
+      if (targetAttYear && logYear && logYear !== targetAttYear) return;
+      if (targetAttSemNorm && log.semester && String(log.semester).trim().toLowerCase().replace(/[\s_-]+/g, "") !== targetAttSemNorm) return;
+      const recKey = Object.keys(log.records).find(k => String(k).toLowerCase() === String(studentUser.username || "").toLowerCase());
+      if (recKey && log.records[recKey] !== undefined) {
         const dateKey = log.isoDate || log.date || "unknown";
         if (!dailyLogsByDate[dateKey]) {
           dailyLogsByDate[dateKey] = {
@@ -9200,7 +10403,7 @@ const pages = {
           };
         }
         const subj = subjectById(log.subject) || { name: log.subject || "Subject", icon: "" };
-        const status = log.records[studentUser.username];
+        const status = log.records[recKey];
         dailyLogsByDate[dateKey].entries.push({
           subjectId: log.subject,
           subjectName: subj.name,
@@ -9265,6 +10468,7 @@ const pages = {
     }).join("");
 
     return `
+      ${getStudentPlacementPendingBannerMarkup(currentUser)}
       <section class="panel">
         <div class="panel-head">
           <div>
@@ -9311,16 +10515,21 @@ const pages = {
               ${ids.map(id => {
                 const s = subjectById(id);
                 const stats = getSubjectClassesSummary(currentUser.username, id);
-                const hasConducted = stats.hasData && stats.classesTaken > 0;
+                const hasConducted = stats.hasData && stats.hasSessionCount && stats.classesTaken > 0;
+                const isLegacyPctOnly = stats.hasData && !stats.hasSessionCount;
 
                 let statusBadge = "";
                 let marginText = "";
                 let pctBadge = "";
 
-                if (!hasConducted) {
+                if (!stats.hasData) {
                   pctBadge = `<span class="chip-sm" style="background:#f1f5f9; color:#94a3b8; font-weight:600;">—</span>`;
                   statusBadge = `<span class="attendance-status-chip status-neutral">Classes not commenced</span>`;
                   marginText = `<span style="color:#94a3b8; font-size:12px;">No sessions logged</span>`;
+                } else if (isLegacyPctOnly) {
+                  pctBadge = `<div class="att-circle-badge ${stats.overallPct >= 75 ? 'good' : 'warn'}">${stats.overallPct}%</div>`;
+                  statusBadge = `<span class="attendance-status-chip ${stats.overallPct >= 75 ? 'status-eligible' : 'status-warning'}">${stats.overallPct >= 75 ? '✓ Eligible' : '⚠ Below 75%'}</span>`;
+                  marginText = `<span style="color:#64748b; font-size:12px;">Session count unavailable</span>`;
                 } else if (stats.overallPct >= 75) {
                   pctBadge = `<div class="att-circle-badge good">${stats.overallPct}%</div>`;
                   statusBadge = `<span class="attendance-status-chip status-eligible">✓ Eligible</span>`;
@@ -9343,8 +10552,8 @@ const pages = {
                         <small style="color:#64748b; font-size:11.5px;">${escapeHtml(s.short)} • ${escapeHtml(s.credits || 3)} Credits</small>
                       </div>
                     </td>
-                    <td style="text-align:center; font-weight:700; color:#334155; font-size:14px;">${stats.classesTaken}</td>
-                    <td style="text-align:center; font-weight:700; color:#334155; font-size:14px;">${stats.classesAttended}</td>
+                    <td style="text-align:center; font-weight:700; color:#334155; font-size:14px;">${stats.classesTaken !== null ? stats.classesTaken : '<span style="color:#64748b; font-size:12px; font-weight:600;">Unavailable</span>'}</td>
+                    <td style="text-align:center; font-weight:700; color:#334155; font-size:14px;">${stats.classesAttended !== null ? stats.classesAttended : '<span style="color:#64748b; font-size:12px; font-weight:600;">Unavailable</span>'}</td>
                     <td style="text-align:center; vertical-align:middle;">${pctBadge}</td>
                     <td style="text-align:center; vertical-align:middle;">${statusBadge}</td>
                     <td style="text-align:center; vertical-align:middle;">${marginText}</td>
@@ -9405,10 +10614,6 @@ const pages = {
       const maxI1 = config.maxInternal1 || 20;
       const maxI2 = config.maxInternal2 || 20;
       const maxTotal = maxI1 + maxI2 + 10;
-
-      const studentOptions = filteredStudents.length
-        ? `<option value="" selected>-- Select Student --</option>` + filteredStudents.map(s => `<option value="${escapeHtml(s.username)}">${escapeHtml(s.name)} (${escapeHtml(s.username)}) - ${escapeHtml(s.division || 'Sec A')}</option>`).join("")
-        : `<option value="">No students available in ${escapeHtml(facultySem)}</option>`;
 
       const rows = filteredStudents.map((s, idx) => {
         const record = getStudentRecord(s.username);
@@ -9500,22 +10705,22 @@ const pages = {
           </div>
           <form id="maxMarksConfigForm" style="display:flex; gap:16px; align-items:flex-end; flex-wrap:wrap; background:#f8fafc; padding:14px 18px; border-radius:10px; border:1px solid #e2e8f0; margin-bottom:16px;">
             <div>
-              <label style="font-size:12px; font-weight:700; color:#475569; display:block; margin-bottom:4px;">1st Internal Max Marks</label>
+              <label for="maxInternal1Select" style="font-size:12px; font-weight:700; color:#475569; display:block; margin-bottom:4px;">1st Internal Max Marks</label>
               <select id="maxInternal1Select" class="filter-select" style="width:140px;">
                 <option value="20" ${maxI1 === 20 ? "selected" : ""}>Out of 20</option>
                 <option value="40" ${maxI1 === 40 ? "selected" : ""}>Out of 40</option>
               </select>
             </div>
             <div>
-              <label style="font-size:12px; font-weight:700; color:#475569; display:block; margin-bottom:4px;">2nd Internal Max Marks</label>
+              <label for="maxInternal2Select" style="font-size:12px; font-weight:700; color:#475569; display:block; margin-bottom:4px;">2nd Internal Max Marks</label>
               <select id="maxInternal2Select" class="filter-select" style="width:140px;">
                 <option value="20" ${maxI2 === 20 ? "selected" : ""}>Out of 20</option>
                 <option value="40" ${maxI2 === 40 ? "selected" : ""}>Out of 40</option>
               </select>
             </div>
             <div>
-              <label style="font-size:12px; font-weight:700; color:#475569; display:block; margin-bottom:4px;">Assignment Max Marks</label>
-              <input type="text" value="Out of 10 (Fixed)" disabled class="filter-select" style="width:150px; background:#f1f5f9; cursor:not-allowed;">
+              <label for="maxAssignmentDisplay" style="font-size:12px; font-weight:700; color:#475569; display:block; margin-bottom:4px;">Assignment Max Marks</label>
+              <input id="maxAssignmentDisplay" type="text" value="Out of 10 (Fixed)" disabled class="filter-select" style="width:150px; background:#f1f5f9; cursor:not-allowed;">
             </div>
             <div>
               <button type="submit" class="secondary-btn" style="padding:10px 18px; font-size:13px; font-weight:700;">${renderIcon("settings", 18)} Update Max Marks</button>
@@ -9535,8 +10740,7 @@ const pages = {
                   <label for="marksDivisionFilter" style="font-size:12px; font-weight:700; color:#475569;">Division:</label>
                   <select id="marksDivisionFilter" class="filter-select" style="width:130px; padding:4px 8px; font-size:12px;">
                     <option value="All Divisions" ${currentMarksDiv === "All Divisions" ? "selected" : ""}>All Divisions</option>
-                    <option value="Div A" ${currentMarksDiv === "Div A" ? "selected" : ""}>Div A</option>
-                    <option value="Div B" ${currentMarksDiv === "Div B" ? "selected" : ""}>Div B</option>
+                    ${getFacultyAllowedDivisionsForSubject(currentUser, currentUser.subject, facultyYear).divisions.map(d => `<option value="${escapeAttr(d)}" ${currentMarksDiv === d ? "selected" : ""}>${escapeHtml(d)}</option>`).join("")}
                   </select>
                 </div>
               ` : `
@@ -9575,7 +10779,7 @@ const pages = {
               </div>
               <div style="margin-top:14px; display:flex; gap:12px; align-items:center;">
                 <button class="primary-btn" type="submit"><span>${renderIcon("save", 18)} Save Marks Batch</span><span class="arrow">→</span></button>
-                <p id="marksBatchMessage" class="message"></p>
+                <p id="marksBatchMessage" class="message" role="status" aria-live="polite"></p>
               </div>
             </form>
           ` : `
@@ -9590,28 +10794,12 @@ const pages = {
     // Student View
     const record = getStudentRecord(currentUser.username);
     const studentSubjects = getSubjectsForStudent(currentUser);
+    const stuPlacement = getEffectiveStudentDisplayPlacement(currentUser);
 
     const studentRows = studentSubjects.map((s, idx) => {
       const m = record.marks[s.id];
-      const cfg = getSubjectMarksConfig(s.id);
-      const m1Max = (m && typeof m.maxInternal1 === "number") ? m.maxInternal1 : (cfg.maxInternal1 || 20);
-      const m2Max = (m && typeof m.maxInternal2 === "number") ? m.maxInternal2 : (cfg.maxInternal2 || 20);
-      const assignMax = 10;
-      const totMax = m1Max + m2Max + assignMax;
-
-      let i1Val = null;
-      let i2Val = null;
-      let assignVal = null;
-      let hasMarks = false;
-
-      if (m && typeof m === "object") {
-        if (typeof m.internal1 === "number") { i1Val = m.internal1; hasMarks = true; }
-        if (typeof m.internal2 === "number") { i2Val = m.internal2; hasMarks = true; }
-        if (typeof m.assignment === "number") { assignVal = m.assignment; hasMarks = true; }
-      } else if (typeof m === "number") {
-        i1Val = m;
-        hasMarks = true;
-      }
+      const cie = computeCieMarkSummary(m, s.id);
+      const { i1Val, i2Val, assignVal, m1Max, m2Max, assignMax, totMax, hasMarks, total: tot, pct } = cie;
 
       const i1Text = i1Val !== null ? `${i1Val} / ${m1Max}` : `<span class="marks-pending">Not posted</span>`;
       const i2Text = i2Val !== null ? `${i2Val} / ${m2Max}` : `<span class="marks-pending">Not posted</span>`;
@@ -9621,8 +10809,6 @@ const pages = {
       let tierBadge = `<span class="badge" style="background:#f8fafc; color:#64748b; border:1px solid #e2e8f0;">Awaiting Marks</span>`;
 
       if (hasMarks) {
-        const tot = (i1Val || 0) + (i2Val || 0) + (assignVal || 0);
-        const pct = Math.round((tot / totMax) * 100);
         totalMarkup = `<strong style="font-size:14px; color:#0A2540;">${tot}</strong> <span style="color:#64748b; font-size:12px;">/ ${totMax}</span>`;
 
         if (pct >= 85) {
@@ -9655,17 +10841,18 @@ const pages = {
     }).join("");
 
     return `
+      ${getStudentPlacementPendingBannerMarkup(currentUser)}
       <section class="panel">
         <div class="panel-head">
           <div>
             <h3>Academic Marks Statement</h3>
-            <small style="color:#64748b;">Continuous Internal Evaluation (CIE) Ledger • ${escapeHtml(currentUser.semester || '1st Semester')} (${escapeHtml(currentUser.division || 'Div A')})</small>
+            <small style="color:#64748b;">Continuous Internal Evaluation (CIE) Ledger • ${escapeHtml(stuPlacement.semester || '1st Semester')} (${escapeHtml(stuPlacement.division || 'Div A')})</small>
           </div>
           <div style="display:flex; gap:10px; align-items:center;">
             <button type="button" class="ai-analysis-btn ai-analysis-btn-sm" data-action="open-ai-analysis" data-username="${encodeURIComponent(currentUser.username)}" data-analysis-type="marks">
               <span>${renderIcon("trending-up", 18)} AI Marks Analysis</span>
             </button>
-            <span class="badge" style="background:#e0f2fe; color:#0369a1; font-weight:700;">${escapeHtml(currentUser.division || 'Div A')} • Student Statement</span>
+            <span class="badge" style="background:#e0f2fe; color:#0369a1; font-weight:700;">${escapeHtml(stuPlacement.division || 'Div A')} • Student Statement</span>
           </div>
         </div>
 
@@ -9729,12 +10916,15 @@ const pages = {
 
       const facultySem = getSemesterForSubject(currentUser.subject);
       const facultyYear = getCourseYearForSemester(facultySem);
+      const asgnAllowedMeta = getFacultyAllowedDivisionsForSubject(currentUser, currentUser.subject, facultyYear);
+      const canSelectAssignDiv = asgnAllowedMeta.divisions.length > 1;
+      const defaultAssignTargetDiv = asgnAllowedMeta.isUniversal ? "All Divisions" : (asgnAllowedMeta.divisions[0] || activeClassDivision || "");
 
       return `<section class="panel">
         <div class="panel-head" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
           <div>
             <h3 style="margin:0;">Assignments</h3>
-            <small style="color:#64748b; font-weight:600;">Active Class: <strong>${escapeHtml(subjectObj.name)}</strong> • ${escapeHtml(facultySem)} (${escapeHtml(facultyYear)}) • Assigned: <strong>${escapeHtml(activeClassDivision || 'All Divisions')}</strong></small>
+            <small style="color:#64748b; font-weight:600;">Active Class: <strong>${escapeHtml(subjectObj.name)}</strong> • ${escapeHtml(facultySem)} (${escapeHtml(facultyYear)}) • Assigned: <strong>${escapeHtml(activeClassDivision || 'Assigned Divisions')}</strong></small>
           </div>
           <div style="display:flex; align-items:center; gap:10px;">
             <span class="badge" style="background:#eef2ff; color:#4338ca; border:1px solid #c7d2fe; font-weight:700; padding:6px 12px;">Active Class: ${escapeHtml(subjectObj.name)} — ${escapeHtml(facultySem)} (${escapeHtml(facultyYear)})</span>
@@ -9745,47 +10935,62 @@ const pages = {
         <input type="hidden" id="assignmentTargetSubject" value="${escapeHtml(currentUser.subject)}">
 
         <div style="margin-bottom:4px;">
-          <label style="display:block; margin-bottom:6px; font-weight:700; color:#334155; font-size:13px;">Assignment Title</label>
+          ${canSelectAssignDiv ? `
+            <label for="assignmentTargetDivision" style="display:block; margin-bottom:6px; font-weight:700; color:#334155; font-size:13px;">Target Division (${escapeHtml(facultyYear)})</label>
+            <div class="input-wrap">
+              <select id="assignmentTargetDivision" class="filter-select" style="width:100%; padding:8px 12px; font-size:13px; font-weight:600;">
+                ${asgnAllowedMeta.isUniversal ? `<option value="All Divisions">All Assigned Divisions (${escapeHtml(asgnAllowedMeta.divisions.join(" & "))})</option>` : ''}
+                ${asgnAllowedMeta.divisions.map(d => `<option value="${escapeAttr(d)}">${escapeHtml(d)}</option>`).join("")}
+              </select>
+            </div>
+          ` : `
+            <span style="display:block; margin-bottom:6px; font-weight:700; color:#334155; font-size:13px;">Target Division (${escapeHtml(facultyYear)})</span>
+            <input type="hidden" id="assignmentTargetDivision" value="${escapeAttr(defaultAssignTargetDiv)}">
+            <div class="badge" style="background:#e0f2fe; color:#0369a1; font-weight:700; padding:6px 12px;">Scoped to ${escapeHtml(defaultAssignTargetDiv || "No Division Assigned")}</div>
+          `}
+        </div>
+
+        <div style="margin-bottom:4px;">
+          <label for="assignmentTitle" style="display:block; margin-bottom:6px; font-weight:700; color:#334155; font-size:13px;">Assignment Title</label>
           <div class="input-wrap"><input id="assignmentTitle" type="text" required placeholder="Enter assignment title (e.g. Unit 1 Assignment)"></div>
         </div>
 
         <div style="margin-bottom:4px;">
-          <label style="display:block; margin-bottom:6px; font-weight:700; color:#334155; font-size:13px;">Details / Description (Text)</label>
+          <label for="assignmentDescription" style="display:block; margin-bottom:6px; font-weight:700; color:#334155; font-size:13px;">Details / Description (Text)</label>
           <div class="input-wrap"><textarea id="assignmentDescription" rows="3" placeholder="Enter assignment instructions, guidelines, or questions..." style="width: 100%; height: 97px; resize: vertical;"></textarea></div>
         </div>
 
         <div style="margin-bottom:4px;">
-          <label style="display:block; margin-bottom:6px; font-weight:700; color:#334155; font-size:13px;">Attach Document File (Optional)</label>
-          <div class="input-wrap"><input id="assignmentDocFile" type="file" accept=".pdf,.doc,.docx,.ppt,.pptx,.txt,.png,.jpg,.jpeg,.zip" style="padding:6px; font-size:13px;"></div>
+          <label for="assignmentDocFile" style="display:block; margin-bottom:6px; font-weight:700; color:#334155; font-size:13px;">Attach Document File (Optional — PDF, PNG, JPG, JPEG, WEBP, max 2 MB)</label>
+          <div class="input-wrap"><input id="assignmentDocFile" type="file" accept="${escapeAttr(CLIENT_SUPPORTED_ATTACHMENT_ACCEPT)}" style="padding:6px; font-size:13px;"></div>
         </div>
 
         <div style="margin-bottom:4px;">
-          <label style="display:block; margin-bottom:6px; font-weight:700; color:#334155; font-size:13px;">Submission Date</label>
+          <label for="assignmentDue" style="display:block; margin-bottom:6px; font-weight:700; color:#334155; font-size:13px;">Submission Date</label>
           <div class="input-wrap"><input id="assignmentDue" type="date" required></div>
         </div>
 
         <div style="margin-top:6px;">
           <button class="primary-btn" type="submit"><span>Add Assignment</span><span class="arrow">→</span></button>
         </div>
-        <p id="assignmentMessage" class="message"></p></form>
+        <p id="assignmentMessage" class="message" role="status" aria-live="polite"></p></form>
         
         <div class="panel-head" style="margin-top: 24px; border-top: 1px solid #e2e8f0; padding-top: 20px;">
           <div>
             <h3>Student Assignment Status Sheet</h3>
-            <small style="color:#64748b;">Manage student assignment submission statuses for ${subjectObj.name}</small>
+            <small style="color:#64748b;">Manage student assignment submission statuses for ${escapeHtml(subjectObj.name)}</small>
           </div>
           <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
             <div class="assignment-search-box">
-              <span class="assignment-search-icon">${renderIcon("search", 16)}</span>
-              <input id="assignmentStudentSearch" type="text" class="assignment-search-input" placeholder="Search student name or USN..." value="${escapeHtml(assignmentSearchQuery || '')}">
-              <button type="button" id="clearAssignmentSearch" class="assignment-search-clear" title="Clear search" style="${assignmentSearchQuery ? 'display:inline-block;' : 'display:none;'}">✕</button>
+              <span class="assignment-search-icon" aria-hidden="true">${renderIcon("search", 16)}</span>
+              <input id="assignmentStudentSearch" type="text" class="assignment-search-input" aria-label="Search student name or username" placeholder="Search student name or USN..." value="${escapeHtml(assignmentSearchQuery || '')}">
+              <button type="button" id="clearAssignmentSearch" class="assignment-search-clear" title="Clear search" aria-label="Clear search" style="${assignmentSearchQuery ? 'display:inline-block;' : 'display:none;'}">✕</button>
             </div>
             <div style="display:flex; align-items:center; gap:6px;">
-              <label style="font-size:13px; font-weight:600; color:#475569;">Filter Division:</label>
+              <label for="assignmentDivisionFilter" style="font-size:13px; font-weight:600; color:#475569;">Filter Division:</label>
               <select id="assignmentDivisionFilter" class="filter-select" style="padding: 4px 10px; font-size:13px; font-weight:600;">
                 <option value="All Divisions" ${assignmentFilterDivision === "All Divisions" ? "selected" : ""}>All Divisions</option>
-                <option value="Div A" ${assignmentFilterDivision === "Div A" ? "selected" : ""}>Div A</option>
-                <option value="Div B" ${assignmentFilterDivision === "Div B" ? "selected" : ""}>Div B</option>
+                ${asgnAllowedMeta.divisions.map(d => `<option value="${escapeAttr(d)}" ${assignmentFilterDivision === d ? "selected" : ""}>${escapeHtml(d)}</option>`).join("")}
               </select>
             </div>
             <span id="assignmentRecordCount" class="table-count-badge">${qInitial ? initialVisibleCount : list.length} Records</span>
@@ -9859,13 +11064,14 @@ const pages = {
       </section>`;
     }
     const list = getStudentAssignments(currentUser.username);
-    return `<section class="panel">
+    const isGraduatedArchive = (String(currentUser.status || "active").trim().toLowerCase() || "active") === "graduated";
+    return `${getStudentPlacementPendingBannerMarkup(currentUser)}<section class="panel">
       <div class="panel-head">
         <div>
           <h3>My Assignments</h3>
           <small style="color:#64748b;">View assignment details and submission status</small>
         </div>
-        <span class="badge">Student View</span>
+        <span class="badge">${isGraduatedArchive ? "Archive Read-Only" : "Student View"}</span>
       </div>
       <div class="assignment-list">${list.length ? list.map(a => {
       const s = subjectById(a.subject);
@@ -9873,7 +11079,10 @@ const pages = {
       const formattedDue = formatDateDDOrdinalMonth(a.due);
       const isSub = a.status === "Submitted";
       const submittedTag = (isSub && a.submittedDate) ? ` • <span style="color:#16a34a; font-weight:600;">Submitted on ${formatDateDDOrdinalMonth(a.submittedDate)}</span>` : "";
-      return `<article class="assignment"><div class="assignment-icon">${renderIcon(s && s.icon ? s.icon : 'file-edit', 21)}</div><div class="assignment-main"><b style="font-size:15px; color:#1e293b;">${escapeHtml(a.title)}</b>${a.description ? `<p class="assignment-desc">${escapeHtml(a.description)}</p>` : ''}${hasAttachments ? `<div class="assignment-attachments">${a.fileData ? `<a href="${sanitizeDownloadUrl(a.fileData)}" download="${escapeHtml(a.fileName || 'Assignment_Document')}" class="btn-doc-download"><span style="font-size:14px;">${renderIcon("file-text", 18)}</span> ${escapeHtml(a.fileName || 'Download Document')}</a>` : ''}</div>` : ''}<small style="margin-top:6px; color:#64748b;">${s ? escapeHtml(s.name) : ''} • <strong>Submission Date:</strong> ${formattedDue}${submittedTag}</small></div><div style="display:flex; flex-direction:column; align-items:flex-end; gap:8px;"><span class="status ${isSub ? "good" : "warn"}" style="padding:6px 14px; font-size:13px; font-weight:600; border-radius:20px; text-transform:uppercase;">${isSub ? "✓ Submitted" : renderIcon("hourglass", 18) + " Pending"}</span><button type="button" class="btn-student-toggle-status" data-student="${escapeHtml(currentUser.username)}" data-title="${encodeURIComponent(a.title || '')}" data-subject="${escapeHtml(a.subject || '')}" data-due="${escapeHtml(a.due || '')}" data-next-status="${isSub ? 'Pending' : 'Submitted'}" style="margin:0; padding:6px 12px; font-size:11.5px; font-weight:700; border-radius:6px; cursor:pointer; background:${isSub ? '#f8fafc' : '#0A2540'}; color:${isSub ? '#64748b' : '#ffffff'}; border:1px solid ${isSub ? '#cbd5e1' : '#0A2540'};"><span>${isSub ? renderIcon("corner-down-left", 16) + " Revert to Pending" : "✓ Mark as Submitted"}</span></button></div></article>`;
+      const actionCtrl = isGraduatedArchive
+        ? `<span class="chip-sm" style="background:#f1f5f9; color:#64748b;">Read-Only Archive</span>`
+        : `<button type="button" class="btn-student-toggle-status" data-student="${escapeHtml(currentUser.username)}" data-title="${encodeURIComponent(a.title || '')}" data-subject="${escapeHtml(a.subject || '')}" data-due="${escapeHtml(a.due || '')}" data-next-status="${isSub ? 'Pending' : 'Submitted'}" style="margin:0; padding:6px 12px; font-size:11.5px; font-weight:700; border-radius:6px; cursor:pointer; background:${isSub ? '#f8fafc' : '#0A2540'}; color:${isSub ? '#64748b' : '#ffffff'}; border:1px solid ${isSub ? '#cbd5e1' : '#0A2540'};"><span>${isSub ? renderIcon("corner-down-left", 16) + " Revert to Pending" : "✓ Mark as Submitted"}</span></button>`;
+      return `<article class="assignment"><div class="assignment-icon">${renderIcon(s && s.icon ? s.icon : 'file-edit', 21)}</div><div class="assignment-main"><b style="font-size:15px; color:#1e293b;">${escapeHtml(a.title)}</b>${a.description ? `<p class="assignment-desc">${escapeHtml(a.description)}</p>` : ''}${hasAttachments ? `<div class="assignment-attachments">${a.fileData ? `<a href="${sanitizeDownloadUrl(a.fileData)}" download="${escapeHtml(a.fileName || 'Assignment_Document')}" class="btn-doc-download"><span style="font-size:14px;">${renderIcon("file-text", 18)}</span> ${escapeHtml(a.fileName || 'Download Document')}</a>` : ''}</div>` : ''}<small style="margin-top:6px; color:#64748b;">${s ? escapeHtml(s.name) : ''} • <strong>Submission Date:</strong> ${formattedDue}${submittedTag}</small></div><div style="display:flex; flex-direction:column; align-items:flex-end; gap:8px;"><span class="status ${isSub ? "good" : "warn"}" style="padding:6px 14px; font-size:13px; font-weight:600; border-radius:20px; text-transform:uppercase;">${isSub ? "✓ Submitted" : renderIcon("hourglass", 18) + " Pending"}</span>${actionCtrl}</div></article>`;
     }).join("") : `<div class="empty-state">No assignments assigned to you yet.</div>`}</div></section>`;
   },
   notes() {
@@ -9888,21 +11097,27 @@ const pages = {
       const subjectIcon = facultySub && facultySub.icon ? facultySub.icon : "book-open";
 
       const allFacultySubIds = allFacultySubjects.map(s => s.id);
-      const facultyNotes = (ACADEMIC.notes || []).filter(n =>
-        n.uploadedBy === currentUser.username ||
-        allFacultySubIds.includes(n.subject) ||
-        n.subject === currentUser.subject
-      );
+      const activeNotesYear = getActiveOperationalAcademicYear();
+      const facultyNotes = (ACADEMIC.notes || []).filter(n => {
+        if (!n) return false;
+        if (activeNotesYear && n.academicYear && n.academicYear !== activeNotesYear) return false;
+        return n.uploadedBy === currentUser.username ||
+          allFacultySubIds.includes(n.subject) ||
+          n.subject === currentUser.subject;
+      });
 
       const facultySem = getSemesterForSubject(currentUser.subject);
       const facultyYear = getCourseYearForSemester(facultySem);
       const activeClassDivision = getFacultySubjectDivision(currentUser, currentUser.subject);
+      const notesAllowedMeta = getFacultyAllowedDivisionsForSubject(currentUser, currentUser.subject, facultyYear);
+      const canSelectNotesDiv = notesAllowedMeta.divisions.length > 1;
+      const defaultNotesDiv = notesAllowedMeta.isUniversal ? "All Divisions" : (notesAllowedMeta.divisions[0] || activeClassDivision || "");
 
       return `<section class="panel">
         <div class="panel-head" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
           <div>
             <h3 style="margin:0;">Subject Notes & Study Materials</h3>
-            <small style="color:#64748b; font-weight:600;">Active Class: <strong>${escapeHtml(subjectName)}</strong> • ${escapeHtml(facultySem)} (${escapeHtml(facultyYear)}) • Assigned: <strong>${escapeHtml(activeClassDivision || 'All Divisions')}</strong></small>
+            <small style="color:#64748b; font-weight:600;">Active Class: <strong>${escapeHtml(subjectName)}</strong> • ${escapeHtml(facultySem)} (${escapeHtml(facultyYear)}) • Assigned: <strong>${escapeHtml(activeClassDivision || 'Assigned Divisions')}</strong></small>
           </div>
           <div style="display:flex; align-items:center; gap:10px;">
             <span class="badge" style="background:#e0f2fe; color:#0369a1; padding:6px 12px; font-weight:700;">Active Class: ${escapeHtml(subjectName)} — ${escapeHtml(facultySem)} (${escapeHtml(facultyYear)})</span>
@@ -9914,24 +11129,40 @@ const pages = {
           <input type="hidden" id="notesTargetSubject" value="${escapeHtml(currentUser.subject)}">
           <h4 style="margin:0 0 14px 0; color:#1e293b; display:flex; align-items:center; gap:6px;"><span>${renderIcon("upload", 18)}</span> Share New Study Notes</h4>
           
-          <label style="font-weight:700; color:#334155;">1. Note Title / Topic</label>
+          <label for="notesTitle" style="font-weight:700; color:#334155;">1. Note Title / Topic</label>
           <div class="input-wrap" style="margin-bottom:14px;">
             <span class="input-icon">${renderIcon("file-edit", 18)}</span>
             <input id="notesTitle" type="text" required placeholder="e.g. Module 1 Notes - Data Structures & Algorithms">
           </div>
 
+          <div style="margin-bottom:14px;">
+            ${canSelectNotesDiv ? `
+              <label for="notesDivision" style="font-weight:700; color:#334155; display:block; margin-bottom:6px;">2. Target Division (${escapeHtml(facultyYear)})</label>
+              <div class="input-wrap">
+                <select id="notesDivision" class="filter-select" style="width:100%; padding:8px 12px; font-size:13px; font-weight:600;">
+                  ${notesAllowedMeta.isUniversal ? `<option value="All Divisions">All Assigned Divisions (${escapeHtml(notesAllowedMeta.divisions.join(" & "))})</option>` : ''}
+                  ${notesAllowedMeta.divisions.map(d => `<option value="${escapeAttr(d)}">${escapeHtml(d)}</option>`).join("")}
+                </select>
+              </div>
+            ` : `
+              <span style="font-weight:700; color:#334155; display:block; margin-bottom:6px;">2. Target Division (${escapeHtml(facultyYear)})</span>
+              <input type="hidden" id="notesDivision" value="${escapeAttr(defaultNotesDiv)}">
+              <span class="badge" style="background:#e0f2fe; color:#0369a1; font-weight:700; padding:6px 12px;">Scoped to ${escapeHtml(defaultNotesDiv || "No Division Assigned")}</span>
+            `}
+          </div>
+
           <div style="margin-bottom:16px;">
-            <label style="font-weight:700; color:#334155; display:block; margin-bottom:6px;">2. Attach Document (PDF, Word, TXT, PPT, Images)</label>
+            <label for="notesFile" style="font-weight:700; color:#334155; display:block; margin-bottom:6px;">3. Attach Document (PDF, PNG, JPG, JPEG, WEBP — max 2 MB)</label>
             <div class="input-wrap">
-              <input id="notesFile" type="file" accept=".pdf,.doc,.docx,.ppt,.pptx,.txt,image/*" style="padding:6px; font-size:13px; width:100%;">
+              <input id="notesFile" type="file" accept="${escapeAttr(CLIENT_SUPPORTED_ATTACHMENT_ACCEPT)}" style="padding:6px; font-size:13px; width:100%;">
             </div>
           </div>
 
-          <div style="display:flex; align-items:center; gap:12px;">
+          <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap;">
             <button id="btnUploadNotes" class="primary-btn" type="button" style="height:38px; padding:0 22px; font-weight:700;">
               <span>${renderIcon("upload", 18)} Upload & Share Notes</span>
             </button>
-            <p id="notesMessage" class="message" style="margin:0; font-weight:600;"></p>
+            <p id="notesMessage" class="message" role="status" aria-live="polite" style="margin:0; font-weight:600;"></p>
           </div>
         </form>
 
@@ -9959,16 +11190,9 @@ const pages = {
     // Student view
     const studentUser = currentUser;
     const studentSubjects = getSubjectsForStudent(studentUser);
-    const studentSubIds = studentSubjects.map(s => s.id);
-    const studentDiv = studentUser.division || "Div A";
+    const allNotes = getRelevantNotesForUser(studentUser);
 
-    const allNotes = (ACADEMIC.notes || []).filter(n => {
-      const matchSubject = !n.subject || studentSubIds.includes(n.subject) || n.subject === "general";
-      const matchDiv = !n.division || n.division === "All Divisions" || n.division === studentDiv;
-      return matchSubject && matchDiv;
-    });
-
-    return `<section class="panel">
+    return `${getStudentPlacementPendingBannerMarkup(studentUser)}<section class="panel">
       <div class="panel-head" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
         <div>
           <h3 style="margin:0;">Subject Notes & Study Materials</h3>
@@ -10023,17 +11247,23 @@ const pages = {
     let displayDivision = activeTimetableDivision;
 
     if (isStudent) {
-      displaySemester = currentUser.semester || "1st Semester";
-      displayDivision = currentUser.division || "Div A";
+      const stuPlacement = getEffectiveStudentDisplayPlacement(currentUser);
+      displaySemester = stuPlacement.semester || "1st Semester";
+      displayDivision = stuPlacement.division || "Div A";
       activeTimetableSemester = displaySemester;
       activeTimetableDivision = displayDivision;
     } else if (isFaculty) {
       if (!displaySemester) {
-        displaySemester = currentUser.subject ? getSemesterForSubject(currentUser.subject) : "1st Semester";
+        displaySemester = currentUser.subject
+          ? getSemesterForSubject(currentUser.subject)
+          : ((allFacultySubjects[0] && (allFacultySubjects[0].semester || getSemesterForSubject(allFacultySubjects[0].id))) || "1st Semester");
         activeTimetableSemester = displaySemester;
       }
-      if (!displayDivision) {
-        displayDivision = (currentUser.subjectDivisions && currentUser.subjectDivisions[0]) || (currentUser.division || "Div A");
+      const availableForSem = typeof getAvailableDivisions === "function"
+        ? getAvailableDivisions(getCourseYearForSemester(displaySemester))
+        : ["Div A", "Div B"];
+      if (!displayDivision || !availableForSem.includes(displayDivision)) {
+        displayDivision = resolveClientTimetableDefaultDivision(displaySemester);
         activeTimetableDivision = displayDivision;
       }
     } else { // admin
@@ -10052,7 +11282,7 @@ const pages = {
     }
 
     const doc = currentTimetableDoc;
-    const canEdit = canEditRole && isTimetableEditMode;
+    const canEdit = canEditRole && isTimetableEditMode && !timetableLoadError;
 
     if (isFaculty && allFacultySubjects.length === 0) {
       return `<section class="panel">
@@ -10103,7 +11333,7 @@ const pages = {
               <p style="margin:0; color:#64748b; font-size:13px;">No timetable slots have been scheduled for your assigned subjects yet across divisions.</p>
             </div>
           ` : `
-            <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:16px;">
+            <div class="faculty-subject-view-grid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 290px), 1fr)); gap:16px;">
               ${subjectKeys.map(subKey => {
                 const group = groupedBySubject[subKey];
                 const allDivs = Array.from(new Set(group.slots.flatMap(s => s.divisions || []))).sort();
@@ -10158,23 +11388,38 @@ const pages = {
       </section>`;
     }
 
+    const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+    const currentDayName = dayNames[new Date().getDay()];
+    const todayTargetLabel = currentDayName === "Sunday" ? "Monday" : currentDayName;
+
+    const activeFilter = activeTimetableDayFilter || "all";
+    let visibleDays = doc.days || [];
+    if (!canEdit && activeFilter !== "all") {
+      if (activeFilter === "today") {
+        visibleDays = (doc.days || []).filter(d => d.label.toLowerCase() === todayTargetLabel.toLowerCase());
+      } else {
+        visibleDays = (doc.days || []).filter(d => d.label.toLowerCase() === activeFilter.toLowerCase());
+      }
+      if (!visibleDays.length) visibleDays = doc.days || [];
+    }
+
     return `<section class="panel">
       <div class="panel-head" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
-        <div style="display:flex; align-items:center; gap:8px;">
-          <h3 style="margin:0; white-space:nowrap; display:flex; align-items:center; gap:8px;">
+        <div style="display:flex; align-items:center; gap:8px; min-width:0; max-width:100%;">
+          <h3 style="margin:0; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
             Daily Timetable
             <span class="badge" style="background:#eaf2ff; color:#1459d9; font-size:11px;">Dynamic Grid</span>
           </h3>
         </div>
-        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; white-space:nowrap;">
+        <div class="timetable-panel-header-controls" style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; white-space:nowrap;">
           ${canEditRole ? `
-            <div style="display:inline-flex; background:#f1f5f9; padding:2px; border-radius:8px; gap:2px;">
+            <div style="display:inline-flex; background:#f1f5f9; padding:2px; border-radius:8px; gap:2px; flex-wrap:wrap;">
               <button type="button" id="btnSwitchGridView" class="timetable-btn timetable-btn-primary" style="height:28px; padding:0 12px; font-size:11.5px;">${renderIcon("bar-chart-3", 18)} Grid View</button>
               <button type="button" id="btnSwitchFacultyView" class="timetable-btn" style="height:28px; padding:0 12px; font-size:11.5px;">${renderIcon("clipboard-list", 18)} Faculty Subject View</button>
             </div>
 
             <div style="display:flex; align-items:center; gap:6px;">
-              <label style="font-size:12px; font-weight:700; color:#475569;">Semester:</label>
+              <label for="timetableSemesterSelect" style="font-size:12px; font-weight:700; color:#475569;">Semester:</label>
               <select id="timetableSemesterSelect" class="filter-select" style="padding:4px 10px; font-size:12px; font-weight:700; border-radius:8px;">
                 <option value="1st Semester" ${displaySemester === "1st Semester" ? "selected" : ""}>1st Semester</option>
                 <option value="2nd Semester" ${displaySemester === "2nd Semester" ? "selected" : ""}>2nd Semester</option>
@@ -10186,7 +11431,7 @@ const pages = {
             </div>
 
             <div style="display:flex; align-items:center; gap:6px;">
-              <label style="font-size:12px; font-weight:700; color:#475569;">Division:</label>
+              <label for="timetableDivisionSelect" style="font-size:12px; font-weight:700; color:#475569;">Division:</label>
               <select id="timetableDivisionSelect" class="filter-select" style="padding:4px 10px; font-size:12px; font-weight:700; border-radius:8px;">
                 ${renderDivisionSelectOptions(displayDivision, false, "All Divisions", getCourseYearForSemester(displaySemester))}
               </select>
@@ -10203,9 +11448,11 @@ const pages = {
 
           ${canEditRole ? `
             ${!isTimetableEditMode ? `
-              <button id="btnEditTimetableMode" type="button" class="primary-btn timetable-edit-btn" style="width:auto !important; min-width:60px; height:30px; padding:0 12px; font-size:12px; font-weight:700; white-space:nowrap; margin-top:0;">
-                <span>${renderIcon("pen-square", 18)} Edit</span>
-              </button>
+              ${!timetableLoadError ? `
+                <button id="btnEditTimetableMode" type="button" class="primary-btn timetable-edit-btn" style="width:auto !important; min-width:60px; height:30px; padding:0 12px; font-size:12px; font-weight:700; white-space:nowrap; margin-top:0;">
+                  <span>${renderIcon("pen-square", 18)} Edit</span>
+                </button>
+              ` : ''}
             ` : `
               <button id="btnCancelTimetableEdit" type="button" class="primary-btn timetable-edit-btn" style="width:auto !important; min-width:65px; height:30px; padding:0 12px; font-size:12px; font-weight:700; background:#64748b; white-space:nowrap; margin-top:0;">
                 <span>Cancel</span>
@@ -10224,26 +11471,17 @@ const pages = {
           ${allFacultySubjects.map(s => {
             const sSem = s.semester || getSemesterForSubject(s.id);
             const isCurrent = (displaySemester === sSem);
-            return `<button type="button" data-action="switch-timetable-semester" data-semester="${escapeHtml(sSem)}" class="btn-sem-pill" style="padding:5px 12px; font-size:12px; font-weight:700; border-radius:6px; border:1px solid ${isCurrent ? '#1459d9' : '#cbd5e1'}; background:${isCurrent ? '#1459d9' : '#ffffff'}; color:${isCurrent ? '#ffffff' : '#334155'}; cursor:pointer; transition:all 0.2s;">${renderIcon(s && s.icon ? s.icon : "book-open", 16)} ${escapeHtml(s.short || s.name)} (${escapeHtml(sSem)})</button>`;
+            return `<button type="button" data-action="switch-timetable-semester" data-semester="${escapeHtml(sSem)}" data-subject-id="${escapeAttr(s.id)}" class="btn-sem-pill" style="padding:5px 12px; font-size:12px; font-weight:700; border-radius:6px; border:1px solid ${isCurrent ? '#1459d9' : '#cbd5e1'}; background:${isCurrent ? '#1459d9' : '#ffffff'}; color:${isCurrent ? '#ffffff' : '#334155'}; cursor:pointer; transition:all 0.2s;">${renderIcon(s && s.icon ? s.icon : "book-open", 16)} ${escapeHtml(s.short || s.name)} (${escapeHtml(sSem)})</button>`;
           }).join("")}
         </div>
       ` : ''}
 
-      const dayNames = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-      const currentDayName = dayNames[new Date().getDay()];
-      const todayTargetLabel = currentDayName === "Sunday" ? "Monday" : currentDayName;
-
-      const activeFilter = activeTimetableDayFilter || "all";
-      let visibleDays = doc.days || [];
-      if (!canEdit && activeFilter !== "all") {
-        if (activeFilter === "today") {
-          visibleDays = (doc.days || []).filter(d => d.label.toLowerCase() === todayTargetLabel.toLowerCase());
-        } else {
-          visibleDays = (doc.days || []).filter(d => d.label.toLowerCase() === activeFilter.toLowerCase());
-        }
-        if (!visibleDays.length) visibleDays = doc.days || [];
-      }
-
+      ${timetableLoadError ? `
+        <div id="timetableLoadErrorBanner" class="empty-state" style="padding:28px 20px; text-align:center; background:#fff1f2; border:1px solid #fecdd3; border-radius:14px; margin-top:14px;">
+          <h3 style="margin:0 0 6px 0; color:#be123c; font-size:16px; font-weight:700;">Timetable Unavailable</h3>
+          <p style="margin:0; color:#881337; font-size:13px;">${escapeHtml(timetableLoadError)}</p>
+        </div>
+      ` : `
       <div class="timetable-builder-container" style="margin-top:14px;">
         ${!canEdit ? `
           <div class="timetable-day-filter-bar">
@@ -10306,7 +11544,7 @@ const pages = {
             </div>
 
             <datalist id="eligibleSubjectsList">
-              ${(isFaculty ? allFacultySubjects : Object.keys(SUBJECT_SEMESTER_CATALOGUE)).map(s => {
+              ${(isFaculty ? allFacultySubjects : ((ACADEMIC && Array.isArray(ACADEMIC.subjects) && ACADEMIC.subjects.length) ? ACADEMIC.subjects : (typeof SUBJECTS !== "undefined" ? SUBJECTS : []))).map(s => {
                 const sName = typeof s === 'object' ? (s.name || s.id) : s;
                 return `<option value="${escapeHtml(sName)}">`;
               }).join("")}
@@ -10336,8 +11574,8 @@ const pages = {
                     <td class="time-col" style="text-align:center; vertical-align:middle;">
                       ${canEdit ? `
                         <div style="display:flex; align-items:center; justify-content:center; gap:4px;">
-                          <input type="text" class="timetable-time-inline-edit" data-slot-idx="${slot.slotIndex}" value="${escapeHtml(slot.label)}">
-                          <button type="button" class="btn-delete-row" data-slot-idx="${slot.slotIndex}" title="Delete Time Slot Row">✕</button>
+                          <input type="text" class="timetable-time-inline-edit" data-slot-idx="${slot.slotIndex}" value="${escapeHtml(slot.label)}" aria-label="Time slot ${slot.slotIndex + 1} label">
+                          <button type="button" class="btn-delete-row" data-slot-idx="${slot.slotIndex}" title="Delete Time Slot Row" aria-label="Delete time slot row ${escapeAttr(slot.label)}">✕</button>
                         </div>
                       ` : `
                         <span class="matrix-time-chip">${escapeHtml(slot.label)}</span>
@@ -10361,7 +11599,7 @@ const pages = {
                       if (canEdit) {
                         return `
                           <td rowspan="${rSpan}" colspan="${cSpan}" class="grid-cell ${isSelected ? 'selected' : ''}" data-day-idx="${d.dayIndex}" data-slot-idx="${slot.slotIndex}" style="font-weight:${isBold ? 'bold' : 'normal'}; font-family:${escapeHtml(fFam)}; font-size:${escapeHtml(fSz)}; text-align:${escapeHtml(tAl)}; cursor:pointer; vertical-align:middle;">
-                            <input type="text" list="eligibleSubjectsList" class="direct-cell-input" data-day-idx="${d.dayIndex}" data-slot-idx="${slot.slotIndex}" value="${escapeHtml(subText)}" placeholder="Subject..." style="font-weight:${isBold ? 'bold' : 'normal'}; font-family:${escapeHtml(fFam)}; font-size:${escapeHtml(fSz)}; text-align:${escapeHtml(tAl)}; width:100%; border:none; background:transparent; outline:none;">
+                            <input type="text" list="eligibleSubjectsList" class="direct-cell-input" data-day-idx="${d.dayIndex}" data-slot-idx="${slot.slotIndex}" value="${escapeHtml(subText)}" placeholder="Subject..." aria-label="${escapeAttr(d.label)} ${escapeAttr(slot.label)} subject" style="font-weight:${isBold ? 'bold' : 'normal'}; font-family:${escapeHtml(fFam)}; font-size:${escapeHtml(fSz)}; text-align:${escapeHtml(tAl)}; width:100%; border:none; background:transparent; outline:none;">
                           </td>
                         `;
                       } else {
@@ -10398,6 +11636,7 @@ const pages = {
           </div>
         ` : ''}
       </div>
+      `}
     </section>`;
   },
   notices() {
@@ -10410,15 +11649,22 @@ const pages = {
     const countLabel = `${count} ${count === 1 ? 'Notice' : 'Notices'}`;
 
     if (canPublish) {
-      let facultyScopeSummary = "";
+      let facSubs = [];
+      let defaultNoticeSubId = "";
+      let defaultNoticeSem = "";
+      let defaultNoticeDivMeta = { divRule: "", isUniversal: false, divisions: [] };
       if (isFaculty) {
-        const facSubs = getFacultyEligibleSubjects(currentUser);
-        facultyScopeSummary = facSubs.map(s => {
-          const div = getFacultySubjectDivision(currentUser, s.id);
-          const divStr = (!div || div === "Both Divisions" || div === "All Divisions") ? "Div A & B" : div;
-          return `${s.name || s.id} (${divStr})`;
-        }).join(", ");
+        facSubs = getFacultyEligibleSubjects(currentUser);
+        const activeSubEntry = facSubs.find(s => s.id === currentUser.subject) || facSubs[0];
+        defaultNoticeSubId = activeSubEntry ? activeSubEntry.id : (currentUser.subject || "");
+        defaultNoticeSem = (activeSubEntry && activeSubEntry.semester) || getSemesterForSubject(defaultNoticeSubId) || "";
+        defaultNoticeDivMeta = getFacultyAllowedDivisionsForSubject(currentUser, defaultNoticeSubId, getCourseYearForSemester(defaultNoticeSem));
       }
+
+      const defaultPreviewDiv = defaultNoticeDivMeta.isUniversal && defaultNoticeDivMeta.divisions.length
+        ? defaultNoticeDivMeta.divisions.join(" & ")
+        : (defaultNoticeDivMeta.divisions[0] || "Assigned Divisions");
+      const defaultNoticeScopeText = `${(facSubs.find(s => s.id === defaultNoticeSubId)?.name) || defaultNoticeSubId || "Assigned Course"} • ${defaultNoticeSem || "Assigned Semester"} • ${defaultPreviewDiv}`;
 
       const audienceBadge = isAdmin
         ? ""
@@ -10433,7 +11679,7 @@ const pages = {
           </div>
         </div>
         <form id="noticeForm" class="entry-form">
-          <label>Title</label><div class="input-wrap"><input id="noticeTitle" type="text" required placeholder="Notice title"></div>
+          <label for="noticeTitle">Title</label><div class="input-wrap"><input id="noticeTitle" type="text" required placeholder="Notice title"></div>
           
           <label for="noticeCategory">Category / Topic</label>
           <div class="input-wrap">
@@ -10446,14 +11692,14 @@ const pages = {
             </select>
           </div>
 
-          <label>Message</label><div class="input-wrap"><textarea id="noticeText" rows="4" required placeholder="Write notice text"></textarea></div>
-          <label>Date</label><div class="input-wrap"><input id="noticeDate" type="date" value="${new Date().toISOString().slice(0, 10)}" required></div>
-          <label>Attach Document (Optional)</label>
+          <label for="noticeText">Message</label><div class="input-wrap"><textarea id="noticeText" rows="4" required placeholder="Write notice text"></textarea></div>
+          <label for="noticeDate">Date</label><div class="input-wrap"><input id="noticeDate" type="date" value="${new Date().toISOString().slice(0, 10)}" required></div>
+          <label for="noticeFile">Attach Document (Optional — PDF, PNG, JPG, JPEG, WEBP, max 2 MB)</label>
           <div class="input-wrap">
-            <input id="noticeFile" type="file" accept=".pdf,.doc,.docx,.png,.jpg,.jpeg,.zip,.txt" style="padding:6px 10px; height:auto; background:#ffffff;">
+            <input id="noticeFile" type="file" accept="${escapeAttr(CLIENT_SUPPORTED_ATTACHMENT_ACCEPT)}" style="padding:6px 10px; height:auto; background:#ffffff;">
           </div>
           ${isAdmin ? `
-            <label>Target Audience</label>
+            <label for="noticeTargetAudience">Target Audience</label>
             <div class="input-wrap">
               <select id="noticeTargetAudience" style="padding:8px 12px; border-radius:8px; border:1px solid #cbd5e1; font-weight:600; font-size:13px; width:100%; box-sizing:border-box;">
                 <option value="all" selected>Students & Faculty</option>
@@ -10462,17 +11708,41 @@ const pages = {
               </select>
             </div>
           ` : `
+            <input type="hidden" id="noticeTargetSemester" value="${escapeAttr(defaultNoticeSem)}">
+            ${facSubs.length > 1 ? `
+              <label for="noticeTargetSubject">Target Class / Subject</label>
+              <div class="input-wrap">
+                <select id="noticeTargetSubject" style="padding:8px 12px; border-radius:8px; border:1px solid #cbd5e1; font-weight:600; font-size:13px; width:100%; box-sizing:border-box;">
+                  ${facSubs.map(s => `<option value="${escapeAttr(s.id)}" ${s.id === defaultNoticeSubId ? "selected" : ""}>${escapeHtml(s.name || s.id)} (${escapeHtml(s.semester || getSemesterForSubject(s.id) || "")})</option>`).join("")}
+                </select>
+              </div>
+            ` : `
+              <input type="hidden" id="noticeTargetSubject" value="${escapeAttr(defaultNoticeSubId)}">
+            `}
+            ${defaultNoticeDivMeta.divisions.length > 1 ? `
+              <label for="noticeTargetDivision">Target Division</label>
+              <div class="input-wrap">
+                <select id="noticeTargetDivision" style="padding:8px 12px; border-radius:8px; border:1px solid #cbd5e1; font-weight:600; font-size:13px; width:100%; box-sizing:border-box;">
+                  ${defaultNoticeDivMeta.isUniversal ? `<option value="Both Divisions">All Assigned Divisions (${escapeHtml(defaultNoticeDivMeta.divisions.join(" & "))})</option>` : ''}
+                  ${defaultNoticeDivMeta.divisions.map(d => `<option value="${escapeAttr(d)}">${escapeHtml(d)}</option>`).join("")}
+                </select>
+              </div>
+            ` : `
+              <span style="display:block; font-weight:700; color:#334155; font-size:13px; margin-bottom:4px;">Target Division</span>
+              <input type="hidden" id="noticeTargetDivision" value="${escapeAttr(defaultNoticeDivMeta.divisions[0] || "")}">
+              <div class="badge" style="background:#e0f2fe; color:#0369a1; font-weight:700; padding:6px 12px; margin-bottom:8px;">Division: ${escapeHtml(defaultNoticeDivMeta.divisions[0] || "No Division Assigned")}</div>
+            `}
             <div class="notice-preview-scope" role="region" aria-label="Notice distribution scope">
               <span>${renderIcon("info", 16)}</span>
               <div>
                 <strong>Notice Distribution Scope:</strong>
-                This notice will be published to Students enrolled in your assigned classes:
-                <span>${escapeHtml(facultyScopeSummary || "Assigned Courses")}</span>
+                This notice will be published ONLY to Students enrolled in:
+                <span id="noticeScopePreviewText">${escapeHtml(defaultNoticeScopeText)}</span>
               </div>
             </div>
           `}
           <button class="primary-btn" type="submit" style="margin-top:12px;"><span>Publish Notice</span><span class="arrow">→</span></button>
-          <p id="noticeMessage" class="message"></p>
+          <p id="noticeMessage" class="message" role="status" aria-live="polite"></p>
         </form>
         <div class="panel-head" style="margin-top:24px;">
           <h3>Published Notices</h3>
@@ -10488,8 +11758,8 @@ const pages = {
 
         return `
           <article class="notice">
-            <span>${renderIcon("megaphone", 18)}</span>
-            <div style="flex:1;">
+            <span aria-hidden="true">${renderIcon("megaphone", 18)}</span>
+            <div style="flex:1; min-width:0; word-break:break-word;">
               <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px; flex-wrap:wrap;">
                 <small>${escapeHtml(n.date)}</small>
                 ${targetTag}
@@ -10506,13 +11776,13 @@ const pages = {
                 </div>
               ` : ''}
             </div>
-            ${showDelete ? `<button class="delete-notice-btn" type="button" data-delete-notice-index="${idx}" title="Delete Notice">${renderIcon("trash-2", 18)}</button>` : ''}
+            ${showDelete ? `<button class="delete-notice-btn" type="button" data-delete-notice-index="${idx}" title="Delete Notice" aria-label="Delete notice: ${escapeAttr(n.title || "Notice")}">${renderIcon("trash-2", 18)}</button>` : ''}
           </article>`;
       }).join("") : `<div class="empty-state">No notices published yet.</div>`}</div>
       </section>`;
     }
 
-    return `<section class="panel">
+    return `${getStudentPlacementPendingBannerMarkup(currentUser)}<section class="panel">
       <div class="panel-head">
         <h3>${renderIcon("megaphone", 18)} Campus Notices</h3>
         <span class="notice-header-count">${renderIcon("megaphone", 18)} ${countLabel}</span>
@@ -10545,14 +11815,21 @@ const pages = {
     </section>`;
   },
   students() {
-    const studentCount = (USERS.student || []).length;
+    const allStudents = USERS.student || [];
+    const studentCount = allStudents.length;
+    const conflictCount = allStudents.filter(s => s.placementState === "student_modified_pending_review").length;
+    const gradCount = allStudents.filter(s => String(s.status || "active").toLowerCase() === "graduated").length;
+    const activeFilter = adminStudentStatusFilter || "all";
     return `<section class="panel">
       <div class="panel-head" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
         <div>
           <h3>Student Management</h3>
           <span class="badge">${studentCount} Registered Students</span>
         </div>
-        <div style="display:flex; gap:8px; align-items:center;">
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+          <button type="button" class="secondary-btn" data-navigate="progression" style="padding:6px 12px; font-size:12px; font-weight:700; margin:0; cursor:pointer;">
+            <span>${renderIcon("trending-up", 18)} ${currentUser?.isHeadAdmin ? "Advancement &amp; Graduation" : "Lifecycle &amp; Graduation"}</span>
+          </button>
           <button type="button" class="secondary-btn" data-refresh-admin-users="student" data-action="refresh-admin-users" data-role="student" style="padding:6px 12px; font-size:12px; font-weight:700; margin:0; cursor:pointer;" title="Refresh list from server">
             <span>${renderIcon("rotate-cw", 18)} Refresh List</span>
           </button>
@@ -10562,23 +11839,175 @@ const pages = {
         </div>
       </div>
       ${getAdminNoticeMarkup()}
-      <div class="admin-search-wrap"><input type="search" data-user-search="student" placeholder="Search students by name, username, or division" aria-label="Search students"></div>
-      <div class="table-wrap"><table><thead><tr><th>Name</th><th>Username</th><th style="text-align:center !important;">Division</th><th>Course Year & Semester</th><th style="text-align:center !important;">Status</th><th style="text-align:center !important;">Action</th></tr></thead><tbody>${USERS.student.map(s => {
-      const studentDiv = s.division || "Div A";
-      const studentSem = s.semester || "1st Semester";
-      const studentYear = s.courseYear || (studentSem === "3rd Semester" || studentSem === "4th Semester" ? "2nd Year" : (studentSem === "5th Semester" || studentSem === "6th Semester" ? "3rd Year" : "1st Year"));
-      return `<tr data-user-row="student" data-user-name="${escapeHtml(s.name)}" data-user-username="${escapeHtml(s.username)}" data-user-division="${escapeHtml(studentDiv)}"><td><strong>${escapeHtml(s.name)}</strong></td><td><code>${escapeHtml(s.username)}</code></td><td style="text-align:center !important;">${escapeHtml(studentDiv)}</td><td>${escapeHtml(studentYear)} - ${escapeHtml(studentSem)}</td><td style="text-align:center !important;"><span class="status good">Active</span></td><td class="admin-actions" style="text-align:center !important; vertical-align:middle !important;"><button class="danger-btn" type="button" data-remove-user-role="student" data-remove-user-username="${escapeHtml(s.username)}" data-remove-user-name="${escapeHtml(s.name)}" style="margin:0 auto !important; display:inline-block !important; height:28px; padding:0 12px; font-size:12px; font-weight:700;">Remove</button></td></tr>`;
+      <div class="cs-r4d-toolbar">
+        <div class="cs-r4d-filter-row" role="tablist" aria-label="Filter students by lifecycle state">
+          <button type="button" class="cs-r4d-filter-pill ${activeFilter === "all" ? "active" : ""}" data-student-status-filter="all" role="tab" aria-selected="${activeFilter === "all"}">All (${studentCount})</button>
+          <button type="button" class="cs-r4d-filter-pill ${activeFilter === "active" ? "active" : ""}" data-student-status-filter="active" role="tab" aria-selected="${activeFilter === "active"}">Active</button>
+          <button type="button" class="cs-r4d-filter-pill ${activeFilter === "graduated" ? "active" : ""}" data-student-status-filter="graduated" role="tab" aria-selected="${activeFilter === "graduated"}">Graduated (${gradCount})</button>
+          <button type="button" class="cs-r4d-filter-pill ${activeFilter === "conflict" ? "active" : ""}" data-student-status-filter="conflict" role="tab" aria-selected="${activeFilter === "conflict"}">Conflicts (${conflictCount})</button>
+          <button type="button" class="cs-r4d-filter-pill ${activeFilter === "archived" ? "active" : ""}" data-student-status-filter="archived" role="tab" aria-selected="${activeFilter === "archived"}">Non-Active</button>
+        </div>
+        <div class="admin-search-wrap" style="margin:0;"><input type="search" data-user-search="student" placeholder="Search students by name, username, or division" aria-label="Search students"></div>
+      </div>
+      <div class="table-wrap"><table><thead><tr><th>Name</th><th>Username</th><th style="text-align:center !important;">Official Division</th><th>Official Placement</th><th style="text-align:center !important;">Lifecycle &amp; Alignment</th><th style="text-align:center !important;">Action</th></tr></thead><tbody>${allStudents.map(s => {
+      const op = s.officialPlacement && s.officialPlacement.semester ? s.officialPlacement : null;
+      const studentDiv = (op && op.division) || s.division || "Div A";
+      const studentSem = (op && op.semester) || s.semester || "1st Semester";
+      const studentYear = (op && op.courseYear) || s.courseYear || (studentSem === "3rd Semester" || studentSem === "4th Semester" ? "2nd Year" : (studentSem === "5th Semester" || studentSem === "6th Semester" ? "3rd Year" : "1st Year"));
+      const stuStatus = String(s.status || "active").trim().toLowerCase() || "active";
+      const stuStatusLabel = stuStatus.charAt(0).toUpperCase() + stuStatus.slice(1);
+      const stuStatusClass = stuStatus === "active" ? "good" : (stuStatus === "suspended" ? "bad" : "warn");
+      const pState = s.placementState || "legacy_verification_required";
+      const alignBadge = pState === "aligned"
+        ? `<span class="chip-sm" style="background:#dcfce7; color:#15803d;">Aligned</span>`
+        : (pState === "student_modified_pending_review"
+            ? `<span class="chip-sm" style="background:#fef3c7; color:#92400e;">Self-Edit Conflict</span>`
+            : `<span class="chip-sm" style="background:#f1f5f9; color:#475569;">Unverified Legacy</span>`);
+      return `<tr data-user-row="student" data-user-name="${escapeHtml(s.name)}" data-user-username="${escapeHtml(s.username)}" data-user-division="${escapeHtml(studentDiv)}" data-user-status="${escapeHtml(stuStatus)}" data-placement-state="${escapeHtml(pState)}"><td><strong>${escapeHtml(s.name)}</strong>${s.admissionYear ? `<small>Cohort: ${escapeHtml(s.admissionYear)}</small>` : ""}</td><td><code>${escapeHtml(s.username)}</code></td><td style="text-align:center !important;">${escapeHtml(studentDiv)}</td><td><div>${escapeHtml(studentYear)} - ${escapeHtml(studentSem)}</div>${op && op.academicYear ? `<small>AY: ${escapeHtml(op.academicYear)}</small>` : `<small>Not verified officially</small>`}</td><td style="text-align:center !important;"><div style="display:flex; flex-direction:column; gap:4px; align-items:center;"><span class="status ${stuStatusClass}">${escapeHtml(stuStatusLabel)}</span>${alignBadge}</div></td><td class="admin-actions" style="text-align:center !important; vertical-align:middle !important;"><div style="display:inline-flex; gap:6px; align-items:center; flex-wrap:wrap; justify-content:center;"><button class="secondary-btn" type="button" data-open-lifecycle-username="${encodeURIComponent(s.username)}" style="margin:0 !important; height:32px; padding:0 10px; font-size:12px; font-weight:700;">Lifecycle</button><button class="danger-btn" type="button" data-remove-user-role="student" data-remove-user-username="${escapeHtml(s.username)}" data-remove-user-name="${escapeHtml(s.name)}" style="margin:0 !important; height:32px; padding:0 12px; font-size:12px; font-weight:700;">Remove</button></div></td></tr>`;
     }).join("") || `<tr><td colspan="6" style="text-align:center;">No students registered yet.</td></tr>`}</tbody></table></div></section>`;
   },
+  progression() {
+    return renderAdminProgressionPageHtml();
+  },
+  advancement() {
+    return renderStudentAdvancementPageHtml();
+  },
   faculty() {
-    const facultyCount = (USERS.faculty || []).length;
+    const allFaculty = Array.isArray(USERS.faculty) ? USERS.faculty : [];
+    const activeFaculty = allFaculty.filter(isActiveFaculty);
+    const pendingFaculty = adminFacultyRegState.loaded
+      ? adminFacultyRegState.items.filter(f => String(f.status || "").toLowerCase() === "pending")
+      : allFaculty.filter(f => String(f.status || "").toLowerCase() === "pending");
+    const rejectedFaculty = adminFacultyRegState.loaded
+      ? adminFacultyRegState.items.filter(f => String(f.status || "").toLowerCase() === "rejected")
+      : allFaculty.filter(f => String(f.status || "").toLowerCase() === "rejected");
+    const otherInactiveFaculty = allFaculty.filter(f => {
+      const st = String(f.status || "active").trim().toLowerCase() || "active";
+      return st !== "active" && st !== "pending" && st !== "rejected";
+    });
+    const activeCount = activeFaculty.length;
+    const pendingCount = pendingFaculty.length;
+    const rejectedCount = rejectedFaculty.length;
+    const otherCount = otherInactiveFaculty.length;
+    if (adminFacultyTab === "other" && otherCount === 0) adminFacultyTab = "active";
+    const tab = adminFacultyTab || "active";
+
+    const formatRegDate = (isoVal) => {
+      if (!isoVal) return "—";
+      const d = new Date(isoVal);
+      if (isNaN(d.getTime())) return "—";
+      return d.toLocaleDateString("en-IN", { year: "numeric", month: "short", day: "numeric" });
+    };
+
+    const renderFacultyRegTable = (rows, emptyMsg) => {
+      if (adminFacultyRegState.loading && !adminFacultyRegState.loaded) {
+        return `<div class="cs-r4d-loading">Loading faculty registrations...</div>`;
+      }
+      if (adminFacultyRegState.error && !adminFacultyRegState.loaded) {
+        return `<div class="cs-r4d-callout error">${escapeHtml(adminFacultyRegState.error)}</div>`;
+      }
+      if (!rows.length) {
+        return `<div class="empty-state">${escapeHtml(emptyMsg)}</div>`;
+      }
+      return `<div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Applicant</th>
+              <th>Email &amp; Department</th>
+              <th>Requested Subjects</th>
+              <th>Registered On</th>
+              <th style="text-align:center !important;">Status</th>
+              <th style="text-align:center !important;">Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map(f => {
+              const subs = getFacultyEligibleSubjects(f);
+              const subChips = subs.length
+                ? subs.map(sub => {
+                    const divLabel = getFacultySubjectDivision(f, sub.id);
+                    const shortDiv = (!divLabel || divLabel === "Both Divisions" || divLabel === "All Divisions") ? "Div A & B" : divLabel;
+                    return `<span class="chip-sm" style="background:#f1f5f9; color:#334155; margin:2px; display:inline-block;">${escapeHtml(sub.short || sub.name)} (${escapeHtml(shortDiv)})</span>`;
+                  }).join("")
+                : `<span style="font-size:12px; color:#94a3b8;">None selected</span>`;
+              const st = String(f.status || "pending").trim().toLowerCase();
+              const isPending = st === "pending";
+              const statusBadge = isPending
+                ? `<span class="status warn">Pending Approval</span>`
+                : `<span class="status bad">Rejected</span>`;
+              const auditNote = (!isPending && (f.statusChangedBy || f.statusReason))
+                ? `<div style="font-size:11px; color:#64748b; margin-top:4px;">${f.statusChangedBy ? `By <strong>${escapeHtml(f.statusChangedBy)}</strong>` : ""}${f.statusChangedAt ? ` (${escapeHtml(formatRegDate(f.statusChangedAt))})` : ""}${f.statusReason ? `<br>${escapeHtml(f.statusReason)}` : ""}</div>`
+                : "";
+              const actionCell = isPending
+                ? `<div class="fac-approval-actions">
+                    <button type="button" class="primary-btn fac-btn-approve" data-fac-approval-action="approve" data-fac-approval-username="${encodeURIComponent(f.username)}" aria-label="Approve faculty registration for ${escapeAttr(f.name || f.username)}">Approve</button>
+                    <button type="button" class="danger-btn fac-btn-reject" data-fac-approval-action="reject" data-fac-approval-username="${encodeURIComponent(f.username)}" aria-label="Reject faculty registration for ${escapeAttr(f.name || f.username)}">Reject</button>
+                  </div>`
+                : `<span style="font-size:12px; color:#64748b; font-weight:600;">Reviewed</span>`;
+              return `<tr data-user-row="faculty" data-user-name="${escapeAttr(f.name || "")}" data-user-username="${escapeAttr(f.username || "")}" data-user-status="${escapeAttr(st)}">
+                <td><strong>${escapeHtml(f.name || f.username)}</strong><br><code>@${escapeHtml(f.username)}</code></td>
+                <td><div style="word-break:break-word;">${escapeHtml(f.email || "—")}</div><small style="color:#64748b;">${escapeHtml(f.department || "Department of Computer Science & Applications")}</small></td>
+                <td><div style="display:flex; flex-wrap:wrap; gap:2px;">${subChips}</div></td>
+                <td style="white-space:nowrap;">${escapeHtml(formatRegDate(f.createdAt))}</td>
+                <td style="text-align:center !important;">${statusBadge}${auditNote}</td>
+                <td style="text-align:center !important; vertical-align:middle !important;">${actionCell}</td>
+              </tr>`;
+            }).join("")}
+          </tbody>
+        </table>
+      </div>`;
+    };
+
+    const renderActiveCards = (list, emptyMsg) => `
+      <div class="faculty-grid">${list.length ? list.map(f => {
+        const subs = getFacultyEligibleSubjects(f);
+        const divText = (!f.division || f.division === "Both Divisions" || f.division === "All Divisions") ? "Both Divs (A & B)" : f.division;
+        const divBadge = `<span class="badge" style="font-size:11px; background:#e0f2fe; color:#0369a1; padding:2px 7px; border-radius:6px;">${renderIcon("map-pin", 18)} ${escapeHtml(divText)}</span>`;
+        const subjectBadges = subs.length
+          ? subs.map(sub => `<span class="badge" style="font-size:11px; background:#f1f5f9; color:#334155; padding:3px 7px; border-radius:6px; margin:2px; display:inline-flex; align-items:center; gap:4px;"><span>${renderIcon(sub.icon || 'book-open', 15)}</span> <strong>${escapeHtml(sub.short || sub.name)}</strong> <small style="color:#64748b;">(${escapeHtml(sub.semester)})</small></span>`).join(" ")
+          : `<span style="font-size:12px; color:#94a3b8;">No subjects assigned</span>`;
+        const facStatus = String(f.status || "active").trim().toLowerCase() || "active";
+        const facStatusLabel = facStatus === "active" ? "Approved / Active" : (facStatus.charAt(0).toUpperCase() + facStatus.slice(1));
+        const facStatusClass = facStatus === "active" ? "good" : (facStatus === "suspended" ? "bad" : "warn");
+        return `<div class="faculty-card" data-user-row="faculty" data-user-name="${escapeHtml(f.name)}" data-user-username="${escapeHtml(f.username)}" data-user-status="${escapeHtml(facStatus)}">
+            <div class="big-avatar">${escapeHtml(f.name ? f.name.charAt(0) : 'F')}</div>
+            <h3>${escapeHtml(f.name)}</h3>
+            <div style="margin: 6px 0 8px 0;">${divBadge}</div>
+            <div style="margin-bottom:12px; text-align:left; width:100%;">
+              <div style="font-size:11px; font-weight:700; color:#64748b; margin-bottom:4px; text-transform:uppercase;">Managed Classes (${subs.length}):</div>
+              <div style="display:flex; flex-wrap:wrap; gap:4px;">${subjectBadges}</div>
+            </div>
+            <small>Username: ${escapeHtml(f.username)}</small>
+            <span class="status ${facStatusClass}">${escapeHtml(facStatusLabel)}</span>
+            <div class="admin-actions admin-actions-stack">
+              <button class="secondary-btn full-width" type="button" data-action="open-admin-faculty-edit" data-username="${encodeURIComponent(f.username)}" style="margin-bottom:6px; font-size:12px; font-weight:700; padding:6px 10px; border-radius:6px; cursor:pointer;">${renderIcon("pen-square", 18)} Manage Classes</button>
+              <button class="danger-btn full-width" type="button" data-remove-user-role="faculty" data-remove-user-username="${escapeHtml(f.username)}" data-remove-user-name="${escapeHtml(f.name)}">Remove</button>
+            </div>
+          </div>`;
+      }).join("") : `<div class="empty-state">${escapeHtml(emptyMsg)}</div>`}</div>`;
+
+    let tabBody = "";
+    if (tab === "pending") {
+      tabBody = renderFacultyRegTable(pendingFaculty, "No pending faculty registration requests right now.");
+    } else if (tab === "rejected") {
+      tabBody = renderFacultyRegTable(rejectedFaculty, "No rejected faculty registrations.");
+    } else if (tab === "other") {
+      tabBody = renderActiveCards(otherInactiveFaculty, "No inactive or suspended faculty accounts.");
+    } else {
+      tabBody = renderActiveCards(activeFaculty, "No active faculty accounts registered yet.");
+    }
+
     return `<section class="panel">
       <div class="panel-head" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
         <div>
           <h3>Faculty Management</h3>
-          <span class="badge">${facultyCount} Faculty Members</span>
+          <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center; margin-top:4px;">
+            <span class="badge">${activeCount} Active Faculty</span>
+            ${pendingCount > 0 ? `<span class="badge badge-pending-fac">${pendingCount} Pending Approval</span>` : ""}
+          </div>
         </div>
-        <div style="display:flex; gap:8px; align-items:center;">
+        <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
           <button type="button" class="secondary-btn" data-refresh-admin-users="faculty" data-action="refresh-admin-users" data-role="faculty" style="padding:6px 12px; font-size:12px; font-weight:700; margin:0; cursor:pointer;" title="Refresh list from server">
             <span>${renderIcon("rotate-cw", 18)} Refresh List</span>
           </button>
@@ -10588,30 +12017,15 @@ const pages = {
         </div>
       </div>
       ${getAdminNoticeMarkup()}
+      <div class="cs-r4d-tabs" role="tablist" aria-label="Faculty views and approval queue">
+        <button type="button" class="cs-r4d-tab-btn ${tab === "active" ? "active" : ""}" data-admin-faculty-tab="active" role="tab" aria-selected="${tab === "active"}">Active Faculty (${activeCount})</button>
+        <button type="button" class="cs-r4d-tab-btn ${tab === "pending" ? "active" : ""}" data-admin-faculty-tab="pending" role="tab" aria-selected="${tab === "pending"}">Pending Approvals (${pendingCount})</button>
+        <button type="button" class="cs-r4d-tab-btn ${tab === "rejected" ? "active" : ""}" data-admin-faculty-tab="rejected" role="tab" aria-selected="${tab === "rejected"}">Rejected (${rejectedCount})</button>
+        ${otherCount > 0 ? `<button type="button" class="cs-r4d-tab-btn ${tab === "other" ? "active" : ""}" data-admin-faculty-tab="other" role="tab" aria-selected="${tab === "other"}">Inactive / Other (${otherCount})</button>` : ""}
+      </div>
       <div class="admin-search-wrap"><input type="search" data-user-search="faculty" placeholder="Search faculty by name or username" aria-label="Search faculty"></div>
-      <div class="faculty-grid">${USERS.faculty.length ? USERS.faculty.map(f => {
-      const subs = getFacultyEligibleSubjects(f);
-      const divText = (!f.division || f.division === "Both Divisions" || f.division === "All Divisions") ? "Both Divs (A & B)" : f.division;
-      const divBadge = `<span class="badge" style="font-size:11px; background:#e0f2fe; color:#0369a1; padding:2px 7px; border-radius:6px;">${renderIcon("map-pin", 18)} ${escapeHtml(divText)}</span>`;
-      const subjectBadges = subs.length
-        ? subs.map(sub => `<span class="badge" style="font-size:11px; background:#f1f5f9; color:#334155; padding:3px 7px; border-radius:6px; margin:2px; display:inline-flex; align-items:center; gap:4px;"><span>${renderIcon(sub.icon || 'book-open', 15)}</span> <strong>${escapeHtml(sub.short || sub.name)}</strong> <small style="color:#64748b;">(${escapeHtml(sub.semester)})</small></span>`).join(" ")
-        : `<span style="font-size:12px; color:#94a3b8;">No subjects assigned</span>`;
-      return `<div class="faculty-card" data-user-row="faculty" data-user-name="${escapeHtml(f.name)}" data-user-username="${escapeHtml(f.username)}">
-          <div class="big-avatar">${escapeHtml(f.name ? f.name.charAt(0) : 'F')}</div>
-          <h3>${escapeHtml(f.name)}</h3>
-          <div style="margin: 6px 0 8px 0;">${divBadge}</div>
-          <div style="margin-bottom:12px; text-align:left; width:100%;">
-            <div style="font-size:11px; font-weight:700; color:#64748b; margin-bottom:4px; text-transform:uppercase;">Managed Classes (${subs.length}):</div>
-            <div style="display:flex; flex-wrap:wrap; gap:4px;">${subjectBadges}</div>
-          </div>
-          <small>Username: ${escapeHtml(f.username)}</small>
-          <span class="status good">Active</span>
-          <div class="admin-actions admin-actions-stack">
-            <button class="secondary-btn full-width" type="button" data-action="open-admin-faculty-edit" data-username="${encodeURIComponent(f.username)}" style="margin-bottom:6px; font-size:12px; font-weight:700; padding:6px 10px; border-radius:6px; cursor:pointer;">${renderIcon("pen-square", 18)} Manage Classes</button>
-            <button class="danger-btn full-width" type="button" data-remove-user-role="faculty" data-remove-user-username="${escapeHtml(f.username)}" data-remove-user-name="${escapeHtml(f.name)}">Remove</button>
-          </div>
-        </div>`;
-    }).join("") : `<div class="empty-state">No faculty accounts registered yet.</div>`}</div></section>`;
+      ${tabBody}
+    </section>`;
   },
   subjects() {
     return adminSubjects();
@@ -10698,52 +12112,103 @@ function facultyDashboard() {
   });
   const totalEnrolledAcrossClasses = allUniqueEnrolled.size || enrolledCount;
 
+  const activeDashYear = getActiveOperationalAcademicYear();
   const noticeCount = getNoticeList().length;
   const assignmentCount = (ACADEMIC && Array.isArray(ACADEMIC.assignments))
-    ? ACADEMIC.assignments.filter(a => allFacultySubjects.some(s => s.id === a.subject)).length
+    ? countDistinctAssignments(ACADEMIC.assignments, allFacultySubjects.map(s => s.id), activeDashYear)
     : 0;
   const notesCount = (ACADEMIC && Array.isArray(ACADEMIC.notes))
-    ? ACADEMIC.notes.filter(n => allFacultySubjects.some(s => s.id === n.subject) || n.uploadedBy === currentUser.username).length
+    ? ACADEMIC.notes.filter(n => {
+        if (!n) return false;
+        if (activeDashYear && n.academicYear && n.academicYear !== activeDashYear) return false;
+        return allFacultySubjects.some(s => s.id === n.subject) || n.uploadedBy === currentUser.username;
+      }).length
     : 0;
   const email = (currentUser && currentUser.email) ? currentUser.email : (currentUser ? `${currentUser.username}@campussphere.edu` : "");
   const facultyName = (currentUser && currentUser.name) ? currentUser.name : "Faculty Member";
 
   const daysOfWeek = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
   const todayDayName = daysOfWeek[new Date().getDay()];
-  const allTimetableEntries = (ACADEMIC && Array.isArray(ACADEMIC.timetable)) ? ACADEMIC.timetable : [];
+  const dashScheduleState = window._facultyDashboardSchedule || { academicYear: "", entries: [], loading: false, loaded: false, error: "", message: "" };
+  const allTimetableEntries = Array.isArray(dashScheduleState.entries) ? dashScheduleState.entries : [];
   const facultySubjectIds = allFacultySubjects.map(s => s.id);
-  const todayClasses = allTimetableEntries.filter(t => 
-    t.day === todayDayName && facultySubjectIds.includes(t.subject)
+  const todayClasses = allTimetableEntries.filter(t =>
+    t.day === todayDayName && allFacultySubjects.some(s => isSameClientSubject(t.subject, s.id) || isSameClientSubject(t.subjectLabel, s.id))
   ).sort((a, b) => parseTimeStartMinutes(a.time) - parseTimeStartMinutes(b.time));
 
   return `<div class="welcome">
     <div>
-      <p class="eyebrow">Faculty Portal • Academic Year: ${escapeHtml(window.activeInstitutionalAcademicYear || "Not active")}</p>
+      <p class="eyebrow">Faculty Portal • Academic Year: ${escapeHtml(getActiveOperationalAcademicYear() || window.activeInstitutionalAcademicYear || "Not active")}</p>
       <h1>Welcome back, ${escapeHtml(facultyName)} ${renderIcon("hand-metal", 20)}</h1>
     </div>
     <div class="welcome-icon">${renderIcon("graduation-cap", 25)}</div>
   </div>
 
   <div class="stat-grid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:14px; margin-bottom:17px;">
-    <div class="stat" style="cursor: pointer;" data-action="scroll-faculty-classes">
-      <span>${renderIcon("book-open", 18)}</span><b>${allFacultySubjects.length}</b><small>Assigned Classes</small>
+    <div class="stat" style="cursor: pointer;" role="button" tabindex="0" data-action="scroll-faculty-classes" aria-label="View Assigned Classes: ${allFacultySubjects.length} classes">
+      <span aria-hidden="true">${renderIcon("book-open", 18)}</span><b>${allFacultySubjects.length}</b><small>Assigned Classes</small>
     </div>
-    <div class="stat" style="cursor: pointer;" data-navigate="attendance">
-      <span>${renderIcon("users", 18)}</span><b>${totalEnrolledAcrossClasses}</b><small>Total Enrolled Students</small>
+    <div class="stat" style="cursor: pointer;" role="button" tabindex="0" data-navigate="attendance" aria-label="Open Attendance: ${totalEnrolledAcrossClasses} enrolled students">
+      <span aria-hidden="true">${renderIcon("users", 18)}</span><b>${totalEnrolledAcrossClasses}</b><small>Total Enrolled Students</small>
     </div>
-    <div class="stat" style="cursor: pointer;" data-action="scroll-faculty-today">
-      <span>${renderIcon("calendar-days", 18)}</span><b>${todayClasses.length}</b><small>Lectures Today (${todayDayName.slice(0, 3)})</small>
+    <div class="stat" style="cursor: pointer;" role="button" tabindex="0" data-action="scroll-faculty-today" aria-label="View Today's Teaching Schedule: ${todayClasses.length} lectures today">
+      <span aria-hidden="true">${renderIcon("calendar-days", 18)}</span><b>${todayClasses.length}</b><small>Lectures Today (${todayDayName.slice(0, 3)})</small>
     </div>
-    <div class="stat" style="cursor: pointer;" data-navigate="assignments">
-      <span>${renderIcon("file-edit", 18)}</span><b>${assignmentCount}</b><small>Total Assignments</small>
+    <div class="stat" style="cursor: pointer;" role="button" tabindex="0" data-navigate="assignments" aria-label="Open Assignments: ${assignmentCount} total assignments">
+      <span aria-hidden="true">${renderIcon("file-edit", 18)}</span><b>${assignmentCount}</b><small>Total Assignments</small>
     </div>
-    <div class="stat" style="cursor: pointer;" data-navigate="notes">
-      <span>${renderIcon("book-open", 18)}</span><b>${notesCount}</b><small>Subject Notes</small>
+    <div class="stat" style="cursor: pointer;" role="button" tabindex="0" data-navigate="notes" aria-label="Open Subject Notes: ${notesCount} subject notes">
+      <span aria-hidden="true">${renderIcon("book-open", 18)}</span><b>${notesCount}</b><small>Subject Notes</small>
     </div>
-    <div class="stat" style="cursor: pointer;" data-navigate="notices">
-      <span>${renderIcon("megaphone", 18)}</span><b>${noticeCount}</b><small>Notices</small>
+    <div class="stat" style="cursor: pointer;" role="button" tabindex="0" data-navigate="notices" aria-label="Open Notices: ${noticeCount} notices">
+      <span aria-hidden="true">${renderIcon("megaphone", 18)}</span><b>${noticeCount}</b><small>Notices</small>
     </div>
   </div>
+
+  <!-- Faculty Class & Materials Analytics -->
+  <section class="panel cs-analytics-section" style="margin-top: 18px;">
+    <div class="panel-head">
+      <div>
+        <h3>${renderIcon("bar-chart-3", 18)} Class Enrollment &amp; Content Analytics</h3>
+        <span class="panel-subtitle">Real-time enrollment counts and academic resources across your assigned classes</span>
+      </div>
+      <span class="badge">Live Data</span>
+    </div>
+    ${allFacultySubjects.length === 0 ? `
+      <div class="analytics-empty-state">
+        <div class="analytics-empty-icon" aria-hidden="true">${renderIcon("bar-chart-3", 22)}</div>
+        <strong>No Assigned Classes Yet</strong>
+        <span>Charts will render automatically once subjects and divisions are assigned by the administrator.</span>
+      </div>
+    ` : `
+      <div class="dashboard-analytics-grid">
+        <div class="analytics-chart-card">
+          <div class="analytics-chart-head">
+            <div>
+              <h4>Class Enrollment</h4>
+              <p>Active students per assigned subject</p>
+            </div>
+            <span class="analytics-chart-pill">Students</span>
+          </div>
+          <div class="analytics-canvas-wrap">
+            <canvas id="facultyDashboardEnrollChart" aria-label="Faculty class enrollment bar chart" role="img"></canvas>
+          </div>
+        </div>
+        <div class="analytics-chart-card">
+          <div class="analytics-chart-head">
+            <div>
+              <h4>Assignments &amp; Study Notes</h4>
+              <p>Published course materials per class</p>
+            </div>
+            <span class="analytics-chart-pill">Content</span>
+          </div>
+          <div class="analytics-canvas-wrap">
+            <canvas id="facultyDashboardResourcesChart" aria-label="Faculty assignments and notes bar chart" role="img"></canvas>
+          </div>
+        </div>
+      </div>
+    `}
+  </section>
 
   <!-- Today's Teaching Schedule Section -->
   <section class="panel faculty-today-schedule-panel" style="margin-top: 18px;">
@@ -10757,7 +12222,27 @@ function facultyDashboard() {
       </button>
     </div>
 
-    ${todayClasses.length === 0 ? `
+    ${dashScheduleState.loading && !dashScheduleState.loaded ? `
+      <div class="empty-state" style="padding: 24px 20px; text-align: center; background: #f8fafc; border-radius: 12px; border: 1.5px dashed #cbd5e1; margin-top:14px;">
+        <p style="font-size: 14px; font-weight: 700; color: #334155; margin: 0;">Loading teaching schedule...</p>
+      </div>
+    ` : dashScheduleState.error ? `
+      <div class="empty-state" style="padding: 24px 20px; text-align: center; background: #fff1f2; border-radius: 12px; border: 1.5px solid #fecdd3; margin-top:14px;">
+        <p style="font-size: 14.5px; font-weight: 700; color: #be123c; margin: 0 0 4px;">Unable to Load Teaching Schedule</p>
+        <p style="font-size: 13px; color: #881337; margin: 0 0 14px;">${escapeHtml(dashScheduleState.error)}</p>
+        <button type="button" data-navigate="timetable" class="secondary-btn" style="width: auto !important; margin: 0 auto; padding: 6px 14px; font-size: 12px; font-weight: 700; border-radius: 8px; cursor: pointer;">
+          <span>Open Timetable</span>
+        </button>
+      </div>
+    ` : allTimetableEntries.length === 0 && dashScheduleState.message ? `
+      <div class="empty-state" style="padding: 24px 20px; text-align: center; background: #f8fafc; border-radius: 12px; border: 1.5px dashed #cbd5e1; margin-top:14px;">
+        <p style="font-size: 14.5px; font-weight: 700; color: #334155; margin: 0 0 4px;">Teaching Schedule Unavailable</p>
+        <p style="font-size: 13px; color: #64748b; margin: 0 0 14px;">${escapeHtml(dashScheduleState.message)}</p>
+        <button type="button" data-navigate="timetable" class="secondary-btn" style="width: auto !important; margin: 0 auto; padding: 6px 14px; font-size: 12px; font-weight: 700; border-radius: 8px; cursor: pointer;">
+          <span>Open Timetable</span>
+        </button>
+      </div>
+    ` : todayClasses.length === 0 ? `
       <div class="empty-state" style="padding: 24px 20px; text-align: center; background: #f8fafc; border-radius: 12px; border: 1.5px dashed #cbd5e1; margin-top:14px;">
         <p style="font-size: 14.5px; font-weight: 700; color: #334155; margin: 0 0 4px;">No Lectures Scheduled for Today (${escapeHtml(todayDayName)})</p>
         <p style="font-size: 13px; color: #64748b; margin: 0 0 14px;">You have no timetable classes scheduled for today. Check your full weekly timetable to view all upcoming sessions.</p>
@@ -10768,9 +12253,12 @@ function facultyDashboard() {
     ` : `
       <div class="faculty-today-schedule">
         ${todayClasses.map(slot => {
-          const sObj = subjectById(slot.subject) || { name: slot.subject, short: slot.subject };
-          const sem = slot.semester || getSemesterForSubject(slot.subject) || "Semester";
+          const sObj = allFacultySubjects.find(s => isSameClientSubject(slot.subject, s.id) || isSameClientSubject(slot.subjectLabel, s.id))
+            || subjectById(slot.subject)
+            || { id: slot.subject, name: slot.subjectLabel || slot.subject, short: slot.subjectLabel || slot.subject };
+          const sem = slot.semester || getSemesterForSubject(sObj.id) || "Semester";
           const divText = slot.division || "Div A";
+          const singleAttendDiv = (Array.isArray(slot.divisions) && slot.divisions.length > 0) ? slot.divisions[0] : divText;
           return `
             <div class="faculty-today-card">
               <div class="faculty-today-time">
@@ -10783,7 +12271,7 @@ function facultyDashboard() {
                   <span class="chip-sm" style="background:#e0f2fe; color:#0369a1; font-weight:700; font-size:11px; padding:2px 6px; border-radius:4px;">${escapeHtml(sem)}</span>
                   <span class="chip-sm" style="background:#fef3c7; color:#92400e; font-weight:700; font-size:11px; padding:2px 6px; border-radius:4px;">${escapeHtml(divText)}</span>
                 </div>
-                <button type="button" class="btn-sm" data-action="switch-and-attend" data-subject-id="${escapeHtml(slot.subject)}" data-division="${escapeHtml(divText)}" style="padding:6px 12px; font-weight:700; font-size:11.5px; background:#16a34a; color:white; border:none; border-radius:6px; cursor:pointer;">
+                <button type="button" class="btn-sm" data-action="switch-and-attend" data-subject-id="${escapeAttr(sObj.id || slot.subject)}" data-division="${escapeAttr(singleAttendDiv)}" style="padding:6px 12px; font-weight:700; font-size:11.5px; background:#16a34a; color:white; border:none; border-radius:6px; cursor:pointer;">
                   ${renderIcon("check-circle-2", 14)} Take Attendance
                 </button>
               </div>
@@ -10799,21 +12287,18 @@ function facultyDashboard() {
     <div class="panel-head" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
       <div>
         <h3 style="display:flex; align-items:center; gap:8px;"><span>${renderIcon("book-open", 18)}</span> All Managed Classes & Subjects (${allFacultySubjects.length})</h3>
-        <small style="color:#64748b; font-weight:600;">You manage classes across different course years & semesters from this single portal</small>
+        <small style="color:#64748b; font-weight:600;">Official subject and division allocations assigned by the Administrator</small>
       </div>
       <button type="button" data-action="open-faculty-edit-profile" class="secondary-btn" style="padding:6px 14px; font-size:12.5px; font-weight:700; border-radius:8px; margin:0; cursor:pointer;">
-        <span>+ Add / Manage Classes</span>
+        <span>Edit Profile</span>
       </button>
     </div>
 
-    <div class="faculty-classes-grid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(290px, 1fr)); gap:14px; margin-top:14px;">
+    <div class="faculty-classes-grid" style="display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 280px), 1fr)); gap:14px; margin-top:14px;">
       ${allFacultySubjects.length === 0 ? `
         <div class="empty-state" style="padding: 28px 20px; text-align: center; background: #f8fafc; border-radius: 12px; border: 1.5px dashed #cbd5e1; grid-column: 1 / -1;">
           <p style="font-size: 15px; font-weight: 700; color: #334155; margin: 0 0 6px;">No classes or subjects assigned yet</p>
-          <p style="font-size: 13px; color: #64748b; margin: 0 0 16px;">Add the subjects and class divisions you teach to start taking attendance and posting marks.</p>
-          <button type="button" data-action="open-faculty-edit-profile" class="primary-btn" style="width: auto !important; margin: 0 auto; padding: 8px 18px; font-size: 13px; font-weight: 700; border-radius: 8px; cursor: pointer;">
-            <span>+ Add Your Classes Now</span>
-          </button>
+          <p style="font-size: 13px; color: #64748b; margin: 0;">Contact your system administrator to assign your subjects and class divisions.</p>
         </div>
       ` : allFacultySubjects.map(s => {
         const sSem = s.semester || getSemesterForSubject(s.id);
@@ -10822,8 +12307,8 @@ function facultyDashboard() {
         const sDivText = (!sDiv || sDiv === "Both Divisions" || sDiv === "All Divisions") ? "Div A & B" : sDiv;
         const isActive = s.id === activeSubjectId;
         const sEnrolled = getStudentsForSubject(s.id, sDiv);
-        const sAssigns = (ACADEMIC && Array.isArray(ACADEMIC.assignments)) ? ACADEMIC.assignments.filter(a => a.subject === s.id).length : 0;
-        const sNotes = (ACADEMIC && Array.isArray(ACADEMIC.notes)) ? ACADEMIC.notes.filter(n => n.subject === s.id).length : 0;
+        const sAssigns = (ACADEMIC && Array.isArray(ACADEMIC.assignments)) ? countDistinctAssignments(ACADEMIC.assignments, [s.id], activeDashYear) : 0;
+        const sNotes = (ACADEMIC && Array.isArray(ACADEMIC.notes)) ? ACADEMIC.notes.filter(n => n && n.subject === s.id && (!activeDashYear || !n.academicYear || n.academicYear === activeDashYear)).length : 0;
         return `
           <div class="class-card-item ${isActive ? 'active-class active-class-card' : ''}" style="background:${isActive ? '#f0fdf4' : '#ffffff'}; border:2px solid ${isActive ? '#22c55e' : '#e2e8f0'}; border-radius:16px; padding:16px; box-shadow:0 2px 5px rgba(0,0,0,0.04); display:flex; flex-direction:column; justify-content:space-between; position:relative;">
             ${isActive ? `<span style="position:absolute; top:12px; right:12px; background:#22c55e; color:white; font-size:10px; font-weight:800; padding:2px 8px; border-radius:12px; text-transform:uppercase; letter-spacing:0.3px;">Active Now</span>` : ''}
@@ -10874,10 +12359,7 @@ function facultyDashboard() {
         </div>
       </div>
       <div style="padding: 24px; text-align: center; color: #64748b;">
-        <p style="font-size: 14px; margin: 0 0 14px;">Please assign at least one class or subject to manage attendance, marks, and assignments.</p>
-        <button type="button" data-action="open-faculty-edit-profile" class="primary-btn" style="width: auto !important; margin: 0 auto; padding: 7px 16px; font-size: 13px; font-weight: 700; border-radius: 8px; cursor: pointer;">
-          <span>+ Add Class Now</span>
-        </button>
+        <p style="font-size: 14px; margin: 0;">No active classes assigned. Contact your Administrator to configure your subject allocations.</p>
       </div>
     </section>
   ` : `
@@ -10938,10 +12420,10 @@ function facultyDashboard() {
 
       <div class="course-actions-row" style="margin-top: 16px; display:flex; gap:10px; flex-wrap:wrap;">
         <button type="button" class="action-btn-secondary" data-navigate="attendance" style="padding:8px 14px; border-radius:10px; font-weight:600; cursor:pointer; background:var(--service-emerald-pod, #ECFDF5); border:1px solid var(--service-emerald-border, #A7F3D0); color:var(--service-emerald-accent, #059669);">${renderIcon("bar-chart-3", 18)} Manage Attendance</button>
-        <button type="button" class="action-btn-secondary" data-navigate="marks" style="padding:8px 14px; border-radius:10px; font-weight:600; cursor:pointer; background:var(--service-violet-pod, #F5F3FF); border:1px solid var(--service-violet-border, #DDD6FE); color:var(--service-violet-accent, #7C3AED);">${renderIcon("trending-up", 18)} Manage Marks</button>
+        <button type="button" class="action-btn-secondary" data-navigate="marks" style="padding:8px 14px; border-radius:10px; font-weight:600; cursor:pointer; background:var(--service-violet-pod, #EFF6FF); border:1px solid var(--service-violet-border, #DBEAFE); color:var(--service-violet-accent, #2563EB);">${renderIcon("trending-up", 18)} Manage Marks</button>
         <button type="button" class="action-btn-secondary" data-navigate="assignments" style="padding:8px 14px; border-radius:10px; font-weight:600; cursor:pointer; background:var(--service-blue-pod, #EFF6FF); border:1px solid var(--service-blue-border, #DBEAFE); color:var(--service-blue-accent, #1D4ED8);">${renderIcon("file-edit", 18)} View Assignments</button>
         <button type="button" class="action-btn-secondary" data-navigate="notes" style="padding:8px 14px; border-radius:10px; font-weight:600; cursor:pointer; background:var(--service-teal-pod, #F0FDFA); border:1px solid var(--service-teal-border, #99F6E4); color:var(--service-teal-accent, #0D9488);">${renderIcon("book-open", 18)} Upload Notes</button>
-        <button type="button" class="action-btn-secondary" data-navigate="timetable" style="padding:8px 14px; border-radius:10px; font-weight:600; cursor:pointer; background:var(--service-rose-pod, #FFF1F2); border:1px solid var(--service-rose-border, #FFE4E6); color:var(--service-rose-accent, #E11D48);">${renderIcon("calendar-days", 18)} Timetable</button>
+        <button type="button" class="action-btn-secondary" data-navigate="timetable" style="padding:8px 14px; border-radius:10px; font-weight:600; cursor:pointer; background:var(--service-rose-pod, #E0F2FE); border:1px solid var(--service-rose-border, #BAE6FD); color:var(--service-rose-accent, #0284C7);">${renderIcon("calendar-days", 18)} Timetable</button>
       </div>
     </section>
   `}
@@ -11005,6 +12487,8 @@ function adminDashboard() {
   const totalSubjects = subjectsSource.length;
   const totalDivisions = getAvailableDivisions().length;
 
+  const activeFacultyCount = (USERS.faculty || []).filter(isActiveFaculty).length;
+  const pendingFacultyCount = (USERS.faculty || []).filter(f => String(f?.status || "").trim().toLowerCase() === "pending").length;
   const semesters = ["1st Semester", "2nd Semester", "3rd Semester", "4th Semester", "5th Semester", "6th Semester"];
 
   return `<div class="welcome admin-welcome">
@@ -11027,7 +12511,7 @@ function adminDashboard() {
     <div class="stat" style="cursor: pointer;" data-navigate="divisions"><span>${renderIcon("school", 18)}</span><b>${totalDivisions}</b><small>Class Divisions</small></div>
     <div class="stat" style="cursor: pointer;" data-navigate="subjects"><span>${renderIcon("book-open", 18)}</span><b>${totalSubjects}</b><small>Semester Subjects</small></div>
     <div class="stat" style="cursor: pointer;" data-navigate="students"><span>${renderIcon("users", 18)}</span><b>${USERS.student.length}</b><small>Students</small></div>
-    <div class="stat" style="cursor: pointer;" data-navigate="faculty"><span>${renderIcon("graduation-cap", 18)}</span><b>${USERS.faculty.length}</b><small>Faculty</small></div>
+    <div class="stat" style="cursor: pointer;" data-navigate="faculty"><span>${renderIcon("graduation-cap", 18)}</span><b>${activeFacultyCount}</b><small>Faculty${pendingFacultyCount > 0 ? ` (${pendingFacultyCount} Pending)` : ""}</small></div>
     <div class="stat" style="cursor: pointer;" data-navigate="notices"><span>${renderIcon("megaphone", 18)}</span><b>${noticeCount}</b><small>Notices</small></div>
   </div>
 
@@ -11064,11 +12548,19 @@ function adminDashboard() {
         </div>
         <span class="quick-arrow" aria-hidden="true">→</span>
       </button>
+      <button type="button" class="admin-quick-btn admin-quick-blue" data-navigate="progression">
+        <span class="quick-icon-wrap">${renderIcon("trending-up", 18)}</span>
+        <div class="quick-content">
+          <span class="quick-title">${currentUser?.isHeadAdmin ? "Advancement &amp; Graduation" : "Lifecycle &amp; Graduation"}</span>
+          <span class="quick-desc">${currentUser?.isHeadAdmin ? "Semester batch approval &amp; alumni" : "Read-only graduation &amp; placement"}</span>
+        </div>
+        <span class="quick-arrow" aria-hidden="true">→</span>
+      </button>
       <button type="button" class="admin-quick-btn admin-quick-violet" data-navigate="faculty">
         <span class="quick-icon-wrap">${renderIcon("presentation", 18)}</span>
         <div class="quick-content">
           <span class="quick-title">Faculty Allocations</span>
-          <span class="quick-desc">Staff directory &amp; assignments</span>
+          <span class="quick-desc">${pendingFacultyCount > 0 ? `${pendingFacultyCount} pending approval • Staff directory` : "Staff directory &amp; assignments"}</span>
         </div>
         <span class="quick-arrow" aria-hidden="true">→</span>
       </button>
@@ -11096,6 +12588,70 @@ function adminDashboard() {
         </div>
         <span class="quick-arrow" aria-hidden="true">→</span>
       </button>
+    </div>
+  </section>
+
+  <section class="panel cs-analytics-section" style="margin-top: 18px;">
+    <div class="panel-head">
+      <div>
+        <h3>${renderIcon("bar-chart-3", 18)} Institutional Analytics</h3>
+        <span class="panel-subtitle">Live enrollment, curriculum structure, and division distribution from database records</span>
+      </div>
+      <span class="badge">Live Data</span>
+    </div>
+    <div class="dashboard-analytics-grid cols-3">
+      <div class="analytics-chart-card">
+        <div class="analytics-chart-head">
+          <div>
+            <h4>Students by Semester</h4>
+            <p>Active &amp; registered accounts</p>
+          </div>
+          <span class="analytics-chart-pill">Enrollment</span>
+        </div>
+        ${USERS.student.length > 0 ? `
+          <div class="analytics-canvas-wrap">
+            <canvas id="adminDashboardStudentsChart" aria-label="Students by semester bar chart" role="img"></canvas>
+          </div>
+        ` : `
+          <div class="analytics-empty-state">
+            <div class="analytics-empty-icon" aria-hidden="true">${renderIcon("users", 22)}</div>
+            <strong>No Student Accounts Yet</strong>
+            <span>Semester distribution populates automatically as student accounts are registered.</span>
+          </div>
+        `}
+      </div>
+      <div class="analytics-chart-card">
+        <div class="analytics-chart-head">
+          <div>
+            <h4>Subjects by Semester</h4>
+            <p>Theory vs laboratory split</p>
+          </div>
+          <span class="analytics-chart-pill">Curriculum</span>
+        </div>
+        <div class="analytics-canvas-wrap">
+          <canvas id="adminDashboardSubjectsChart" aria-label="Subjects by semester theory vs lab chart" role="img"></canvas>
+        </div>
+      </div>
+      <div class="analytics-chart-card">
+        <div class="analytics-chart-head">
+          <div>
+            <h4>Division Distribution</h4>
+            <p>Students across configured divisions</p>
+          </div>
+          <span class="analytics-chart-pill">Divisions</span>
+        </div>
+        ${USERS.student.length > 0 ? `
+          <div class="analytics-canvas-wrap">
+            <canvas id="adminDashboardDivisionChart" aria-label="Student division distribution doughnut chart" role="img"></canvas>
+          </div>
+        ` : `
+          <div class="analytics-empty-state">
+            <div class="analytics-empty-icon" aria-hidden="true">${renderIcon("school", 22)}</div>
+            <strong>No Division Data Yet</strong>
+            <span>Division chart appears automatically once students are assigned to divisions.</span>
+          </div>
+        `}
+      </div>
     </div>
   </section>
 
@@ -11190,7 +12746,7 @@ function adminSubjects() {
         <div class="subject-manage-grid">
           ${semSubjects.length > 0 ? semSubjects.map(s => {
       const isLab = isLabSubject(s);
-      const facultyAssigned = (USERS && USERS.faculty ? USERS.faculty : []).filter(f => f.subject === s.id);
+      const facultyAssigned = (USERS && USERS.faculty ? USERS.faculty : []).filter(f => isActiveFaculty(f) && f.subject === s.id);
       const facultyNames = facultyAssigned.map(f => {
         const divText = (!f.division || f.division === "Both Divisions" || f.division === "All Divisions") ? "Both Divs" : f.division;
         return `${f.name} (${divText})`;
@@ -11317,7 +12873,35 @@ function filterSubjectsView() {
   });
 }
 
-function logout() {
+async function logout() {
+  const prevUsername = currentUser && currentUser.username ? currentUser.username : "";
+
+  if (typeof window.logoutUser === "function") {
+    try {
+      await window.logoutUser({ skipNavigate: true });
+    } catch (_) {}
+  } else {
+    try {
+      const token = getStoredAuthToken();
+      if (token) {
+        await fetch(`${API_BASE_URL}/api/auth/logout`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${token}`
+          }
+        }).catch(() => {});
+      }
+    } catch (_) {}
+    sessionStorage.removeItem("portalUser");
+    setStoredAuthToken("");
+    currentUser = null;
+  }
+
+  if (prevUsername) {
+    clearStoredFacultyUiSubject(prevUsername);
+  }
+
   try {
     resetAttendanceFilters();
   } catch (e) {
@@ -11327,6 +12911,33 @@ function logout() {
   sessionStorage.removeItem("portalUser");
   setStoredAuthToken("");
   currentUser = null;
+  USERS = JSON.parse(JSON.stringify(DEFAULT_USERS));
+  ACADEMIC = loadAcademicData();
+  cachedAcademicYears = [];
+  activeAcademicYearCache = null;
+  window.activeInstitutionalAcademicYear = null;
+  window.__cachedSyllabi = [];
+  window.__selectedSyllabusAcademicYear = null;
+  if (typeof r4dResetSessionStates === "function") r4dResetSessionStates();
+  adminFacultyTab = "active";
+  adminFacultyRegState = {
+    loaded: false,
+    loading: false,
+    error: "",
+    items: [],
+    counts: { pending: 0, approvedSelfRegistered: 0, activeFaculty: 0, rejected: 0, total: 0 }
+  };
+
+  activeTimetableSemester = "";
+  activeTimetableDivision = "";
+  currentTimetableDoc = null;
+  loadedTimetableCacheKey = "";
+  timetableLoadError = "";
+  isTimetableEditMode = false;
+  facultySubjectViewData = [];
+  if (typeof invalidateFacultyDashboardScheduleCache === "function") invalidateFacultyDashboardScheduleCache();
+  if ($("sidebarNav")) $("sidebarNav").innerHTML = "";
+  if ($("content")) $("content").innerHTML = "";
   updateFacultySubjectSwitcher();
   window.location.hash = "";
 
@@ -11339,6 +12950,9 @@ function logout() {
   try {
     const notifContainer = document.getElementById("classNotificationContainer");
     if (notifContainer) notifContainer.remove();
+    if (typeof clearPendingNotificationPrompt === "function") {
+      clearPendingNotificationPrompt();
+    }
   } catch (e) { }
 
   try {
@@ -11425,7 +13039,16 @@ function syncTimetableToBackend() {
 }
 
 function syncAcademicDataToBackend() {
-  if (!currentUser || (currentUser.role !== "faculty" && currentUser.role !== "admin")) return Promise.resolve({ success: true });
+  if (!currentUser || currentUser.role !== "admin") {
+    if (currentUser && currentUser.role === "faculty") {
+      return Promise.resolve({
+        success: false,
+        status: 403,
+        message: "Faculty operations use scoped academic endpoints rather than monolithic sync."
+      });
+    }
+    return Promise.resolve({ success: true });
+  }
   if (!ACADEMIC) return Promise.resolve({ success: true });
   return authenticatedFetch(API_BASE_URL + "/api/academic/sync", {
     method: "POST",
@@ -11493,6 +13116,11 @@ document.addEventListener("click", e => {
   if (studentStatusBtn) {
     e.preventDefault();
     const studentUsername = studentStatusBtn.dataset.student;
+    if (currentUser && (String(currentUser.status || "active").trim().toLowerCase() || "active") === "graduated") {
+      showToast("Graduated accounts have read-only archive access and cannot modify assignment submissions.", "error");
+      return;
+    }
+
     const title = decodeURIComponent(studentStatusBtn.dataset.title || "");
     const subject = studentStatusBtn.dataset.subject;
     const due = studentStatusBtn.dataset.due;
@@ -11567,48 +13195,21 @@ document.addEventListener("click", e => {
     const due = statusBtn.dataset.due;
     const newStatus = statusBtn.dataset.status;
 
-    // 1. INSTANT 0ms UI TOGGLE ON THE BUTTON GROUP
-    const toggleGroup = statusBtn.closest(".pa-toggle-group");
-    if (toggleGroup) {
-      toggleGroup.querySelectorAll(".btn-faculty-set-status").forEach(btn => {
-        if (btn.dataset.status === newStatus) {
-          btn.classList.add("active");
-        } else {
-          btn.classList.remove("active");
-        }
-      });
-    }
-
-    const tr = statusBtn.closest("tr");
-    const todayISO = getTodayISODate();
-
-    // 2. INSTANT 0ms SUBMITTED DATE CELL UPDATE
-    if (tr) {
-      const tds = tr.querySelectorAll("td");
-      if (tds && tds[6]) {
-        tds[6].innerHTML = newStatus === "Submitted"
-          ? formatDateDDOrdinalMonth(todayISO)
-          : `<span style="color:#94a3b8;">Not Submitted</span>`;
-      }
-    }
-
-    // 3. PERSIST STATE IN LOCALSTORAGE & MONGODB ATLAS
     const normUser = String(studentUsername || "").trim().toLowerCase();
     const normTitle = String(title || "").trim().toLowerCase();
+    const todayISO = getTodayISODate();
 
     let assign = ACADEMIC.assignments.find(a =>
       String(a.student || "").trim().toLowerCase() === normUser &&
       String(a.title || "").trim().toLowerCase() === normTitle &&
       (!due || String(a.due || "").trim() === String(due).trim())
     );
-
     if (!assign) {
       assign = ACADEMIC.assignments.find(a =>
         String(a.student || "").trim().toLowerCase() === normUser &&
         String(a.title || "").trim().toLowerCase() === normTitle
       );
     }
-
     if (!assign) {
       const idx = parseInt(statusBtn.dataset.assignIndex, 10);
       if (!isNaN(idx)) {
@@ -11617,11 +13218,57 @@ document.addEventListener("click", e => {
       }
     }
 
-    if (assign) {
-      assign.status = newStatus;
-      assign.submittedDate = newStatus === "Submitted" ? (assign.submittedDate || todayISO) : "";
-      saveAcademicData();
+    const activeYear = (assign && assign.academicYear) || getActiveOperationalAcademicYear();
+    if (!activeYear) {
+      showToast("No active academic year configured. Assignment status update blocked.", "error");
+      return;
     }
+
+    withActionLock(statusBtn, async () => {
+      const res = await apiRequest("/api/academic/assignment-status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          academicYear: activeYear,
+          ...(assign && (assign.assignmentId || assign.id) ? { assignmentId: assign.assignmentId || assign.id } : {}),
+          studentUsername,
+          title,
+          due,
+          status: newStatus
+        })
+      });
+
+      if (!res || res.success === false) {
+        showToast(formatScopedApiError(res, "Failed to update assignment submission status."), "error");
+        return;
+      }
+
+      if (assign) {
+        assign.status = newStatus;
+        assign.submittedDate = (res.assignment && res.assignment.submittedDate !== undefined)
+          ? res.assignment.submittedDate
+          : (newStatus === "Submitted" ? (assign.submittedDate || todayISO) : "");
+        saveAcademicData({ skipBackendSync: true });
+      }
+
+      const toggleGroup = statusBtn.closest(".pa-toggle-group");
+      if (toggleGroup) {
+        toggleGroup.querySelectorAll(".btn-faculty-set-status").forEach(btn => {
+          if (btn.dataset.status === newStatus) btn.classList.add("active");
+          else btn.classList.remove("active");
+        });
+      }
+      const tr = statusBtn.closest("tr");
+      if (tr) {
+        const tds = tr.querySelectorAll("td");
+        if (tds && tds[6]) {
+          tds[6].innerHTML = newStatus === "Submitted"
+            ? formatDateDDOrdinalMonth((assign && assign.submittedDate) || todayISO)
+            : `<span style="color:#94a3b8;">Not Submitted</span>`;
+        }
+      }
+      showToast(`Marked as ${newStatus}.`, "success");
+    });
     return;
   }
 
@@ -11630,7 +13277,6 @@ document.addEventListener("click", e => {
     e.preventDefault();
     const studentUsername = deleteBtn.dataset.student;
     const title = decodeURIComponent(deleteBtn.dataset.title || "");
-    const due = deleteBtn.dataset.due;
 
     const normUser = String(studentUsername || "").trim().toLowerCase();
     const normTitle = String(title || "").trim().toLowerCase();
@@ -11638,27 +13284,42 @@ document.addEventListener("click", e => {
     const st = (USERS.student || []).find(u => String(u.username).toLowerCase() === normUser);
     const studentName = st ? st.name : studentUsername;
 
-    if (confirm(`Delete assignment "${title}" for ${studentName}?`)) {
-      // INSTANT 0ms ROW REMOVAL
+    if (!confirm(`Delete assignment "${title}" for ${studentName}?`)) return;
+
+    let assign = ACADEMIC.assignments.find(a =>
+      String(a.student || "").trim().toLowerCase() === normUser &&
+      String(a.title || "").trim().toLowerCase() === normTitle
+    );
+    if (!assign) {
+      const idx = parseInt(deleteBtn.dataset.assignIndex, 10);
+      if (!isNaN(idx)) {
+        const subjectList = getSubjectAssignments(currentUser ? currentUser.subject : "");
+        assign = subjectList[idx];
+      }
+    }
+
+    withActionLock(deleteBtn, async () => {
+      const targetId = assign ? (assign.assignmentId || assign.id || "") : "";
+      const activeYear = (assign && assign.academicYear) || getActiveOperationalAcademicYear();
+      if (targetId) {
+        const params = new URLSearchParams();
+        if (studentUsername) params.set("student", studentUsername);
+        if (activeYear) params.set("academicYear", activeYear);
+        const res = await apiRequest(`/api/academic/assignments/${encodeURIComponent(targetId)}?${params.toString()}`, { method: "DELETE" });
+        if (!res || res.success === false) {
+          showToast(formatScopedApiError(res, "Failed to delete assignment record."), "error");
+          return;
+        }
+      }
+
       const tr = deleteBtn.closest("tr");
       if (tr) tr.remove();
-
-      if (!Array.isArray(ACADEMIC.deletedAssignments)) ACADEMIC.deletedAssignments = [];
-
-      let assign = ACADEMIC.assignments.find(a =>
-        String(a.student || "").trim().toLowerCase() === normUser &&
-        String(a.title || "").trim().toLowerCase() === normTitle
-      );
-
       if (assign) {
-        const deleteKey = `${String(assign.student).toLowerCase()}___${assign.subject}___${assign.title}___${assign.due}`;
-        if (!ACADEMIC.deletedAssignments.includes(deleteKey)) {
-          ACADEMIC.deletedAssignments.push(deleteKey);
-        }
         ACADEMIC.assignments = ACADEMIC.assignments.filter(a => a !== assign);
       }
-      saveAcademicData();
-    }
+      saveAcademicData({ skipBackendSync: true });
+      showToast("Assignment deleted successfully!", "success");
+    }, { loadingText: "Deleting..." });
     return;
   }
 
@@ -11667,59 +13328,59 @@ document.addEventListener("click", e => {
     e.preventDefault();
     if (!currentUser || currentUser.role !== "faculty") return;
     const subjectObj = subjectById(currentUser ? currentUser.subject : "") || { name: (currentUser ? currentUser.subject : "") || "Subject" };
-    const facSub = currentUser ? String(currentUser.subject || "").trim().toLowerCase() : "";
 
     let scopeText = `ALL assignment status records for ${subjectObj.name}`;
     if (assignmentFilterDivision && assignmentFilterDivision !== "All Divisions") {
       scopeText = `all assignment status records for ${assignmentFilterDivision} in ${subjectObj.name}`;
     }
 
-    if (confirm(`Are you sure you want to clear ${scopeText}? This action cannot be undone.`)) {
-      // 1. INSTANT 0ms UI CLEAR
-      const tbody = document.querySelector(".compact-status-sheet table tbody");
-      if (tbody) {
-        tbody.innerHTML = `
-          <tr>
-            <td colspan="9" style="text-align:center; padding: 24px; color: #64748b; font-weight: 600;">
-              ${renderIcon("trash-2", 18)} All assignment status records cleared.
-            </td>
-          </tr>`;
-      }
-      const countBadge = document.getElementById("assignmentRecordCount");
-      if (countBadge) countBadge.textContent = "0 Records";
+    if (!confirm(`Are you sure you want to clear ${scopeText}? This action cannot be undone.`)) return;
 
-      // 2. PERSIST DELETION IN LOCALSTORAGE & MONGODB ATLAS
-      if (!Array.isArray(ACADEMIC.deletedAssignments)) ACADEMIC.deletedAssignments = [];
-
-      ACADEMIC.assignments.forEach(a => {
-        const matchSub = !facSub || String(a.subject || "").trim().toLowerCase() === facSub;
-        if (matchSub) {
-          const deleteKey = `${String(a.student).toLowerCase()}___${a.subject}___${a.title}___${a.due}`;
-          if (!ACADEMIC.deletedAssignments.includes(deleteKey)) {
-            ACADEMIC.deletedAssignments.push(deleteKey);
-          }
-        }
-      });
-
+    withActionLock(clearAllBtn, async () => {
+      const activeYear = getActiveOperationalAcademicYear();
+      const params = new URLSearchParams();
       if (assignmentFilterDivision && assignmentFilterDivision !== "All Divisions") {
-        ACADEMIC.assignments = ACADEMIC.assignments.filter(a => {
-          const matchSub = !facSub || String(a.subject || "").trim().toLowerCase() === facSub;
-          if (matchSub) {
-            const st = (USERS.student || []).find(u => String(u.username).toLowerCase() === String(a.student).toLowerCase());
-            const div = st ? (st.division || "Div A") : "Div A";
-            return div !== assignmentFilterDivision;
-          }
-          return true;
+        params.set("division", assignmentFilterDivision);
+      }
+      if (activeYear) params.set("academicYear", activeYear);
+      const res = await apiRequest(`/api/academic/assignments/subject/${encodeURIComponent(currentUser.subject)}?${params.toString()}`, {
+        method: "DELETE"
+      });
+      if (!res || res.success === false) {
+        showToast(formatScopedApiError(res, "Failed to clear assignments."), "error");
+        return;
+      }
+
+      const facSub = String(currentUser.subject || "").trim().toLowerCase();
+      const facUsernameLower = String(currentUser.username || "").trim().toLowerCase();
+      const deletedIdSet = new Set(Array.isArray(res.deletedIds) ? res.deletedIds.map(String) : []);
+      if (deletedIdSet.size > 0) {
+        ACADEMIC.assignments = (ACADEMIC.assignments || []).filter(a => {
+          if (!a) return false;
+          const aid = String(a.assignmentId || a.id || "").trim();
+          return !aid || !deletedIdSet.has(aid);
         });
       } else {
-        ACADEMIC.assignments = ACADEMIC.assignments.filter(a => {
+        ACADEMIC.assignments = (ACADEMIC.assignments || []).filter(a => {
+          if (!a) return false;
           const matchSub = facSub && String(a.subject || "").trim().toLowerCase() === facSub;
-          return !matchSub;
+          if (!matchSub) return true;
+          if (activeYear && a.academicYear && String(a.academicYear).trim() !== activeYear) return true;
+          const owner = String(a.facultyUsername || a.authorUsername || a.createdBy || "").trim().toLowerCase();
+          if (owner && owner !== facUsernameLower) return true;
+          if (assignmentFilterDivision && assignmentFilterDivision !== "All Divisions") {
+            const stu = (USERS.student || []).find(u => String(u.username).toLowerCase() === String(a.student).toLowerCase());
+            const div = stu ? (stu.division || "Div A") : (a.targetDivision || "Div A");
+            return div !== assignmentFilterDivision;
+          }
+          return false;
         });
       }
 
-      saveAcademicData();
-    }
+      saveAcademicData({ skipBackendSync: true });
+      showToast("Assignment records cleared successfully!", "success");
+      navigate("assignments");
+    }, { loadingText: "Clearing..." });
     return;
   }
 });
@@ -11890,7 +13551,7 @@ function adminDivisions() {
   const divsObj = (ACADEMIC && ACADEMIC.divisions) ? normalizeAcademicDivisions(ACADEMIC.divisions) : DEFAULT_COURSE_YEAR_DIVISIONS;
   const courseYears = ["1st Year", "2nd Year", "3rd Year"];
   const students = USERS.student || [];
-  const faculty = USERS.faculty || [];
+  const faculty = (USERS.faculty || []).filter(isActiveFaculty);
   const totalStudents = students.length;
 
   const totalUniqueDivisions = getAvailableDivisions().length;
@@ -12112,11 +13773,9 @@ function refreshAllDivisionDropdowns() {
     }
   }
 
-  // 3. Faculty Profile Assigned Division select
+  // 3. Faculty Profile Assigned Division (read-only display)
   if ($("facultyProfileDivision") && currentUser && currentUser.role === "faculty") {
-    const curVal = currentUser.division || "Both Divisions";
-    $("facultyProfileDivision").innerHTML = renderFacultyDivisionSelectOptions(curVal);
-    $("facultyProfileDivision").value = curVal;
+    $("facultyProfileDivision").value = currentUser.division || "Both Divisions";
   }
 
   // 4. Admin Edit Faculty modal
@@ -13072,6 +14731,27 @@ function openActivateYearModal(preselectedYearCode = "") {
 function getFacultyEligibleSubjects(faculty) {
   if (!faculty || faculty.role !== "faculty") return [];
   const subjectsSource = (ACADEMIC && ACADEMIC.subjects && ACADEMIC.subjects.length) ? ACADEMIC.subjects : SUBJECTS;
+  const activeAllocs = getActiveFacultyAllocationsForYear(faculty);
+
+  if (Array.isArray(activeAllocs)) {
+    if (activeAllocs.length === 0) return [];
+    const matched = [];
+    activeAllocs.forEach(alloc => {
+      const id = alloc && alloc.subject ? String(alloc.subject).trim() : "";
+      if (!id) return;
+      const s = subjectsSource.find(item => item.id === id);
+      const allocSem = alloc.semester ? String(alloc.semester).trim() : (s ? s.semester : getSemesterForSubject(id));
+      if (!matched.some(m => m.id === id)) {
+        if (s) {
+          matched.push({ ...s, ...(allocSem ? { semester: allocSem } : {}) });
+        } else {
+          matched.push({ id, name: id, short: id, semester: allocSem });
+        }
+      }
+    });
+    return matched;
+  }
+
   const assignedIds = Array.isArray(faculty.subjects) && faculty.subjects.length
     ? faculty.subjects
     : (faculty.subject ? [faculty.subject] : []);
@@ -13092,30 +14772,47 @@ function getFacultyEligibleSubjects(faculty) {
   return matched;
 }
 
+function getFacultyUiSubjectStorageKey(username) {
+  const norm = String(username || "").trim().toLowerCase();
+  return norm ? `campussphere_faculty_ui_subject_${norm}` : "";
+}
+
+function getStoredFacultyUiSubject(username) {
+  try {
+    const key = getFacultyUiSubjectStorageKey(username);
+    return key ? (sessionStorage.getItem(key) || "") : "";
+  } catch (_) {
+    return "";
+  }
+}
+
+function setStoredFacultyUiSubject(username, subjectId) {
+  try {
+    const key = getFacultyUiSubjectStorageKey(username);
+    if (key && subjectId) sessionStorage.setItem(key, String(subjectId));
+  } catch (_) {}
+}
+
+function clearStoredFacultyUiSubject(username) {
+  try {
+    const key = getFacultyUiSubjectStorageKey(username);
+    if (key) sessionStorage.removeItem(key);
+  } catch (_) {}
+}
+
 function switchFacultyActiveSubject(subjectId) {
   if (currentUser && currentUser.role === "faculty") {
-    currentUser.subject = subjectId;
-    if (!Array.isArray(currentUser.subjects)) currentUser.subjects = [];
-    if (!currentUser.subjects.includes(subjectId)) currentUser.subjects.push(subjectId);
-    sessionStorage.setItem("portalUser", JSON.stringify(currentUser));
-
-    if (USERS && Array.isArray(USERS.faculty)) {
-      const fac = USERS.faculty.find(f => f.username === currentUser.username);
-      if (fac) {
-        fac.subject = subjectId;
-        if (!Array.isArray(fac.subjects)) fac.subjects = [];
-        if (!fac.subjects.includes(subjectId)) fac.subjects.push(subjectId);
-        saveUsers();
+    const eligibleSubjects = getFacultyEligibleSubjects(currentUser);
+    if (!eligibleSubjects.some(s => s.id === subjectId)) {
+      if (typeof showToast === "function") {
+        showToast("Unauthorized: Subject is not assigned to your faculty allocations.", "error");
       }
+      return;
     }
 
-    if (typeof updateUserOnServer === "function") {
-      updateUserOnServer("faculty", currentUser.username, {
-        subject: subjectId,
-        subjects: currentUser.subjects,
-        subjectDivisions: currentUser.subjectDivisions || {}
-      }).catch(err => console.warn("Background active subject sync failed:", err.message));
-    }
+    setStoredFacultyUiSubject(currentUser.username, subjectId);
+    currentUser.subject = subjectId;
+    sessionStorage.setItem("portalUser", JSON.stringify(currentUser));
 
     resetAttendanceFilters();
     activeTimetableSemester = getSemesterForSubject(subjectId);
@@ -13160,7 +14857,7 @@ function updateFacultySubjectSwitcher() {
           }).join("")}
         </select>
       </div>
-      <button type="button" data-action="open-faculty-edit-profile" title="Manage or Add More Subjects" style="border:none; background:#f1f5f9; color:#475569; padding:4px 7px; border-radius:6px; font-size:11px; font-weight:700; cursor:pointer; margin-left:2px;">+ Classes</button>
+      <button type="button" data-action="open-faculty-edit-profile" title="Edit Faculty Profile" style="border:none; background:#f1f5f9; color:#475569; padding:4px 7px; border-radius:6px; font-size:11px; font-weight:700; cursor:pointer; margin-left:2px;">Profile</button>
     </div>
   `;
 }
@@ -13248,6 +14945,9 @@ async function executeUniversalAutoSync(force = false) {
     // If currently viewing admin divisions management, update the view
     if (typeof currentPage !== "undefined" && currentPage === "divisions" && typeof render === "function") {
       render();
+    }
+    if (typeof currentPage !== "undefined" && currentPage === "advancement" && currentUser && currentUser.role === "student" && typeof loadStudentAdvancementData === "function") {
+      loadStudentAdvancementData({ silent: true }).catch(() => {});
     }
   } catch (err) {
     console.warn("[AutoSync] Heartbeat sync notice:", err.message);
@@ -13425,15 +15125,22 @@ executeUniversalAutoSync();
       login.style.setProperty("display", "none", "important");
     }
     if (signup) {
+      const targetRole = role === "faculty" ? "faculty" : "student";
       signup.classList.remove("hidden");
       signup.style.removeProperty("display");
       if (typeof setPageSignupRole === "function") {
-        setPageSignupRole(role);
+        setPageSignupRole(targetRole);
       }
       if (typeof populatePageDivisionSelect === "function") {
         const curDiv = pageSignupDivision ? pageSignupDivision.value : "";
         const curYr = pageSignupCourseYear ? pageSignupCourseYear.value : null;
         populatePageDivisionSelect(curDiv, curYr);
+      }
+      if (targetRole === "student" && typeof refreshSignupAcademicYearInfo === "function") {
+        refreshSignupAcademicYearInfo(
+          document.getElementById("pageSignupAcademicYearBanner"),
+          pageSignupCourseYear ? pageSignupCourseYear.value : ""
+        );
       }
     }
     document.querySelectorAll(".bg-orb").forEach(el => { el.style.display = ""; });
@@ -13443,13 +15150,15 @@ executeUniversalAutoSync();
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
 
-  // Dedicated Signup Page Controller
+  // Dedicated Signup Page Controller (Student instant activation + Faculty self-registration pending Admin approval)
   const tabStudent = document.getElementById("tabSignupStudent");
   const tabFaculty = document.getElementById("tabSignupFaculty");
   const pageSignupRole = document.getElementById("pageSignupRole");
+  const pageSignupKicker = document.getElementById("pageSignupKicker");
   const pageSignupTitle = document.getElementById("pageSignupTitle");
   const pageSignupSubtitle = document.getElementById("pageSignupSubtitle");
   const pageSignupSubmitLabel = document.getElementById("pageSignupSubmitLabel");
+  const pageSignupAcademicYearBanner = document.getElementById("pageSignupAcademicYearBanner");
   const pageStudentFields = document.getElementById("pageStudentFields");
   const pageFacultyFields = document.getElementById("pageFacultyFields");
   const pageSignupCourseYear = document.getElementById("pageSignupCourseYear");
@@ -13462,16 +15171,235 @@ executeUniversalAutoSync();
   const togglePageSignupPassword = document.getElementById("togglePageSignupPassword");
   const pageSignupPassword = document.getElementById("pageSignupPassword");
 
-  const setPageSignupRole = (role) => {
-    const isStudent = role === "student";
-    if (pageSignupRole) pageSignupRole.value = role;
-    if (tabStudent) tabStudent.classList.toggle("active", isStudent);
-    if (tabFaculty) tabFaculty.classList.toggle("active", !isStudent);
+  let pageFacultySelectedSubjects = [];
+  let pageFacultySubjectDivisions = {};
+  let pageFacultySubjectSearchQuery = "";
+  const publicAcademicSubjectsState = {
+    loaded: false,
+    loading: false,
+    error: "",
+    subjects: [],
+    promise: null
+  };
+  const pageSignupSelectedSubjectsWrap = document.getElementById("pageSignupSelectedSubjectsWrap");
+  const pageSignupSubject = document.getElementById("pageSignupSubject");
+  const pageFacultySubjectSearch = document.getElementById("pageFacultySubjectSearch");
+  const pageBtnSearchFacultySubject = document.getElementById("pageBtnSearchFacultySubject");
+  const pageSignupDirectSubjectsList = document.getElementById("pageSignupDirectSubjectsList");
+
+  const getPublicSignupSubjectById = (id) => {
+    const targetLower = String(id || "").toLowerCase();
+    const found = (publicAcademicSubjectsState.subjects || []).find(s => String(s.id || "").toLowerCase() === targetLower);
+    if (found) return found;
+    return (typeof subjectById === "function" ? subjectById(id) : null) || { name: id, short: id };
+  };
+
+  const loadPublicAcademicSubjects = async ({ force = false } = {}) => {
+    if (publicAcademicSubjectsState.loaded && !force) {
+      return publicAcademicSubjectsState.subjects;
+    }
+    if (publicAcademicSubjectsState.promise && !force) {
+      return publicAcademicSubjectsState.promise;
+    }
+    publicAcademicSubjectsState.loading = true;
+    publicAcademicSubjectsState.error = "";
+    renderPageFacultySubjects(pageFacultySubjectSearchQuery);
+
+    publicAcademicSubjectsState.promise = (async () => {
+      try {
+        const res = await fetch(`${API_BASE_URL}/api/academic/subjects`, { cache: "no-store" });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || !data.success || !Array.isArray(data.subjects)) {
+          throw new Error((data && data.message) || "Unable to load institutional subjects from server.");
+        }
+        const seen = new Set();
+        const deduped = [];
+        data.subjects.forEach(s => {
+          if (!s || typeof s.id !== "string") return;
+          const id = s.id.trim();
+          const key = id.toLowerCase();
+          if (!id || seen.has(key)) return;
+          seen.add(key);
+          deduped.push({
+            id,
+            name: String(s.name || id).trim(),
+            short: String(s.short || s.name || id).trim(),
+            semester: String(s.semester || "").trim(),
+            courseYear: String(s.courseYear || (typeof getCourseYearForSemester === "function" ? getCourseYearForSemester(s.semester) : "")).trim(),
+            credits: typeof s.credits === "number" ? s.credits : null
+          });
+        });
+        publicAcademicSubjectsState.subjects = deduped;
+        publicAcademicSubjectsState.loaded = true;
+        publicAcademicSubjectsState.error = "";
+        return deduped;
+      } catch (err) {
+        publicAcademicSubjectsState.error = err.message || "Unable to load institutional subjects. Please try again.";
+        return [];
+      } finally {
+        publicAcademicSubjectsState.loading = false;
+        publicAcademicSubjectsState.promise = null;
+        if (pageSignupRole && pageSignupRole.value === "faculty") {
+          renderPageFacultyChips();
+          renderPageFacultySubjects(pageFacultySubjectSearchQuery);
+        }
+      }
+    })();
+
+    return publicAcademicSubjectsState.promise;
+  };
+  window.loadPublicAcademicSubjects = loadPublicAcademicSubjects;
+
+  const renderPageFacultySubjects = (query = pageFacultySubjectSearchQuery) => {
+    pageFacultySubjectSearchQuery = query;
+    if (!pageSignupDirectSubjectsList) return;
+
+    if (publicAcademicSubjectsState.loading && !publicAcademicSubjectsState.loaded) {
+      pageSignupDirectSubjectsList.innerHTML = `<div style="padding: 12px; border-radius: 10px; background: #eff6ff; border: 1px solid #bfdbfe; text-align: center; color: #1e40af; font-size: 12px; font-weight: 600;">Loading available institutional subjects...</div>`;
+      return;
+    }
+    if (publicAcademicSubjectsState.error && !publicAcademicSubjectsState.loaded) {
+      pageSignupDirectSubjectsList.innerHTML = `<div style="padding: 12px; border-radius: 10px; background: #fef2f2; border: 1px solid #fecaca; text-align: center; color: #991b1b; font-size: 12px;"><div>${escapeHtml(publicAcademicSubjectsState.error)}</div><button type="button" class="secondary-btn" data-action="retry-load-faculty-subjects" style="margin: 8px auto 0; min-height: 36px; padding: 5px 14px; font-size: 12px; font-weight: 700;">Retry Loading Subjects</button></div>`;
+      return;
+    }
+    if (!publicAcademicSubjectsState.loaded) {
+      pageSignupDirectSubjectsList.innerHTML = `<div style="padding: 10px 12px; border-radius: 8px; background: #eff6ff; border: 1px solid #bfdbfe; text-align: center; color: #1e40af; font-size: 12px; font-weight: 600;">Loading available institutional subjects...</div>`;
+      return;
+    }
+    if (!publicAcademicSubjectsState.subjects.length) {
+      pageSignupDirectSubjectsList.innerHTML = `<div class="subject-search-empty" style="padding: 10px 12px; border-radius: 8px; background: #f8fafc; border: 1px dashed #cbd5e1; text-align: center; color: #64748b; font-size: 12px;">No institutional subjects are currently configured. Please contact the administrator.</div>`;
+      return;
+    }
+    if (!String(query || "").trim()) {
+      pageSignupDirectSubjectsList.innerHTML = "";
+      return;
+    }
+    if (typeof renderDirectSubjectSearchResults === "function") {
+      renderDirectSubjectSearchResults({
+        containerId: "pageSignupDirectSubjectsList",
+        query,
+        selectedIds: pageFacultySelectedSubjects,
+        onAddFnName: "addPageFacultySubject",
+        subjectsOverride: publicAcademicSubjectsState.subjects,
+        showAllWhenEmpty: false,
+        excludeSelected: true
+      });
+    }
+  };
+
+  const renderPageFacultyChips = () => {
+    if (!pageSignupSelectedSubjectsWrap) return;
+    if (!pageFacultySelectedSubjects.length) {
+      pageSignupSelectedSubjectsWrap.innerHTML = "";
+      pageSignupSelectedSubjectsWrap.style.display = "none";
+      if (pageSignupSubject) pageSignupSubject.value = "";
+      return;
+    }
+    pageSignupSelectedSubjectsWrap.style.display = "flex";
+    if (pageSignupSubject) pageSignupSubject.value = pageFacultySelectedSubjects[0];
+    pageSignupSelectedSubjectsWrap.innerHTML = pageFacultySelectedSubjects.map((id, idx) => {
+      const s = getPublicSignupSubjectById(id);
+      const sem = s.semester || (typeof getSemesterForSubject === "function" ? getSemesterForSubject(id) : "");
+      const yr = s.courseYear || (typeof getCourseYearForSemester === "function" ? getCourseYearForSemester(sem) : null);
+      const shortSem = sem ? String(sem).replace(/\bSemester\b/i, "Sem").trim() : "";
+      const shortYr = yr ? String(yr).replace(/\bYear\b/i, "Yr").trim() : "";
+      const compactMeta = [shortSem, shortYr].filter(Boolean).join(" • ");
+      const displayName = s.name || s.short || id;
+      const currentDiv = pageFacultySubjectDivisions[id] || "Both Divisions";
+      return `
+        <div class="assigned-subject-config-item faculty-selected-item" data-subject-row="${escapeHtml(id)}">
+          <div class="faculty-selected-meta">
+            <div class="faculty-selected-title-row">
+              <span class="faculty-selected-name">${escapeHtml(displayName)}</span>
+              ${idx === 0 ? `<span class="faculty-selected-primary">Primary</span>` : ""}
+            </div>
+            ${compactMeta ? `<span class="faculty-selected-submeta">${escapeHtml(compactMeta)}</span>` : ""}
+          </div>
+          <div class="faculty-selected-controls">
+            <select class="faculty-division-select" data-onchange="update-page-faculty-division" data-subject-id="${escapeHtml(id)}" aria-label="Assigned division for ${escapeHtml(displayName)}" title="Assigned division for this subject">
+              ${typeof renderFacultyDivisionSelectOptions === "function" ? renderFacultyDivisionSelectOptions(currentDiv, yr, true) : `<option value="Both Divisions">Both Divisions</option>`}
+            </select>
+            <button type="button" class="faculty-selected-remove" data-action="remove-page-faculty-subject" data-subject-id="${escapeHtml(id)}" aria-label="Remove ${escapeHtml(displayName)}" title="Remove">✕</button>
+          </div>
+        </div>
+      `;
+    }).join("");
+  };
+
+  window.addPageFacultySubject = (subId) => {
+    const id = String(subId || "").trim();
+    if (!id) return;
+    const match = (publicAcademicSubjectsState.subjects || []).find(s => String(s.id || "").toLowerCase() === id.toLowerCase());
+    const canonicalId = match ? match.id : id;
+    if (!pageFacultySelectedSubjects.some(existing => String(existing).toLowerCase() === canonicalId.toLowerCase())) {
+      pageFacultySelectedSubjects.push(canonicalId);
+    }
+    if (!pageFacultySubjectDivisions[canonicalId]) {
+      pageFacultySubjectDivisions[canonicalId] = "Both Divisions";
+    }
+    renderPageFacultyChips();
+    renderPageFacultySubjects();
+    if (pageSignupMessage) {
+      pageSignupMessage.textContent = "";
+      pageSignupMessage.className = "message auth-error-summary";
+    }
+  };
+
+  window.removePageFacultySubject = (id) => {
+    const targetLower = String(id || "").toLowerCase();
+    pageFacultySelectedSubjects = pageFacultySelectedSubjects.filter(item => String(item).toLowerCase() !== targetLower);
+    Object.keys(pageFacultySubjectDivisions).forEach(key => {
+      if (String(key).toLowerCase() === targetLower) delete pageFacultySubjectDivisions[key];
+    });
+    renderPageFacultyChips();
+    renderPageFacultySubjects();
+  };
+
+  window.updatePageFacultySubjectDivision = (id, val) => {
+    const rawId = String(id || "").trim();
+    if (!rawId) return;
+    const matched = pageFacultySelectedSubjects.find(item => String(item).toLowerCase() === rawId.toLowerCase());
+    const canonicalId = matched || rawId;
+    pageFacultySubjectDivisions[canonicalId] = val || "Both Divisions";
+  };
+
+  if (pageBtnSearchFacultySubject && pageFacultySubjectSearch) {
+    const runSearch = () => renderPageFacultySubjects(pageFacultySubjectSearch.value);
+    pageBtnSearchFacultySubject.addEventListener("click", runSearch);
+    pageFacultySubjectSearch.addEventListener("input", runSearch);
+    pageFacultySubjectSearch.addEventListener("keyup", e => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        runSearch();
+      }
+    });
+  }
+
+  const setPageSignupRole = (role = "student") => {
+    const isStudent = role !== "faculty";
+    const resolvedRole = isStudent ? "student" : "faculty";
+    if (pageSignupRole) pageSignupRole.value = resolvedRole;
+    if (tabStudent) {
+      tabStudent.classList.toggle("active", isStudent);
+      tabStudent.setAttribute("aria-selected", isStudent ? "true" : "false");
+    }
+    if (tabFaculty) {
+      tabFaculty.classList.toggle("active", !isStudent);
+      tabFaculty.setAttribute("aria-selected", !isStudent ? "true" : "false");
+    }
+    if (pageSignupKicker) pageSignupKicker.textContent = isStudent ? "CREATE STUDENT ACCOUNT" : "FACULTY REGISTRATION";
     if (pageSignupTitle) pageSignupTitle.textContent = isStudent ? "Student Registration" : "Faculty Registration";
-    if (pageSignupSubtitle) pageSignupSubtitle.textContent = isStudent ? "Register with your academic details to access student resources." : "Register and choose your assigned subjects to manage classes.";
-    if (pageSignupSubmitLabel) pageSignupSubmitLabel.textContent = isStudent ? "Create Student Account" : "Create Faculty Account";
+    if (pageSignupSubtitle) {
+      pageSignupSubtitle.textContent = isStudent
+        ? "Register as a BCA student to activate your portal account immediately."
+        : "Submit your teaching details. An Administrator must approve your account before you can log in.";
+    }
+    if (pageSignupSubmitLabel) {
+      pageSignupSubmitLabel.textContent = isStudent ? "Create Student Account" : "Submit Faculty Registration";
+    }
     if (pageStudentFields) pageStudentFields.style.display = isStudent ? "block" : "none";
     if (pageFacultyFields) pageFacultyFields.style.display = isStudent ? "none" : "block";
+    if (pageSignupAcademicYearBanner) pageSignupAcademicYearBanner.style.display = isStudent ? "block" : "none";
 
     if (pageSignupCourseYear && pageSignupCourseYear.type !== "hidden") pageSignupCourseYear.required = isStudent;
     if (pageSignupSemester && pageSignupSemester.type !== "hidden") pageSignupSemester.required = isStudent;
@@ -13480,12 +15408,18 @@ executeUniversalAutoSync();
 
     if (!isStudent) {
       renderPageFacultySubjects();
+      loadPublicAcademicSubjects();
+    } else if (typeof refreshSignupAcademicYearInfo === "function") {
+      refreshSignupAcademicYearInfo(pageSignupAcademicYearBanner, pageSignupCourseYear ? pageSignupCourseYear.value : "");
     }
     if (pageSignupMessage) {
       pageSignupMessage.textContent = "";
-      pageSignupMessage.className = "message";
+      pageSignupMessage.className = "message auth-error-summary";
     }
   };
+
+  if (tabStudent) tabStudent.addEventListener("click", () => setPageSignupRole("student"));
+  if (tabFaculty) tabFaculty.addEventListener("click", () => setPageSignupRole("faculty"));
 
   const wirePageSemesterPillEvents = () => {
     const toggle = document.getElementById("pageSemesterSegmentedToggle");
@@ -13513,7 +15447,17 @@ executeUniversalAutoSync();
   const updatePageSemesterOptions = (courseYear, selectedSem) => {
     if (!pageSignupSemester) return;
     const toggle = document.getElementById("pageSemesterSegmentedToggle");
-    const validSemesters = (courseYear && typeof getSemestersForCourseYear === "function")
+    if (!courseYear) {
+      pageSignupSemester.value = "";
+      if (toggle) {
+        toggle.innerHTML = `<span class="sem-placeholder">Select Course Year first</span>`;
+      } else {
+        pageSignupSemester.innerHTML = `<option value="">Select Course Year first</option>`;
+      }
+      if (pageSignupMathWrap) pageSignupMathWrap.style.display = "none";
+      return;
+    }
+    const validSemesters = typeof getSemestersForCourseYear === "function"
       ? getSemestersForCourseYear(courseYear)
       : ["1st Semester", "2nd Semester"];
     const sem1 = validSemesters[0] || "1st Semester";
@@ -13546,11 +15490,7 @@ executeUniversalAutoSync();
     if (pageSignupMathWrap) pageSignupMathWrap.style.display = is1stSem ? "block" : "none";
   };
 
-  const setPageSignupDivisionValue = (divVal) => {
-    if (pageSignupDivision) {
-      pageSignupDivision.value = divVal || "";
-      pageSignupDivision.dispatchEvent(new Event("change"));
-    }
+  const syncPageDivisionPillUI = (divVal) => {
     const toggle = document.getElementById("pageDivisionSegmentedToggle");
     if (!toggle) return;
     const btns = toggle.querySelectorAll(".div-pill-btn");
@@ -13561,32 +15501,46 @@ executeUniversalAutoSync();
     });
   };
 
+  const setPageSignupDivisionValue = (divVal) => {
+    const nextVal = divVal || "";
+    if (pageSignupDivision) {
+      pageSignupDivision.value = nextVal;
+    }
+    syncPageDivisionPillUI(nextVal);
+  };
+
   const wirePageDivisionPillEvents = () => {
     const toggle = document.getElementById("pageDivisionSegmentedToggle");
-    if (!toggle) return;
-
-    if (!toggle.__hasDivisionDelegation) {
-      toggle.__hasDivisionDelegation = true;
-      toggle.addEventListener("click", e => {
-        const btn = e.target.closest(".div-pill-btn");
-        if (!btn) return;
+    if (!toggle || toggle.__hasDivisionDelegation) return;
+    toggle.__hasDivisionDelegation = true;
+    const selectDivision = (divVal) => {
+      if (!divVal) return;
+      setPageSignupDivisionValue(divVal);
+      if (pageSignupDivision) {
+        pageSignupDivision.dispatchEvent(new Event("change"));
+      }
+    };
+    toggle.addEventListener("click", e => {
+      const btn = e.target.closest(".div-pill-btn");
+      if (!btn) return;
+      e.preventDefault();
+      selectDivision(btn.getAttribute("data-div"));
+    });
+    toggle.addEventListener("keydown", e => {
+      const btn = e.target.closest(".div-pill-btn");
+      if (!btn) return;
+      const btns = Array.from(toggle.querySelectorAll(".div-pill-btn"));
+      const idx = btns.indexOf(btn);
+      if (idx < 0 || btns.length === 0) return;
+      let nextIdx = -1;
+      if (e.key === "ArrowRight" || e.key === "ArrowDown") nextIdx = (idx + 1) % btns.length;
+      else if (e.key === "ArrowLeft" || e.key === "ArrowUp") nextIdx = (idx - 1 + btns.length) % btns.length;
+      if (nextIdx >= 0) {
         e.preventDefault();
-        const divVal = btn.getAttribute("data-div");
-        if (divVal) {
-          setPageSignupDivisionValue(divVal);
-        }
-      });
-    }
-
-    const btns = toggle.querySelectorAll(".div-pill-btn");
-    btns.forEach(btn => {
-      btn.onclick = (e) => {
-        e.preventDefault();
-        const divVal = btn.getAttribute("data-div");
-        if (divVal) {
-          setPageSignupDivisionValue(divVal);
-        }
-      };
+        const nextBtn = btns[nextIdx];
+        nextBtn.focus();
+        selectDivision(nextBtn.getAttribute("data-div"));
+      }
     });
   };
 
@@ -13638,6 +15592,9 @@ executeUniversalAutoSync();
     });
     updatePageSemesterOptions(year);
     populatePageDivisionSelect("", year);
+    if (typeof refreshSignupAcademicYearInfo === "function") {
+      refreshSignupAcademicYearInfo(document.getElementById("pageSignupAcademicYearBanner"), year);
+    }
   };
 
   pageYearPillBtns.forEach(btn => {
@@ -13660,7 +15617,7 @@ executeUniversalAutoSync();
   }
   if (pageSignupDivision) {
     pageSignupDivision.addEventListener("change", () => {
-      setPageSignupDivisionValue(pageSignupDivision.value);
+      syncPageDivisionPillUI(pageSignupDivision.value);
     });
   }
 
@@ -13717,99 +15674,6 @@ executeUniversalAutoSync();
     });
   }
 
-  // Faculty Subjects Selection for Signup Page
-  let pageFacultySelectedSubjects = [];
-  let pageFacultySubjectDivisions = {};
-  let pageFacultySubjectSearchQuery = "";
-  const pageSignupSelectedSubjectsWrap = document.getElementById("pageSignupSelectedSubjectsWrap");
-  const pageSignupSubject = document.getElementById("pageSignupSubject");
-  const pageFacultySubjectSearch = document.getElementById("pageFacultySubjectSearch");
-  const pageBtnSearchFacultySubject = document.getElementById("pageBtnSearchFacultySubject");
-
-  const renderPageFacultySubjects = (query = pageFacultySubjectSearchQuery) => {
-    pageFacultySubjectSearchQuery = query;
-    if (typeof renderDirectSubjectSearchResults === "function") {
-      renderDirectSubjectSearchResults({
-        containerId: "pageSignupDirectSubjectsList",
-        query,
-        selectedIds: pageFacultySelectedSubjects,
-        onAddFnName: "addPageFacultySubject"
-      });
-    }
-  };
-
-  const renderPageFacultyChips = () => {
-    if (!pageSignupSelectedSubjectsWrap) return;
-    if (!pageFacultySelectedSubjects.length) {
-      pageSignupSelectedSubjectsWrap.innerHTML = "";
-      pageSignupSelectedSubjectsWrap.style.display = "none";
-      if (pageSignupSubject) pageSignupSubject.value = "";
-      return;
-    }
-    pageSignupSelectedSubjectsWrap.style.display = "flex";
-    if (pageSignupSubject) pageSignupSubject.value = pageFacultySelectedSubjects[0];
-    pageSignupSelectedSubjectsWrap.innerHTML = pageFacultySelectedSubjects.map((id, idx) => {
-      const s = (typeof subjectById === "function" ? subjectById(id) : null) || { name: id, short: id };
-      const sem = s.semester || (typeof getSemesterForSubject === "function" ? getSemesterForSubject(id) : "");
-      const yr = typeof getCourseYearForSemester === "function" ? getCourseYearForSemester(sem) : null;
-      const currentDiv = pageFacultySubjectDivisions[id] || "Both Divisions";
-      return `
-        <div class="assigned-subject-config-item" style="display:flex; align-items:center; justify-content:space-between; gap:8px; background:#eff6ff; border:1px solid #bfdbfe; border-radius:8px; padding:6px 10px; margin:3px 0; width:100%;">
-          <div style="min-width:0; flex:1; display:flex; align-items:center; gap:6px; flex-wrap:wrap;">
-            <span style="font-weight:700; color:#1e40af; font-size:12.5px;">${escapeHtml(s.short || s.name)}</span>
-            <small style="color:#3b82f6; font-size:11px; font-weight:600;">(${escapeHtml(sem)})</small>
-            ${idx === 0 ? `<span style="font-size:9.5px; background:#dbeafe; color:#1d4ed8; padding:1px 5px; border-radius:4px; font-weight:700;">Primary</span>` : ''}
-          </div>
-          <div style="display:flex; align-items:center; gap:6px; flex-shrink:0;">
-            <select data-onchange="update-page-faculty-division" data-subject-id="${escapeHtml(id)}" title="Assigned division for this subject" style="padding:3px 6px; font-size:11px; font-weight:700; border-radius:6px; border:1px solid #93c5fd; background:#ffffff; color:#1e293b; cursor:pointer;">
-              ${typeof renderFacultyDivisionSelectOptions === "function" ? renderFacultyDivisionSelectOptions(currentDiv, yr) : `<option value="Both Divisions">Both Divisions</option>`}
-            </select>
-            <button type="button" data-action="remove-page-faculty-subject" data-subject-id="${escapeHtml(id)}" style="border:none; background:transparent; color:#ef4444; font-size:14px; cursor:pointer; padding:0 3px; line-height:1; font-weight:bold;" title="Remove">✕</button>
-          </div>
-        </div>
-      `;
-    }).join("");
-  };
-
-  window.addPageFacultySubject = (subId) => {
-    const id = subId || "";
-    if (!id) return;
-    if (!pageFacultySelectedSubjects.includes(id)) {
-      pageFacultySelectedSubjects.push(id);
-    }
-    if (!pageFacultySubjectDivisions[id]) {
-      pageFacultySubjectDivisions[id] = "Both Divisions";
-    }
-    renderPageFacultyChips();
-    renderPageFacultySubjects();
-    if (pageSignupMessage) pageSignupMessage.textContent = "";
-  };
-
-  window.removePageFacultySubject = (id) => {
-    pageFacultySelectedSubjects = pageFacultySelectedSubjects.filter(item => item !== id);
-    delete pageFacultySubjectDivisions[id];
-    renderPageFacultyChips();
-    renderPageFacultySubjects();
-  };
-
-  window.updatePageFacultySubjectDivision = (id, val) => {
-    if (id) {
-      pageFacultySubjectDivisions[id] = val || "Both Divisions";
-      renderPageFacultyChips();
-    }
-  };
-
-  if (pageBtnSearchFacultySubject && pageFacultySubjectSearch) {
-    const runSearch = () => renderPageFacultySubjects(pageFacultySubjectSearch.value);
-    pageBtnSearchFacultySubject.addEventListener("click", runSearch);
-    pageFacultySubjectSearch.addEventListener("keyup", e => {
-      if (e.key === "Enter") {
-        e.preventDefault();
-        runSearch();
-      }
-    });
-  }
-
   // Password toggle for signup page
   if (togglePageSignupPassword && pageSignupPassword) {
     togglePageSignupPassword.addEventListener("click", () => {
@@ -13821,55 +15685,116 @@ executeUniversalAutoSync();
     });
   }
 
-  if (tabStudent) tabStudent.addEventListener("click", () => setPageSignupRole("student"));
-  if (tabFaculty) tabFaculty.addEventListener("click", () => setPageSignupRole("faculty"));
-
   // Initial population of dropdowns and segmented toggles
   populatePageDivisionSelect();
   updatePageSemesterOptions("");
   wirePageLanguagePillEvents();
   setPageSignupLanguageValue("");
 
-  // Signup Page Form Submission
+  // Signup Page Form Submission (Student instant admission; Faculty self-registration pending Admin approval)
   if (pageSignupForm) {
     pageSignupForm.addEventListener("submit", async e => {
       e.preventDefault();
-      const role = pageSignupRole ? pageSignupRole.value : "student";
+      const role = (pageSignupRole && pageSignupRole.value === "faculty") ? "faculty" : "student";
       const name = $("pageSignupName") ? $("pageSignupName").value.trim() : "";
       const username = $("pageSignupUsername") ? $("pageSignupUsername").value.trim() : "";
       const password = pageSignupPassword ? pageSignupPassword.value : "";
       const email = $("pageSignupEmail") ? $("pageSignupEmail").value.trim().toLowerCase() : "";
-      const department = role === "faculty" ? ($("pageSignupDepartment") ? $("pageSignupDepartment").value.trim() : "Department of Computer Science & Applications") : null;
 
-      const subjects = role === "faculty" ? (pageFacultySelectedSubjects.length ? pageFacultySelectedSubjects : ($("pageSignupSubject") && $("pageSignupSubject").value ? [$("pageSignupSubject").value] : [])) : null;
-      const subject = role === "faculty" ? (subjects && subjects.length ? subjects[0] : null) : null;
-      const primarySubjectDivision = (role === "faculty" && subject && pageFacultySubjectDivisions[subject]) ? pageFacultySubjectDivisions[subject] : "Both Divisions";
-      const facultyDivision = role === "faculty" ? primarySubjectDivision : null;
-      const subjectDivisions = role === "faculty" ? pageFacultySubjectDivisions : null;
+      if (role === "faculty") {
+        const department = $("pageSignupDepartment")
+          ? ($("pageSignupDepartment").value.trim() || "Department of Computer Science & Applications")
+          : "Department of Computer Science & Applications";
+        const subjects = pageFacultySelectedSubjects.length
+          ? [...pageFacultySelectedSubjects]
+          : (pageSignupSubject && pageSignupSubject.value ? [pageSignupSubject.value] : []);
+        const subject = subjects.length ? subjects[0] : "";
+        const subjectDivisions = { ...pageFacultySubjectDivisions };
 
-      const course = role === "student" ? ($("pageSignupCourse") ? $("pageSignupCourse").value.trim() : "Bachelor of Computer Applications (BCA)") : null;
-      const courseYear = role === "student" ? (pageSignupCourseYear ? pageSignupCourseYear.value : "") : null;
-      const semester = role === "student" ? (pageSignupSemester ? pageSignupSemester.value : "") : null;
-      const division = role === "student" ? (pageSignupDivision ? pageSignupDivision.value : "") : facultyDivision;
-      const languageChoice = role === "student" ? ($("pageSignupLanguage") ? $("pageSignupLanguage").value : "") : null;
-      const mathChoice = role === "student" ? ($("pageSignupMathChoice") ? $("pageSignupMathChoice").value : "") : null;
-
-      if (role === "faculty" && (!subjects || !subjects.length)) {
-        if (pageSignupMessage) {
-          pageSignupMessage.textContent = "Please select and add at least one subject/class for the faculty member.";
-          pageSignupMessage.className = "message error";
-        }
-        return;
-      }
-
-      if (role === "student") {
-        if (!courseYear || !semester || !division || !languageChoice) {
+        if (!name) {
           if (pageSignupMessage) {
-            pageSignupMessage.textContent = "Please select all required academic details (Course Year, Semester, Division, Language Choice).";
-            pageSignupMessage.className = "message error";
+            pageSignupMessage.textContent = "Full name is required.";
+            pageSignupMessage.className = "message error auth-error-summary";
           }
           return;
         }
+        if (!subjects.length) {
+          if (pageSignupMessage) {
+            pageSignupMessage.textContent = "Please search, select, and add at least one teaching subject/class.";
+            pageSignupMessage.className = "message error auth-error-summary";
+          }
+          return;
+        }
+        if (!password) {
+          if (pageSignupMessage) {
+            pageSignupMessage.textContent = "Password is required.";
+            pageSignupMessage.className = "message error auth-error-summary";
+          }
+          return;
+        }
+
+        const facErr = typeof validateUserInput === "function"
+          ? validateUserInput({ username, password, email, role: "faculty", subject, currentUsername: null })
+          : null;
+        if (facErr) {
+          if (pageSignupMessage) {
+            pageSignupMessage.textContent = facErr;
+            pageSignupMessage.className = "message error auth-error-summary";
+          }
+          return;
+        }
+
+        const submitBtn = pageSignupForm.querySelector('button[type="submit"]');
+        await withActionLock(submitBtn, async () => {
+          try {
+            const result = await registerFacultyOnServer({
+              name,
+              username,
+              password,
+              email,
+              department,
+              subject,
+              subjects,
+              subjectDivisions
+            });
+
+            pageSignupForm.reset();
+            pageFacultySelectedSubjects = [];
+            pageFacultySubjectDivisions = {};
+            pageFacultySubjectSearchQuery = "";
+            if (pageFacultySubjectSearch) pageFacultySubjectSearch.value = "";
+            renderPageFacultyChips();
+            renderPageFacultySubjects("");
+            setPageSignupRole("faculty");
+
+            if (pageSignupMessage) {
+              pageSignupMessage.textContent = result.message || "Faculty registration submitted! Your account is pending administrator approval before you can log in.";
+              pageSignupMessage.className = "message success auth-error-summary";
+            }
+          } catch (err) {
+            console.error("Faculty signup error:", err);
+            if (pageSignupMessage) {
+              pageSignupMessage.textContent = err.message || "Unable to submit faculty registration.";
+              pageSignupMessage.className = "message error auth-error-summary";
+            }
+          }
+        }, { loadingText: "Submitting Request..." });
+        return;
+      }
+
+      const course = $("pageSignupCourse") ? $("pageSignupCourse").value.trim() : "Bachelor of Computer Applications (BCA)";
+      const courseYear = pageSignupCourseYear ? pageSignupCourseYear.value : "";
+      const semester = pageSignupSemester ? pageSignupSemester.value : "";
+      const division = pageSignupDivision ? pageSignupDivision.value : "";
+      const languageChoice = $("pageSignupLanguage") ? $("pageSignupLanguage").value : "";
+      const mathChoice = $("pageSignupMathChoice") ? $("pageSignupMathChoice").value : "";
+
+      if (!courseYear || !semester || !division || !languageChoice) {
+        if (pageSignupMessage) {
+          pageSignupMessage.textContent = "Please select all required academic details (Course Year, Semester, Division, Language Choice).";
+          pageSignupMessage.className = "message error";
+        }
+        return;
       }
 
       if (!password) {
@@ -13880,7 +15805,9 @@ executeUniversalAutoSync();
         return;
       }
 
-      const error = typeof validateUserInput === "function" ? validateUserInput({ username, password, email, role, subject, currentUsername: null }) : null;
+      const error = typeof validateUserInput === "function"
+        ? validateUserInput({ username, password, email, role, courseYear, semester, currentUsername: null })
+        : null;
       if (error) {
         if (pageSignupMessage) {
           pageSignupMessage.textContent = error;
@@ -13893,50 +15820,53 @@ executeUniversalAutoSync();
       await withActionLock(submitBtn, async () => {
         try {
           const created = await createUserOnServer({
-            name, username, password, email, role, subject, subjects, subjectDivisions, department,
-            division, semester, courseYear, course, languageChoice, mathChoice
-          });
-          USERS[role].push(created);
-          if (role === "student") {
-            ensureStudentRecord(username);
-            saveAcademicData();
+            name,
+            username,
+            password,
+            email,
+            role,
+            division,
+            semester,
+            courseYear,
+            course,
+            languageChoice,
+            mathChoice
+          }, { establishSession: true });
+
+          const cleanCreated = sanitizeClientUser(created);
+          const idx = USERS.student.findIndex(u => u.username.toLowerCase() === cleanCreated.username.toLowerCase());
+          if (idx >= 0) USERS.student[idx] = cleanCreated;
+          else USERS.student.push(cleanCreated);
+          ensureStudentRecord(cleanCreated.username);
+
+          try {
+            await hydrateUsersFromServer();
+            await hydrateAcademicDataFromServer();
+          } catch (hErr) {
+            console.warn("Post-signup hydration warning:", hErr);
           }
-          saveUsers();
-          await hydrateUsersFromServer();
-          await hydrateAcademicDataFromServer();
-          if (typeof render === "function") render();
 
-          if (pageSignupMessage) {
-            pageSignupMessage.textContent = "Account created successfully! Redirecting to Login...";
-            pageSignupMessage.className = "message success";
-          }
+          pageSignupForm.reset();
+          setPageSignupCourseYearValue("");
+          updatePageSemesterOptions("");
+          populatePageDivisionSelect();
+          setPageSignupLanguageValue("");
 
-          const loginUserField = document.getElementById("username");
-          const loginPassField = document.getElementById("password");
-          if (loginUserField) loginUserField.value = username;
-          if (loginPassField) loginPassField.value = "";
-          currentRole = role;
-          document.querySelectorAll(".role-tab[data-role]").forEach(b => b.classList.toggle("active", b.dataset.role === role));
-          const roleLabel = document.getElementById("loginUsernameLabel");
-          if (roleLabel) roleLabel.textContent = "Username";
-
-          setTimeout(() => {
-            pageSignupForm.reset();
-            pageFacultySelectedSubjects = [];
-            pageFacultySubjectDivisions = {};
-            renderPageFacultyChips();
-            setPageSignupCourseYearValue("");
-            updatePageSemesterOptions("");
-            populatePageDivisionSelect();
-            setPageSignupLanguageValue("");
+          if (currentUser && getStoredAuthToken()) {
             if (pageSignupMessage) {
               pageSignupMessage.textContent = "";
               pageSignupMessage.className = "message";
             }
-            if (typeof showLogin === "function") {
-              showLogin(true, username);
+            openPortal();
+          } else {
+            if (pageSignupMessage) {
+              pageSignupMessage.textContent = "Account created successfully! Redirecting to Login...";
+              pageSignupMessage.className = "message success";
             }
-          }, 1100);
+            if (typeof showLogin === "function") {
+              showLogin(true, cleanCreated.username);
+            }
+          }
         } catch (err) {
           console.error("Signup error:", err);
           if (pageSignupMessage) {
@@ -13958,7 +15888,9 @@ executeUniversalAutoSync();
 
   document.querySelectorAll("[data-open-signup]").forEach(btn => {
     btn.addEventListener("click", () => {
-      showSignup("student", true);
+      const isFromLoginPage = Boolean(login && login.contains(btn));
+      const targetRole = (isFromLoginPage && currentRole === "faculty") ? "faculty" : "student";
+      showSignup(targetRole, true);
     });
   });
 
@@ -14053,7 +15985,10 @@ executeUniversalAutoSync();
     if (sessionStorage.getItem("portalUser") && getStoredAuthToken()) return;
     const h = window.location.hash.toLowerCase();
     if (h === "#signup") {
-      showSignup("student", false);
+      const isSignupVisible = Boolean(signup && !signup.classList.contains("hidden") && signup.style.display !== "none");
+      if (!isSignupVisible) {
+        showSignup("student", false);
+      }
     } else if (h === "#login" || h === "#signin") {
       showLogin(false);
     } else if (h === "#students" || h === "#student-statistics" || h === "#students-faculty-count") {
@@ -14126,7 +16061,11 @@ executeUniversalAutoSync();
       { id: "adminFacultyEditModal", close: typeof closeAdminFacultyEditModal === "function" ? closeAdminFacultyEditModal : null },
       { id: "aiAnalysisModal", close: typeof closeAiAnalysisModal === "function" ? closeAiAnalysisModal : null },
       { id: "subjectModal", close: typeof closeSubjectModal === "function" ? closeSubjectModal : null },
-      { id: "divisionModal", close: typeof closeAddDivisionModal === "function" ? closeAddDivisionModal : null }
+      { id: "divisionModal", close: typeof closeAddDivisionModal === "function" ? closeAddDivisionModal : null },
+      { id: "progressionApproveModal", close: typeof closeProgressionApproveModal === "function" ? closeProgressionApproveModal : null },
+      { id: "graduationCorrectionModal", close: typeof closeGraduationCorrectionModal === "function" ? closeGraduationCorrectionModal : null },
+      { id: "studentLifecycleModal", close: typeof closeStudentLifecycleModal === "function" ? closeStudentLifecycleModal : null },
+      { id: "facultyApprovalDecisionModal", close: typeof closeFacultyApprovalDecisionModal === "function" ? closeFacultyApprovalDecisionModal : null }
     ];
 
     for (let i = modalDefinitions.length - 1; i >= 0; i--) {
@@ -14356,7 +16295,11 @@ async function loadSyllabusData() {
   if (!container) return;
 
   try {
-    const res = await authenticatedFetch(`${API_BASE_URL}/api/syllabus`);
+    const selectedYear = String(window.__selectedSyllabusAcademicYear || "").trim();
+    const listUrl = selectedYear
+      ? `${API_BASE_URL}/api/syllabus?academicYear=${encodeURIComponent(selectedYear)}`
+      : `${API_BASE_URL}/api/syllabus`;
+    const res = await authenticatedFetch(listUrl);
     if (!res.ok) {
       const errJson = await res.json().catch(() => ({}));
       throw new Error(errJson.message || `Failed to fetch syllabus data (${res.status})`);
@@ -14400,7 +16343,7 @@ function renderSyllabusCards(syllabi, maxMb) {
 
     SYLLABUS_COURSE_LEVELS.forEach(yearGroup => {
       const doc = syllabiMap.get(yearGroup.yearLevel);
-      const isUp = Boolean(doc && doc.isUploaded && doc.storedFilename);
+      const isUp = Boolean(doc && doc.isUploaded);
       const cardYear = (doc && doc.academicYear) || window.__selectedSyllabusAcademicYear || window.activeInstitutionalAcademicYear || "";
 
       html += `
@@ -14453,12 +16396,13 @@ function renderSyllabusCards(syllabi, maxMb) {
   let html = `<div class="syllabus-grid">`;
   SYLLABUS_ACADEMIC_YEARS.forEach(yearGroup => {
     const doc = syllabiMap.get(yearGroup.yearLevel);
-    const isUp = Boolean(doc && doc.isUploaded && doc.storedFilename);
+    const isUp = Boolean(doc && doc.isUploaded);
+    const cardYear = (doc && doc.academicYear) || window.__selectedSyllabusAcademicYear || window.activeInstitutionalAcademicYear || "";
 
     html += `
       <article class="syllabus-card" data-year-level="${yearGroup.yearLevel}">
         <div class="admin-card-top-content">
-          <span class="semester-tag">${escapeHtml(yearGroup.semesterLabel)} • ${escapeHtml(yearGroup.academicYear)}</span>
+          <span class="semester-tag">${escapeHtml(yearGroup.semesterLabel)}${cardYear ? ` • ${escapeHtml(cardYear)}` : ""}</span>
           <div class="syllabus-card-header">
             <svg class="syllabus-cap-icon" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
               <path d="M12 2L1 8l11 6 9-4.91V16.5c0 .83.67 1.5 1.5 1.5s1.5-.67 1.5-1.5V7.5L12 2z"/>
@@ -14532,7 +16476,7 @@ function renderAdminModalContent() {
   (window.__cachedSyllabi || []).forEach(s => syllabiMap.set(Number(s.yearLevel || s.semester), s));
 
   const currentDoc = syllabiMap.get(currentAdminModalYearLevel);
-  const isUploaded = Boolean(currentDoc && currentDoc.isUploaded && currentDoc.storedFilename);
+  const isUploaded = Boolean(currentDoc && currentDoc.isUploaded);
   const targetYear = (currentDoc && currentDoc.academicYear) || window.__selectedSyllabusAcademicYear || window.activeInstitutionalAcademicYear || "";
 
   if (titleEl) titleEl.textContent = `Upload & Manage Syllabus`;
@@ -14962,6 +16906,19 @@ function closeDeleteSyllabusModal() {
   activeDeleteYearLevel = null;
 }
 
+function resolveSyllabusRequestAcademicYear(yearLevel) {
+  const matched = Array.isArray(window.__cachedSyllabi)
+    ? window.__cachedSyllabi.find(s => Number(s.yearLevel || s.semester) === Number(yearLevel))
+    : null;
+  return String(
+    (matched && matched.academicYear) ||
+    window.__selectedSyllabusAcademicYear ||
+    (typeof getActiveOperationalAcademicYear === "function" ? getActiveOperationalAcademicYear() : "") ||
+    window.activeInstitutionalAcademicYear ||
+    ""
+  ).trim();
+}
+
 async function handleDeleteSyllabusSubmit(yearLevel) {
   const confirmBtn = $("confirmDeleteSyllabusBtn");
   const alertEl = $("syllabusDeleteAlert");
@@ -14969,7 +16926,11 @@ async function handleDeleteSyllabusSubmit(yearLevel) {
   if (confirmBtn) confirmBtn.disabled = true;
 
   try {
-    const res = await authenticatedFetch(`${API_BASE_URL}/api/syllabus/${yearLevel}`, {
+    const targetYear = resolveSyllabusRequestAcademicYear(yearLevel);
+    const deleteUrl = targetYear
+      ? `${API_BASE_URL}/api/syllabus/${yearLevel}?academicYear=${encodeURIComponent(targetYear)}`
+      : `${API_BASE_URL}/api/syllabus/${yearLevel}`;
+    const res = await authenticatedFetch(deleteUrl, {
       method: "DELETE"
     });
 
@@ -15011,7 +16972,10 @@ async function previewSyllabusPdf(yearLevel) {
   }
   showToast("Loading syllabus preview...", "info");
   try {
-    const url = `${API_BASE_URL}/api/syllabus/${yearLevel}/download?inline=1`;
+    const targetYear = resolveSyllabusRequestAcademicYear(yearLevel);
+    const url = targetYear
+      ? `${API_BASE_URL}/api/syllabus/${yearLevel}/download?inline=1&academicYear=${encodeURIComponent(targetYear)}`
+      : `${API_BASE_URL}/api/syllabus/${yearLevel}/download?inline=1`;
     const res = await authenticatedFetch(url);
     if (!res.ok) {
       if (res.status === 401) {
@@ -15049,7 +17013,10 @@ async function downloadSyllabusPdf(yearLevel, filename) {
   }
   showToast("Downloading syllabus PDF...", "info");
   try {
-    const url = `${API_BASE_URL}/api/syllabus/${yearLevel}/download`;
+    const targetYear = resolveSyllabusRequestAcademicYear(yearLevel);
+    const url = targetYear
+      ? `${API_BASE_URL}/api/syllabus/${yearLevel}/download?academicYear=${encodeURIComponent(targetYear)}`
+      : `${API_BASE_URL}/api/syllabus/${yearLevel}/download`;
     const res = await authenticatedFetch(url);
     if (!res.ok) {
       if (res.status === 401) {
@@ -15096,6 +17063,19 @@ window.downloadSyllabusPdf = downloadSyllabusPdf;
 // -------------------------------------------------------------
 // Global Delegated Event Listeners for Strict CSP Compliance
 // -------------------------------------------------------------
+document.addEventListener("keydown", (e) => {
+  if (e.defaultPrevented || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (e.key !== "Enter" && e.key !== " " && e.key !== "Spacebar") return;
+  const target = e.target;
+  if (!target || target.tagName === "BUTTON" || target.tagName === "A" || target.tagName === "INPUT" || target.tagName === "SELECT" || target.tagName === "TEXTAREA") {
+    return;
+  }
+  const btnEl = target.closest('[role="button"][data-navigate], [role="button"][data-action]');
+  if (!btnEl) return;
+  e.preventDefault();
+  btnEl.click();
+});
+
 document.addEventListener("click", (e) => {
   const navEl = e.target.closest("[data-navigate]");
   if (navEl) {
@@ -15153,10 +17133,18 @@ document.addEventListener("click", (e) => {
       break;
     }
 
-    case "remove-faculty-edit-subject": {
+    case "remove-page-faculty-subject": {
       e.preventDefault();
       const id = actEl.getAttribute("data-subject-id");
-      if (typeof removeFacultyEditSubject === "function") removeFacultyEditSubject(id);
+      if (typeof removePageFacultySubject === "function") removePageFacultySubject(id);
+      break;
+    }
+
+    case "retry-load-faculty-subjects": {
+      e.preventDefault();
+      if (typeof window.loadPublicAcademicSubjects === "function") {
+        window.loadPublicAcademicSubjects({ force: true });
+      }
       break;
     }
 
@@ -15164,13 +17152,6 @@ document.addEventListener("click", (e) => {
       e.preventDefault();
       const id = actEl.getAttribute("data-subject-id");
       if (typeof removeAdminEditFacultySubject === "function") removeAdminEditFacultySubject(id);
-      break;
-    }
-
-    case "remove-page-faculty-subject": {
-      e.preventDefault();
-      const id = actEl.getAttribute("data-subject-id");
-      if (typeof window.removePageFacultySubject === "function") window.removePageFacultySubject(id);
       break;
     }
 
@@ -15215,7 +17196,15 @@ document.addEventListener("click", (e) => {
     case "switch-timetable-semester": {
       e.preventDefault();
       const sem = actEl.getAttribute("data-semester");
-      window.activeTimetableSemester = sem;
+      const subId = actEl.getAttribute("data-subject-id") || "";
+      if (sem) {
+        activeTimetableSemester = sem;
+        activeTimetableDivision = resolveClientTimetableDefaultDivision(sem, subId);
+        loadedTimetableCacheKey = "";
+        timetableLoadError = "";
+        isTimetableEditMode = false;
+        selectedTimetableCells = [];
+      }
       if (typeof navigate === "function") navigate("timetable");
       break;
     }
@@ -15362,19 +17351,14 @@ document.addEventListener("change", (e) => {
       if (typeof updateSignupFacultySubjectDivision === "function") updateSignupFacultySubjectDivision(id, val);
       break;
     }
-    case "update-faculty-edit-division": {
+    case "update-page-faculty-division": {
       const id = selEl.getAttribute("data-subject-id");
-      if (typeof updateFacultyEditSubjectDivision === "function") updateFacultyEditSubjectDivision(id, val);
+      if (typeof updatePageFacultySubjectDivision === "function") updatePageFacultySubjectDivision(id, val);
       break;
     }
     case "update-admin-edit-division": {
       const id = selEl.getAttribute("data-subject-id");
       if (typeof updateAdminEditFacultySubjectDivision === "function") updateAdminEditFacultySubjectDivision(id, val);
-      break;
-    }
-    case "update-page-faculty-division": {
-      const id = selEl.getAttribute("data-subject-id");
-      if (typeof window.updatePageFacultySubjectDivision === "function") window.updatePageFacultySubjectDivision(id, val);
       break;
     }
     case "switch-faculty-active-subject": {
@@ -15464,14 +17448,14 @@ document.addEventListener("submit", (e) => {
       if (!v) {
         if (sUserErr) { sUserErr.textContent = "Username is required."; sUserErr.classList.add("visible"); }
         sUser.classList.add("input-error");
-      } else if (v.length < 3) {
-        if (sUserErr) { sUserErr.textContent = "Username must be at least 3 characters."; sUserErr.classList.add("visible"); }
+      } else if (!/^[A-Za-z0-9_.-]{4,30}$/.test(v)) {
+        if (sUserErr) { sUserErr.textContent = "Username must be 4–30 letters, numbers, dot, dash or underscore."; sUserErr.classList.add("visible"); }
         sUser.classList.add("input-error");
       }
     });
     sUser.addEventListener("input", () => {
       const v = sUser.value.trim();
-      if (v.length >= 3) {
+      if (/^[A-Za-z0-9_.-]{4,30}$/.test(v)) {
         if (sUserErr) { sUserErr.textContent = ""; sUserErr.classList.remove("visible"); }
         sUser.classList.remove("input-error");
       }
@@ -15481,16 +17465,15 @@ document.addEventListener("submit", (e) => {
   if (sPass) {
     sPass.addEventListener("blur", () => {
       const v = sPass.value;
-      if (!v) {
-        if (sPassErr) { sPassErr.textContent = "Password is required."; sPassErr.classList.add("visible"); }
-        sPass.classList.add("input-error");
-      } else if (v.length < 6) {
-        if (sPassErr) { sPassErr.textContent = "Password must be at least 6 characters."; sPassErr.classList.add("visible"); }
+      const err = typeof validatePasswordStrength === "function" ? validatePasswordStrength(v) : (v.length < 10 ? "Password must contain at least 10 characters." : null);
+      if (err) {
+        if (sPassErr) { sPassErr.textContent = err; sPassErr.classList.add("visible"); }
         sPass.classList.add("input-error");
       }
     });
     sPass.addEventListener("input", () => {
-      if (sPass.value.length >= 6) {
+      const err = typeof validatePasswordStrength === "function" ? validatePasswordStrength(sPass.value) : (sPass.value.length < 10 ? "Password must contain at least 10 characters." : null);
+      if (!err) {
         if (sPassErr) { sPassErr.textContent = ""; sPassErr.classList.remove("visible"); }
         sPass.classList.remove("input-error");
       }
@@ -15516,6 +17499,1763 @@ document.addEventListener("submit", (e) => {
         if (sEmailErr) { sEmailErr.textContent = ""; sEmailErr.classList.remove("visible"); }
         sEmail.classList.remove("input-error");
       }
+    });
+  }
+})();
+
+/* ============================================================================
+   ROUND 4D: ACADEMIC PROGRESSION, LIFECYCLE & STUDENT ADVANCEMENT PORTAL
+   ============================================================================ */
+
+const r4dAdminState = {
+  ownerUsername: "",
+  activeTab: "pending",
+  groups: [],
+  groupsError: "",
+  selectedSourceSemester: "",
+  selectedTargetAcademicYear: "",
+  preview: null,
+  previewLoading: false,
+  previewError: "",
+  previewFilter: "all",
+  previewSearch: "",
+  manuallyExcludedIds: [],
+  batches: [],
+  batchesLoading: false,
+  batchesError: "",
+  expandedBatchId: "",
+  expandedBatchDetail: null,
+  graduatedUsers: [],
+  graduatedLoading: false,
+  graduatedError: "",
+  gradSearch: "",
+  gradDivFilter: "all",
+  pendingModalContext: null,
+  lastModalTrigger: null
+};
+
+const r4dStudentState = {
+  ownerUsername: "",
+  loading: false,
+  error: "",
+  placement: null,
+  eligibility: null,
+  requests: [],
+  ledger: [],
+  submitting: false
+};
+
+function r4dResetSessionStates() {
+  r4dAdminState.ownerUsername = "";
+  r4dAdminState.activeTab = "pending";
+  r4dAdminState.groups = [];
+  r4dAdminState.groupsError = "";
+  r4dAdminState.selectedSourceSemester = "";
+  r4dAdminState.selectedTargetAcademicYear = "";
+  r4dAdminState.preview = null;
+  r4dAdminState.previewError = "";
+  r4dAdminState.previewFilter = "all";
+  r4dAdminState.previewSearch = "";
+  r4dAdminState.manuallyExcludedIds = [];
+  r4dAdminState.batches = [];
+  r4dAdminState.expandedBatchId = "";
+  r4dAdminState.expandedBatchDetail = null;
+  r4dAdminState.graduatedUsers = [];
+  r4dStudentState.ownerUsername = "";
+  r4dStudentState.placement = null;
+  r4dStudentState.eligibility = null;
+  r4dStudentState.requests = [];
+  r4dStudentState.ledger = [];
+}
+
+function r4dEscapeDate(iso) {
+  if (!iso) return "—";
+  try {
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return escapeHtml(String(iso));
+    return escapeHtml(d.toLocaleString("en-IN", { dateStyle: "medium", timeStyle: "short" }));
+  } catch (_) {
+    return escapeHtml(String(iso));
+  }
+}
+
+function r4dGenerateOperationId(sourceSemester) {
+  const semTag = String(sourceSemester || "sem").replace(/[^a-z0-9]+/gi, "").toLowerCase().slice(0, 12);
+  const rand = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID().slice(0, 12)
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  return `r4d-${semTag}-${rand}`;
+}
+
+function r4dFormatPlacementStateBadge(state) {
+  const s = String(state || "legacy_verification_required").trim().toLowerCase();
+  if (s === "aligned") {
+    return `<span class="chip-sm" style="background:#dcfce7; color:#15803d;">Aligned</span>`;
+  }
+  if (s === "student_modified_pending_review") {
+    return `<span class="chip-sm" style="background:#fef3c7; color:#92400e;">Self-Edit Conflict</span>`;
+  }
+  return `<span class="chip-sm" style="background:#f1f5f9; color:#475569;">Unverified Legacy</span>`;
+}
+
+function r4dFormatRequestStatusChip(status) {
+  const s = String(status || "").trim().toLowerCase();
+  if (s === "approved") return `<span class="status good">Approved</span>`;
+  if (s === "pending") return `<span class="status warn">Pending</span>`;
+  if (s === "cancelled") return `<span class="status">Cancelled</span>`;
+  if (s === "rejected" || s === "superseded") return `<span class="status bad">${escapeHtml(s.charAt(0).toUpperCase() + s.slice(1))}</span>`;
+  return `<span class="status">${escapeHtml(s || "Unknown")}</span>`;
+}
+
+async function r4dFetchJson(url, options = {}) {
+  const opts = { ...options };
+  const headers = { ...(opts.headers || {}) };
+  if (typeof opts.body === "string" && !headers["Content-Type"] && !headers["content-type"]) {
+    headers["Content-Type"] = "application/json";
+  }
+  opts.headers = headers;
+  const response = await authenticatedFetch(url, opts);
+  let data = null;
+  try {
+    data = await response.json();
+  } catch (_) {
+    data = null;
+  }
+  return { response, data };
+}
+
+function r4dToggleModal(modalId, isOpen) {
+  const modal = $(modalId);
+  if (!modal) return;
+  if (isOpen) {
+    modal.classList.remove("hidden");
+    modal.classList.add("open");
+    modal.style.display = "flex";
+    const closeBtn = modal.querySelector(".ai-modal-close");
+    if (closeBtn) {
+      setTimeout(() => { try { closeBtn.focus(); } catch (_) {} }, 30);
+    }
+  } else {
+    modal.classList.remove("open");
+    modal.classList.add("hidden");
+    modal.style.display = "none";
+    if (r4dAdminState.lastModalTrigger && document.contains(r4dAdminState.lastModalTrigger)) {
+      try { r4dAdminState.lastModalTrigger.focus(); } catch (_) {}
+      r4dAdminState.lastModalTrigger = null;
+    }
+  }
+}
+
+function closeProgressionApproveModal() {
+  r4dAdminState.pendingModalContext = null;
+  const verifyBtn = $("progApproveVerifyBtn");
+  const submitBtn = $("progApproveSubmitBtn");
+  const cancelBtn = $("cancelProgApproveBtn");
+  const feedback = $("progApproveFeedback");
+  const check = $("progApproveConfirmCheck");
+  if (verifyBtn) verifyBtn.classList.add("hidden");
+  if (submitBtn) {
+    submitBtn.disabled = false;
+    submitBtn.textContent = "Confirm Bulk Approval";
+  }
+  if (cancelBtn) cancelBtn.disabled = false;
+  if (feedback) {
+    feedback.style.display = "none";
+    feedback.textContent = "";
+    feedback.className = "message";
+  }
+  if (check) check.checked = false;
+  r4dToggleModal("progressionApproveModal", false);
+}
+
+function closeGraduationCorrectionModal() {
+  const feedback = $("gradCorrFeedback");
+  const reason = $("gradCorrReasonInput");
+  const check = $("gradCorrConfirmCheck");
+  const submitBtn = $("gradCorrSubmitBtn");
+  const cancelBtn = $("cancelGradCorrBtn");
+  if (feedback) {
+    feedback.style.display = "none";
+    feedback.textContent = "";
+    feedback.className = "message";
+  }
+  if (reason) reason.value = "";
+  if (check) check.checked = false;
+  if (submitBtn) {
+    submitBtn.disabled = false;
+    submitBtn.textContent = "Restore to Active Enrollment";
+  }
+  if (cancelBtn) cancelBtn.disabled = false;
+  r4dToggleModal("graduationCorrectionModal", false);
+}
+
+function closeStudentLifecycleModal() {
+  r4dToggleModal("studentLifecycleModal", false);
+}
+
+/* ---------------- ADMIN LIFECYCLE & PROGRESSION WORKSPACE ---------------- */
+
+function renderAdminProgressionPageHtml() {
+  if (!currentUser || currentUser.role !== "admin") {
+    return `<section class="panel"><div class="empty-state">Administrator access required.</div></section>`;
+  }
+  return `<section class="panel" id="adminProgressionRoot">
+    <div class="panel-head" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+      <div>
+        <h3>${currentUser.isHeadAdmin ? "Academic Progression &amp; Graduation Management" : "Institutional Lifecycle &amp; Graduation Registry"}</h3>
+        <span class="badge">${currentUser.isHeadAdmin ? "Head Admin Workspace" : "Read-Only Admin View"}</span>
+      </div>
+      <div style="display:flex; gap:8px; flex-wrap:wrap;">
+        <button type="button" class="secondary-btn" id="r4dRefreshProgressionBtn" style="margin:0; min-height:40px; padding:6px 14px; font-size:12.5px; font-weight:700;">
+          ${renderIcon("rotate-cw", 16)} Refresh Data
+        </button>
+      </div>
+    </div>
+    <div id="r4dAdminProgressionMount">
+      <div class="cs-r4d-loading">Loading progression and lifecycle data...</div>
+    </div>
+  </section>`;
+}
+
+function buildAdminRoleBannerHtml(isHeadAdmin) {
+  if (isHeadAdmin) {
+    return `<div class="cs-r4d-role-banner">
+      <div>
+        <strong style="display:block; font-size:14px;">Head Admin Designation Active</strong>
+        <div style="font-size:12.5px; margin-top:2px;">You are authorized to preview pending semester batches, approve semester advancement / Sem 6 auto-graduation, reconcile conflicting student placements, and execute graduation corrections.</div>
+      </div>
+      <span class="chip-sm" style="background:#dbeafe; color:#1d4ed8;">Designated Head Admin</span>
+    </div>`;
+  }
+  return `<div class="cs-r4d-role-banner is-readonly">
+    <div>
+      <strong style="display:block; font-size:14px;">Read-Only Lifecycle Access</strong>
+      <div style="font-size:12.5px; margin-top:2px;">Only the designated Head Admin can approve bulk semester advancement, reconcile placement conflicts, or correct graduation status. Graduation records and student lifecycle histories remain readable for operational review.</div>
+    </div>
+    <span class="chip-sm" style="background:#fef3c7; color:#92400e;">Read-Only Role</span>
+  </div>`;
+}
+
+function r4dGetPreviewSelectionSummary(preview) {
+  const eligible = preview && Array.isArray(preview.eligibleStudents) ? preview.eligibleStudents : [];
+  const excludedAuto = preview && Array.isArray(preview.excludedStudents) ? preview.excludedStudents : [];
+  const eligibleIdSet = new Set(eligible.map(e => e.studentId).filter(Boolean));
+  const manualSet = new Set((r4dAdminState.manuallyExcludedIds || []).filter(id => eligibleIdSet.has(id)));
+  const selectedStudents = eligible.filter(e => !manualSet.has(e.studentId));
+  const manualExcludedStudents = eligible.filter(e => manualSet.has(e.studentId));
+  return {
+    totalEligible: eligible.length,
+    selectedCount: selectedStudents.length,
+    manualExcludedCount: manualExcludedStudents.length,
+    autoExcludedCount: excludedAuto.length,
+    manualSet,
+    selectedStudents,
+    manualExcludedStudents,
+    expectedEligibleStudentIds: eligible.map(e => e.studentId).filter(Boolean),
+    excludedStudentIds: manualExcludedStudents.map(e => e.studentId).filter(Boolean)
+  };
+}
+
+function renderAdminPreviewPanelHtml() {
+  const { preview, previewLoading, previewError, selectedSourceSemester, previewFilter, previewSearch } = r4dAdminState;
+  if (!selectedSourceSemester && !previewLoading && !previewError) {
+    return `<div class="cs-r4d-callout">Select any semester summary card above to generate a <b>read-only batch preview</b> before taking any action.</div>`;
+  }
+  if (previewLoading) {
+    return `<div class="cs-r4d-loading">Generating read-only semester batch preview...</div>`;
+  }
+  if (previewError) {
+    return `<div class="cs-r4d-callout error"><strong>Preview Blocked:</strong> ${escapeHtml(previewError)}</div>`;
+  }
+  if (!preview) return "";
+
+  const stuLookup = new Map((Array.isArray(USERS.student) ? USERS.student : []).map(u => [String(u.username || "").toLowerCase(), u]));
+  const srcSem = preview.currentSemester || selectedSourceSemester;
+  const searchLower = String(previewSearch || "").trim().toLowerCase();
+  const selSummary = r4dGetPreviewSelectionSummary(preview);
+  const destLabel = preview.isGraduationBatch
+    ? "Graduated (Alumni Archive)"
+    : `${preview.targetCourseYear || ""} - ${preview.targetSemester || ""} (${preview.targetAcademicYear || ""})`;
+
+  const eligibleRows = (preview.eligibleStudents || []).map(item => {
+    const uname = item.studentUsername || item.username || "";
+    const stu = stuLookup.get(uname.toLowerCase());
+    const isManuallyExcluded = selSummary.manualSet.has(item.studentId);
+    return {
+      ...item,
+      username: uname,
+      name: item.name || stu?.name || uname,
+      division: item.division || stu?.officialPlacement?.division || stu?.division || "—",
+      academicYear: item.currentAcademicYear || stu?.officialPlacement?.academicYear || stu?.academicYear || "—",
+      courseYear: item.currentCourseYear || stu?.officialPlacement?.courseYear || stu?.courseYear || "",
+      proposedNext: item.willGraduate ? "Graduated (Archive)" : `${item.targetCourseYear || ""} - ${item.targetSemester || preview.targetSemester || ""}`,
+      isManuallyExcluded,
+      _kind: isManuallyExcluded ? "manual_excluded" : "selected"
+    };
+  });
+  const selectedRows = eligibleRows.filter(r => !r.isManuallyExcluded);
+  const manualExcludedRows = eligibleRows.filter(r => r.isManuallyExcluded);
+  const autoExcludedRows = (preview.excludedStudents || []).map(item => {
+    const uname = item.studentUsername || item.username || "";
+    const stu = stuLookup.get(uname.toLowerCase());
+    return {
+      ...item,
+      username: uname,
+      name: item.name || stu?.name || uname,
+      division: item.division || stu?.officialPlacement?.division || stu?.division || "—",
+      admissionYear: item.admissionYear || stu?.admissionYear || "",
+      academicYear: item.currentAcademicYear || stu?.officialPlacement?.academicYear || stu?.academicYear || "—",
+      courseYear: item.currentCourseYear || stu?.officialPlacement?.courseYear || stu?.courseYear || "",
+      proposedNext: "Blocked / Auto-Ineligible",
+      _kind: "auto_excluded"
+    };
+  });
+
+  let combined = [];
+  if (previewFilter === "all") combined = [...eligibleRows, ...autoExcludedRows];
+  else if (previewFilter === "selected" || previewFilter === "eligible") combined = selectedRows;
+  else if (previewFilter === "manual_excluded") combined = manualExcludedRows;
+  else combined = autoExcludedRows;
+
+  if (searchLower) {
+    combined = combined.filter(row =>
+      String(row.name || "").toLowerCase().includes(searchLower) ||
+      String(row.username || "").toLowerCase().includes(searchLower) ||
+      String(row.studentId || "").toLowerCase().includes(searchLower) ||
+      String(row.division || "").toLowerCase().includes(searchLower) ||
+      String(row.reason || "").toLowerCase().includes(searchLower)
+    );
+  }
+
+  const primaryBtnLabel = preview.isGraduationBatch ? "Approve Sem 6 Auto-Graduation" : "Approve Advancement";
+  const canApprove = Boolean(preview.transitionReady && selSummary.selectedCount > 0);
+  const blockNote = !preview.transitionReady && preview.transitionError && preview.transitionError.message
+    ? `<div class="cs-r4d-callout error"><strong>Batch Execution Blocked:</strong> ${escapeHtml(preview.transitionError.message)}</div>`
+    : (preview.transitionReady && selSummary.totalEligible > 0 && selSummary.selectedCount === 0
+        ? `<div class="cs-r4d-callout warn"><strong>No Students Selected:</strong> All ${selSummary.totalEligible} eligible student(s) are currently manually excluded. Re-include at least one student below to execute advancement.</div>`
+        : "");
+
+  return `<div class="cs-r4d-callout success" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px; background:#f8fafc; border-color:#cbd5e1; color:#0f172a;">
+    <div>
+      <span class="chip-sm" style="background:#e0f2fe; color:#0369a1; margin-right:6px;">Preview Only — No DB Writes</span>
+      <strong>${escapeHtml(srcSem)}</strong> &rarr; <strong>${escapeHtml(destLabel)}</strong>
+      <div style="font-size:12px; color:#475569; margin-top:4px;">Uncheck any eligible student below to manually exclude them (their request remains pending for a future batch). Cohorts (<code>admissionYear</code>), divisions, and historical records remain intact.</div>
+    </div>
+    <button type="button" class="primary-btn" id="r4dOpenBulkApproveModalBtn" ${canApprove ? "" : "disabled"} style="margin:0; min-height:40px; padding:8px 16px; font-size:13px; font-weight:700;">
+      ${escapeHtml(primaryBtnLabel)} (${selSummary.selectedCount} Selected)
+    </button>
+  </div>
+  ${blockNote}
+
+  <div class="cs-r4d-kpi-row cols-4" style="margin-bottom:14px;">
+    <div class="cs-r4d-kpi"><strong>${selSummary.totalEligible}</strong><small>Total Eligible</small></div>
+    <div class="cs-r4d-kpi" style="border-color:#bbf7d0; background:#f0fdf4;"><strong style="color:#15803d;">${selSummary.selectedCount}</strong><small>Selected for ${preview.isGraduationBatch ? "Graduation" : "Advancement"}</small></div>
+    <div class="cs-r4d-kpi" style="border-color:#fed7aa; background:#fff7ed;"><strong style="color:#c2410c;">${selSummary.manualExcludedCount}</strong><small>Manually Excluded</small></div>
+    <div class="cs-r4d-kpi" style="border-color:#fecaca; background:#fef2f2;"><strong style="color:#b91c1c;">${selSummary.autoExcludedCount}</strong><small>Auto-Ineligible / Conflicted</small></div>
+  </div>
+
+  <div class="cs-r4d-toolbar">
+    <div class="cs-r4d-filter-row" role="tablist" aria-label="Filter preview students">
+      <button type="button" class="cs-r4d-filter-pill ${previewFilter === "all" ? "active" : ""}" data-r4d-preview-filter="all">All (${eligibleRows.length + autoExcludedRows.length})</button>
+      <button type="button" class="cs-r4d-filter-pill ${previewFilter === "selected" || previewFilter === "eligible" ? "active" : ""}" data-r4d-preview-filter="selected">Selected (${selectedRows.length})</button>
+      <button type="button" class="cs-r4d-filter-pill ${previewFilter === "manual_excluded" ? "active" : ""}" data-r4d-preview-filter="manual_excluded">Manually Excluded (${manualExcludedRows.length})</button>
+      <button type="button" class="cs-r4d-filter-pill ${previewFilter === "excluded" ? "active" : ""}" data-r4d-preview-filter="excluded">Auto-Ineligible (${autoExcludedRows.length})</button>
+    </div>
+    <input type="search" id="r4dPreviewSearchInput" class="cs-r4d-search-input" value="${escapeAttr(previewSearch)}" placeholder="Filter preview by student, ID, or reason" aria-label="Filter preview students">
+  </div>
+
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th style="text-align:center !important;">Include</th>
+          <th>Student</th>
+          <th>Current &amp; Official Placement</th>
+          <th>Proposed Next Step</th>
+          <th>Status / Exclusion Reason</th>
+          <th>Inspector</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${combined.length ? combined.map(row => {
+          const isAutoExcl = row._kind === "auto_excluded";
+          const isManualExcl = row._kind === "manual_excluded";
+          const includeCell = isAutoExcl
+            ? `<span class="chip-sm" style="background:#fee2e2; color:#b91c1c;" title="Automatically ineligible students cannot be selected">Locked</span>`
+            : `<label class="cs-r4d-exclude-label" title="${isManualExcl ? "Check to re-include student in this batch" : "Uncheck to manually exclude student (request stays pending)"}">
+                 <input type="checkbox" class="cs-r4d-exclude-check" data-r4d-toggle-student-id="${escapeAttr(row.studentId)}" ${isManualExcl ? "" : "checked"} aria-label="Include ${escapeAttr(row.name || row.username)} (${escapeAttr(row.username)}) in advancement batch">
+               </label>`;
+          const statusCell = row._kind === "selected"
+            ? `<span class="status good">Selected</span><div style="font-size:11.5px; color:#15803d; margin-top:3px;">Official Placement Aligned</div>`
+            : (isManualExcl
+                ? `<span class="status warn">Manually Excluded</span><div style="font-size:11.5px; color:#92400e; margin-top:3px;">Unchanged; request stays pending</div>`
+                : `<span class="status bad">Auto-Ineligible</span><div style="font-size:12px; color:#991b1b; margin-top:4px;">${escapeHtml(row.reason || row.code || "Blocked")}</div>`);
+          return `<tr data-r4d-preview-student-id="${escapeAttr(row.studentId || "")}" data-r4d-row-kind="${escapeAttr(row._kind)}">
+            <td style="text-align:center !important;">${includeCell}</td>
+            <td><strong>${escapeHtml(row.name || row.username)}</strong><br><code>${escapeHtml(row.username)}</code>${row.studentId ? `<br><small style="color:#64748b;">ID: ${escapeHtml(row.studentId)}</small>` : ""}</td>
+            <td>${escapeHtml(row.courseYear ? `${row.courseYear} - ` : "")}${escapeHtml(srcSem)}<br><small style="color:#64748b;">${escapeHtml(row.division || "—")} | AY: ${escapeHtml(row.academicYear || "—")}${row.admissionYear ? ` | Cohort: ${escapeHtml(row.admissionYear)}` : ""}</small></td>
+            <td><strong>${escapeHtml(row.proposedNext || "—")}</strong>${!isAutoExcl && preview.targetAcademicYear ? `<br><small style="color:#64748b;">Target AY: ${escapeHtml(preview.targetAcademicYear)}</small>` : ""}</td>
+            <td>${statusCell}</td>
+            <td><button type="button" class="secondary-btn" data-open-lifecycle-username="${encodeURIComponent(row.username)}" style="margin:0; min-height:36px; padding:4px 10px; font-size:12px;">Lifecycle</button></td>
+          </tr>`;
+        }).join("") : `<tr><td colspan="6" style="text-align:center;">No students match the selected preview filter.</td></tr>`}
+      </tbody>
+    </table>
+  </div>`;
+}
+
+function renderRegularAdminSemesterSummaryHtml() {
+  const students = Array.isArray(USERS.student) ? USERS.student : [];
+  const sems = ["1st Semester", "2nd Semester", "3rd Semester", "4th Semester", "5th Semester", "6th Semester"];
+  const rows = sems.map(sem => {
+    const inSem = students.filter(s => {
+      const opSem = s.officialPlacement && s.officialPlacement.semester ? s.officialPlacement.semester : s.semester;
+      return opSem === sem && String(s.status || "active").toLowerCase() === "active";
+    });
+    const conflicts = inSem.filter(s => s.placementState && s.placementState !== "aligned").length;
+    return { sem, total: inSem.length, conflicts };
+  });
+
+  return `<div class="cs-r4d-sem-grid">
+    ${rows.map(r => `<div class="cs-r4d-sem-card">
+      <div class="cs-r4d-sem-head">
+        <h4>${escapeHtml(r.sem)}</h4>
+        <span class="chip-sm" style="background:#f1f5f9; color:#475569;">Read-Only Summary</span>
+      </div>
+      <div class="cs-r4d-kpi-row">
+        <div class="cs-r4d-kpi"><strong>${r.total}</strong><small>Active Students</small></div>
+        <div class="cs-r4d-kpi"><strong>${r.total - r.conflicts}</strong><small>Aligned</small></div>
+        <div class="cs-r4d-kpi"><strong>${r.conflicts}</strong><small>Need Review</small></div>
+      </div>
+    </div>`).join("")}
+  </div>
+  <div class="cs-r4d-callout">Use the <strong>Graduation Registry</strong> tab or open any student in <strong>Students &rarr; Lifecycle</strong> to inspect read-only official placements and append-only audit trails.</div>`;
+}
+
+function renderAdminBatchesTabHtml(isHeadAdmin) {
+  if (!isHeadAdmin) {
+    return `<div class="cs-r4d-callout warn">Detailed semester batch execution audit trails are restricted to the designated Head Admin.</div>`;
+  }
+  if (r4dAdminState.batchesLoading) {
+    return `<div class="cs-r4d-loading">Loading batch execution audit history...</div>`;
+  }
+  if (r4dAdminState.batchesError) {
+    return `<div class="cs-r4d-callout error">${escapeHtml(r4dAdminState.batchesError)}</div>`;
+  }
+  const items = r4dAdminState.batches || [];
+  if (!items.length) {
+    return `<div class="empty-state">No bulk progression or auto-graduation batches have been executed yet.</div>`;
+  }
+
+  let detailMarkup = "";
+  if (r4dAdminState.expandedBatchDetail && r4dAdminState.expandedBatchId) {
+    const b = r4dAdminState.expandedBatchDetail;
+    const sampleProc = Array.isArray(b.processedRequests) ? b.processedRequests.slice(0, 15) : (Array.isArray(b.processedStudents) ? b.processedStudents.slice(0, 15) : []);
+    const allExcl = Array.isArray(b.excludedRequests) ? b.excludedRequests : (Array.isArray(b.excludedStudents) ? b.excludedStudents : []);
+    const manualExcl = allExcl.filter(e => e.exclusionType === "manual" || e.code === "MANUAL_HEAD_ADMIN_EXCLUSION");
+    const autoExcl = allExcl.filter(e => e.exclusionType !== "manual" && e.code !== "MANUAL_HEAD_ADMIN_EXCLUSION");
+    const selDisplay = typeof b.selectedCount === "number" && b.selectedCount > 0 ? b.selectedCount : Number(b.processedCount || 0);
+    detailMarkup = `<div class="cs-r4d-modal-summary" style="margin-top:16px;">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+        <strong>Batch Audit Detail: <code>${escapeHtml(b.batchId)}</code> (Op ID: <code>${escapeHtml(b.operationId)}</code>)</strong>
+        <button type="button" class="secondary-btn" id="r4dCloseBatchDetailBtn" style="margin:0; padding:4px 10px; font-size:12px;">Close Detail</button>
+      </div>
+      <div style="font-size:12.5px; color:#334155; margin-bottom:8px;">
+        Executed by <strong>${escapeHtml(b.initiatedBy || "Head Admin")}</strong> on ${r4dEscapeDate(b.executedAt || b.createdAt)} |
+        Selected: <strong>${selDisplay}</strong> | Advanced: <strong>${Number(b.processedCount || 0)}</strong> | Manual Excl: <strong>${Number(b.manualExcludedCount || manualExcl.length)}</strong> | Auto Excl: <strong>${Number(b.automaticExcludedCount || autoExcl.length)}</strong> | Graduated: <strong>${Number(b.graduatedCount || 0)}</strong>
+      </div>
+      ${sampleProc.length ? `<div style="font-size:12px; margin-bottom:6px;"><strong>Advanced Sample:</strong> ${sampleProc.map(p => `<code>${escapeHtml(p.studentUsername || p.username)}</code>`).join(", ")}</div>` : ""}
+      ${manualExcl.length ? `<div style="font-size:12px; color:#92400e; margin-bottom:6px;"><strong>Manually Excluded (Stays Pending):</strong> ${manualExcl.slice(0, 15).map(e => `<code>${escapeHtml(e.studentUsername || e.username)}</code>`).join(", ")}</div>` : ""}
+      ${autoExcl.length ? `<div style="font-size:12px; color:#991b1b;"><strong>Automatically Ineligible:</strong> ${autoExcl.slice(0, 15).map(e => `<code>${escapeHtml(e.studentUsername || e.username)}</code> (${escapeHtml(e.reason || e.code || "")})`).join("; ")}</div>` : ""}
+    </div>`;
+  }
+
+  return `<div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Batch ID</th>
+          <th>Transition</th>
+          <th>Status</th>
+          <th>Processed / Excluded / Graduated</th>
+          <th>Executor</th>
+          <th>Executed At</th>
+          <th>Details</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${items.map(b => `<tr>
+          <td><code>${escapeHtml(b.batchId)}</code><br><small style="color:#64748b;">Op: ${escapeHtml(b.operationId)}</small></td>
+          <td>${escapeHtml(b.sourceSemester)} &rarr; ${b.isGraduationBatch ? "<strong>Graduated</strong>" : escapeHtml(b.targetSemester || "—")}<br><small style="color:#64748b;">Target AY: ${escapeHtml(b.targetAcademicYear || "—")}</small></td>
+          <td><span class="status ${b.status === "completed" ? "good" : (b.status === "completed_with_exclusions" ? "warn" : "bad")}">${escapeHtml(b.status)}</span></td>
+          <td><strong>${Number(b.processedCount || 0)}</strong> / ${Number(b.excludedCount || 0)} / ${Number(b.graduatedCount || 0)}</td>
+          <td><code>${escapeHtml(b.initiatedBy || "—")}</code></td>
+          <td>${r4dEscapeDate(b.executedAt || b.createdAt)}</td>
+          <td><button type="button" class="secondary-btn" data-r4d-inspect-batch="${escapeAttr(b.batchId)}" style="margin:0; min-height:36px; padding:4px 10px; font-size:12px;">Inspect</button></td>
+        </tr>`).join("")}
+      </tbody>
+    </table>
+  </div>${detailMarkup}`;
+}
+
+function renderAdminGraduationTabHtml(isHeadAdmin) {
+  if (r4dAdminState.graduatedLoading) {
+    return `<div class="cs-r4d-loading">Loading graduated alumni directory...</div>`;
+  }
+  if (r4dAdminState.graduatedError) {
+    return `<div class="cs-r4d-callout error">${escapeHtml(r4dAdminState.graduatedError)}</div>`;
+  }
+  const searchLower = String(r4dAdminState.gradSearch || "").trim().toLowerCase();
+  const divFilter = r4dAdminState.gradDivFilter || "all";
+  let list = Array.isArray(r4dAdminState.graduatedUsers) ? r4dAdminState.graduatedUsers : [];
+  if (divFilter !== "all") {
+    list = list.filter(u => ((u.officialPlacement && u.officialPlacement.division) || u.division) === divFilter);
+  }
+  if (searchLower) {
+    list = list.filter(u =>
+      String(u.name || "").toLowerCase().includes(searchLower) ||
+      String(u.username || "").toLowerCase().includes(searchLower) ||
+      String(u.admissionYear || "").toLowerCase().includes(searchLower) ||
+      String(u.exitAcademicYear || "").toLowerCase().includes(searchLower)
+    );
+  }
+
+  return `<div class="cs-r4d-toolbar">
+    <div class="cs-r4d-filter-row" role="tablist" aria-label="Filter graduated students by division">
+      <button type="button" class="cs-r4d-filter-pill ${divFilter === "all" ? "active" : ""}" data-r4d-grad-div="all">All Divisions</button>
+      <button type="button" class="cs-r4d-filter-pill ${divFilter === "Div A" ? "active" : ""}" data-r4d-grad-div="Div A">Div A</button>
+      <button type="button" class="cs-r4d-filter-pill ${divFilter === "Div B" ? "active" : ""}" data-r4d-grad-div="Div B">Div B</button>
+    </div>
+    <input type="search" id="r4dGradSearchInput" class="cs-r4d-search-input" value="${escapeAttr(r4dAdminState.gradSearch)}" placeholder="Search graduates by name, username, cohort, or exit AY" aria-label="Search graduated students">
+  </div>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr>
+          <th>Student</th>
+          <th>Username</th>
+          <th>Admission Cohort</th>
+          <th>Final Official Placement</th>
+          <th>Exit Academic Year</th>
+          <th>Status</th>
+          <th>Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${list.length ? list.map(u => {
+          const op = u.officialPlacement || {};
+          const div = op.division || u.division || "—";
+          const sem = op.semester || u.semester || "6th Semester";
+          const yr = op.courseYear || u.courseYear || "3rd Year";
+          return `<tr>
+            <td><strong>${escapeHtml(u.name)}</strong></td>
+            <td><code>${escapeHtml(u.username)}</code></td>
+            <td>${escapeHtml(u.admissionYear || "—")}</td>
+            <td>${escapeHtml(yr)} - ${escapeHtml(sem)} (${escapeHtml(div)})</td>
+            <td>${escapeHtml(u.exitAcademicYear || op.academicYear || "—")}</td>
+            <td><span class="status warn">Graduated</span></td>
+            <td>
+              <div style="display:inline-flex; gap:6px; flex-wrap:wrap;">
+                <button type="button" class="secondary-btn" data-open-lifecycle-username="${encodeURIComponent(u.username)}" style="margin:0; min-height:36px; padding:4px 10px; font-size:12px;">Lifecycle</button>
+                ${isHeadAdmin ? `<button type="button" class="primary-btn" data-open-grad-correction="${encodeURIComponent(u.username)}" style="margin:0; min-height:36px; padding:4px 10px; font-size:12px; background:#b45309; border-color:#b45309;">Correct Graduation</button>` : ""}
+              </div>
+            </td>
+          </tr>`;
+        }).join("") : `<tr><td colspan="7" style="text-align:center;">No graduated alumni accounts match the current filter.</td></tr>`}
+      </tbody>
+    </table>
+  </div>`;
+}
+
+function renderAdminProgressionBody() {
+  const mount = $("r4dAdminProgressionMount");
+  if (!mount || !currentUser || currentUser.role !== "admin") return;
+  const isHeadAdmin = Boolean(currentUser.isHeadAdmin);
+  const tab = r4dAdminState.activeTab || "pending";
+
+  let tabContent = "";
+  if (tab === "pending") {
+    if (!isHeadAdmin) {
+      tabContent = renderRegularAdminSemesterSummaryHtml();
+    } else if (r4dAdminState.groupsError) {
+      tabContent = `<div class="cs-r4d-callout error">${escapeHtml(r4dAdminState.groupsError)}</div>`;
+    } else {
+      const groups = r4dAdminState.groups || [];
+      const cardsHtml = groups.length
+        ? `<div class="cs-r4d-sem-grid">${groups.map(g => {
+            const semName = g.currentSemester || "";
+            const selected = r4dAdminState.selectedSourceSemester === semName;
+            const dest = g.isGraduationBatch || g.targetSemester === "Graduated"
+              ? "Graduated (Archive)"
+              : `${g.targetCourseYear || ""} - ${g.targetSemester || ""} (${g.targetAcademicYear || "AY Missing"})`;
+            return `<div class="cs-r4d-sem-card ${selected ? "selected" : ""}">
+              <div class="cs-r4d-sem-head">
+                <h4>${escapeHtml(semName)}</h4>
+                <span class="chip-sm" style="background:#dbeafe; color:#1d4ed8;">${Number(g.pendingCount || 0)} Pending</span>
+              </div>
+              <div style="font-size:12.5px; color:#475569;">Destination: <strong>${escapeHtml(dest)}</strong></div>
+              <div class="cs-r4d-kpi-row">
+                <div class="cs-r4d-kpi"><strong>${Number(g.pendingCount || 0)}</strong><small>Total</small></div>
+                <div class="cs-r4d-kpi"><strong style="color:#15803d;">${Number(g.eligibleCount || 0)}</strong><small>Eligible</small></div>
+                <div class="cs-r4d-kpi"><strong style="color:#92400e;">${Number(g.excludedCount || 0)}</strong><small>Excluded</small></div>
+              </div>
+              <button type="button" class="${selected ? "primary-btn" : "secondary-btn"} full-width" data-r4d-select-sem="${escapeAttr(semName)}" data-r4d-target-ay="${escapeAttr(g.targetAcademicYear || "")}" style="margin:0; min-height:40px; font-size:12.5px; font-weight:700;">
+                ${selected ? "Preview Loaded Below" : "Load Read-Only Preview"}
+              </button>
+            </div>`;
+          }).join("")}</div>`
+        : `<div class="empty-state">No pending student semester advancement requests across active cohorts right now.</div>`;
+      tabContent = cardsHtml + renderAdminPreviewPanelHtml();
+    }
+  } else if (tab === "batches") {
+    tabContent = renderAdminBatchesTabHtml(isHeadAdmin);
+  } else {
+    tabContent = renderAdminGraduationTabHtml(isHeadAdmin);
+  }
+
+  mount.innerHTML = `
+    ${buildAdminRoleBannerHtml(isHeadAdmin)}
+    <div class="cs-r4d-tabs" role="tablist" aria-label="Progression and lifecycle views">
+      <button type="button" class="cs-r4d-tab-btn ${tab === "pending" ? "active" : ""}" data-r4d-admin-tab="pending" role="tab" aria-selected="${tab === "pending"}">
+        ${isHeadAdmin ? "Semester Advancement Queue &amp; Preview" : "Semester Enrollment Overview"}
+      </button>
+      <button type="button" class="cs-r4d-tab-btn ${tab === "graduation" ? "active" : ""}" data-r4d-admin-tab="graduation" role="tab" aria-selected="${tab === "graduation"}">
+        Graduation Registry
+      </button>
+      ${isHeadAdmin ? `<button type="button" class="cs-r4d-tab-btn ${tab === "batches" ? "active" : ""}" data-r4d-admin-tab="batches" role="tab" aria-selected="${tab === "batches"}">Executed Batch History</button>` : ""}
+    </div>
+    ${tabContent}
+  `;
+
+  bindAdminProgressionDomEvents();
+}
+
+async function loadAdminPendingGroups() {
+  if (!currentUser || !currentUser.isHeadAdmin) return;
+  r4dAdminState.groupsError = "";
+  const { response, data } = await r4dFetchJson("/api/admin/progression/requests/pending");
+  if (!response.ok || !data || !data.success) {
+    r4dAdminState.groups = [];
+    r4dAdminState.groupsError = (data && data.message) || "Unable to load pending advancement queue.";
+    return;
+  }
+  r4dAdminState.groups = Array.isArray(data.groups) ? data.groups : [];
+  if (r4dAdminState.selectedSourceSemester && !r4dAdminState.groups.some(g => g.currentSemester === r4dAdminState.selectedSourceSemester)) {
+    r4dAdminState.selectedSourceSemester = "";
+    r4dAdminState.preview = null;
+    r4dAdminState.previewError = "";
+  }
+}
+
+async function loadAdminBatchPreview(sourceSemester, targetAcademicYear = "") {
+  if (!currentUser || !currentUser.isHeadAdmin || !sourceSemester) return;
+  r4dAdminState.selectedSourceSemester = sourceSemester;
+  r4dAdminState.selectedTargetAcademicYear = targetAcademicYear || "";
+  r4dAdminState.previewLoading = true;
+  r4dAdminState.previewError = "";
+  r4dAdminState.previewFilter = "all";
+  r4dAdminState.manuallyExcludedIds = [];
+  renderAdminProgressionBody();
+
+  const payload = { sourceSemester };
+  if (targetAcademicYear) payload.targetAcademicYear = targetAcademicYear;
+  const { response, data } = await r4dFetchJson("/api/admin/progression/batches/preview", {
+    method: "POST",
+    body: JSON.stringify(payload)
+  });
+  r4dAdminState.previewLoading = false;
+  if (!response.ok || !data || !data.success) {
+    r4dAdminState.preview = null;
+    r4dAdminState.previewError = (data && data.message) || "Unable to generate semester batch preview.";
+  } else {
+    r4dAdminState.preview = data.preview || null;
+  }
+  renderAdminProgressionBody();
+}
+
+async function loadAdminBatchHistory() {
+  if (!currentUser || !currentUser.isHeadAdmin) return;
+  r4dAdminState.batchesLoading = true;
+  r4dAdminState.batchesError = "";
+  renderAdminProgressionBody();
+  const { response, data } = await r4dFetchJson("/api/admin/progression/batches?limit=50");
+  r4dAdminState.batchesLoading = false;
+  if (!response.ok || !data || !data.success) {
+    r4dAdminState.batches = [];
+    r4dAdminState.batchesError = (data && data.message) || "Unable to load executed batch history.";
+  } else {
+    r4dAdminState.batches = Array.isArray(data.items) ? data.items : [];
+  }
+  renderAdminProgressionBody();
+}
+
+async function loadGraduatedStudentsList() {
+  r4dAdminState.graduatedLoading = true;
+  r4dAdminState.graduatedError = "";
+  renderAdminProgressionBody();
+  const { response, data } = await r4dFetchJson("/api/users/public?status=graduated");
+  r4dAdminState.graduatedLoading = false;
+  if (!response.ok || !data || !data.success) {
+    r4dAdminState.graduatedUsers = [];
+    r4dAdminState.graduatedError = (data && data.message) || "Unable to load graduated accounts.";
+  } else {
+    r4dAdminState.graduatedUsers = Array.isArray(data.users) ? data.users : [];
+  }
+  renderAdminProgressionBody();
+}
+
+function openProgressionApproveModal(triggerBtn) {
+  const preview = r4dAdminState.preview;
+  if (!preview || !currentUser || !currentUser.isHeadAdmin) return;
+  const selSummary = r4dGetPreviewSelectionSummary(preview);
+  if (selSummary.selectedCount <= 0) {
+    showToast("At least one eligible student must remain selected to execute advancement.", "warning");
+    return;
+  }
+  r4dAdminState.lastModalTrigger = triggerBtn || null;
+  const srcSem = preview.currentSemester || r4dAdminState.selectedSourceSemester;
+  const opId = r4dGenerateOperationId(srcSem);
+  r4dAdminState.pendingModalContext = {
+    sourceSemester: srcSem,
+    targetAcademicYear: preview.targetAcademicYear || "",
+    isGraduationBatch: Boolean(preview.isGraduationBatch),
+    operationId: opId,
+    excludedStudentIds: selSummary.excludedStudentIds,
+    expectedEligibleStudentIds: selSummary.expectedEligibleStudentIds
+  };
+
+  const titleEl = $("progApproveTitle");
+  const subtitleEl = $("progApproveSubtitle");
+  const summaryEl = $("progApproveSummaryBox");
+  const confirmTextEl = $("progApproveConfirmText");
+  const submitBtn = $("progApproveSubmitBtn");
+  const check = $("progApproveConfirmCheck");
+  const verifyBtn = $("progApproveVerifyBtn");
+  const feedback = $("progApproveFeedback");
+
+  if (titleEl) {
+    titleEl.textContent = preview.isGraduationBatch
+      ? "Confirm Semester 6 Auto-Graduation Batch"
+      : "Confirm Semester Advancement Batch";
+  }
+  if (subtitleEl) {
+    subtitleEl.textContent = `${srcSem} -> ${preview.isGraduationBatch ? "Graduated Alumni Archive" : `${preview.targetSemester} (${preview.targetAcademicYear})`}`;
+  }
+  if (summaryEl) {
+    const excludedNamesList = selSummary.manualExcludedStudents.slice(0, 8)
+      .map(s => `${escapeHtml(s.name || s.studentUsername)} (<code>${escapeHtml(s.studentUsername)}</code>)`)
+      .join(", ");
+    const extraExcludedCount = Math.max(0, selSummary.manualExcludedCount - 8);
+    summaryEl.innerHTML = `
+      <div><strong>Source Semester:</strong> ${escapeHtml(srcSem)}</div>
+      <div style="margin-top:4px;"><strong>Destination:</strong> ${preview.isGraduationBatch ? "Graduated Status (Read-Only Archive)" : `${escapeHtml(preview.targetCourseYear)} - ${escapeHtml(preview.targetSemester)} (AY ${escapeHtml(preview.targetAcademicYear)})`}</div>
+      <div style="margin-top:4px;"><strong>Selected for ${preview.isGraduationBatch ? "Graduation" : "Advancement"}:</strong> ${selSummary.selectedCount} of ${selSummary.totalEligible} eligible</div>
+      <div style="margin-top:4px;"><strong>Manually Excluded (Stays Pending):</strong> ${selSummary.manualExcludedCount} &nbsp;|&nbsp; <strong>Auto-Ineligible:</strong> ${selSummary.autoExcludedCount}</div>
+      ${selSummary.manualExcludedCount > 0 ? `<div style="margin-top:4px; font-size:12px; color:#92400e;"><strong>Excluded Students:</strong> ${excludedNamesList}${extraExcludedCount > 0 ? ` (+${extraExcludedCount} more)` : ""}</div>` : ""}
+      <div style="margin-top:4px;"><strong>Operation Key:</strong> <code>${escapeHtml(opId)}</code></div>
+      <div style="margin-top:6px; font-size:12px; color:#475569;">Existing <code>admissionYear</code>, division assignments, attendance, CIE marks, and notices remain preserved.</div>
+    `;
+  }
+  if (confirmTextEl) {
+    confirmTextEl.textContent = preview.isGraduationBatch
+      ? "I confirm graduating all eligible 6th Semester students in this verified batch and converting their accounts to read-only archive mode."
+      : "I confirm promoting all eligible students in this verified batch using the server-assigned target semester and academic year.";
+  }
+  if (submitBtn) {
+    submitBtn.disabled = false;
+    submitBtn.textContent = preview.isGraduationBatch ? "Execute Auto-Graduation" : "Execute Advancement Batch";
+  }
+  if (check) check.checked = false;
+  if (verifyBtn) verifyBtn.classList.add("hidden");
+  if (feedback) {
+    feedback.style.display = "none";
+    feedback.textContent = "";
+    feedback.className = "message";
+  }
+  r4dToggleModal("progressionApproveModal", true);
+}
+
+function openGraduationCorrectionModal(username, triggerBtn) {
+  if (!currentUser || !currentUser.isHeadAdmin || !username) return;
+  r4dAdminState.lastModalTrigger = triggerBtn || null;
+  const student = (r4dAdminState.graduatedUsers || []).find(u => u.username === username)
+    || (USERS.student || []).find(u => u.username === username);
+  const op = student && student.officialPlacement ? student.officialPlacement : {};
+  const targetInput = $("gradCorrTargetUsername");
+  const summaryEl = $("gradCorrStudentSummary");
+  const reasonEl = $("gradCorrReasonInput");
+  const checkEl = $("gradCorrConfirmCheck");
+  const feedbackEl = $("gradCorrFeedback");
+
+  if (targetInput) targetInput.value = username;
+  if (summaryEl) {
+    summaryEl.innerHTML = student
+      ? `<div><strong>Student:</strong> ${escapeHtml(student.name)} (<code>${escapeHtml(student.username)}</code>)</div>
+         <div style="margin-top:4px;"><strong>Verified Pre-Graduation Placement:</strong> ${escapeHtml(op.courseYear || student.courseYear || "3rd Year")} - ${escapeHtml(op.semester || student.semester || "6th Semester")} (${escapeHtml(op.division || student.division || "Div A")})</div>
+         <div style="margin-top:4px;"><strong>Cohort:</strong> ${escapeHtml(student.admissionYear || "—")} &nbsp;|&nbsp; <strong>Exit AY:</strong> ${escapeHtml(student.exitAcademicYear || op.academicYear || "—")}</div>`
+      : `<div><strong>Target Student:</strong> <code>${escapeHtml(username)}</code></div>`;
+  }
+  if (reasonEl) reasonEl.value = "";
+  if (checkEl) checkEl.checked = false;
+  if (feedbackEl) {
+    feedbackEl.style.display = "none";
+    feedbackEl.textContent = "";
+    feedbackEl.className = "message";
+  }
+  r4dToggleModal("graduationCorrectionModal", true);
+}
+
+function bindAdminProgressionDomEvents() {
+  document.querySelectorAll("[data-r4d-admin-tab]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const nextTab = btn.dataset.r4dAdminTab;
+      if (!nextTab) return;
+      r4dAdminState.activeTab = nextTab;
+      if (nextTab === "graduation" && (!r4dAdminState.graduatedUsers.length || r4dAdminState.graduatedError)) {
+        await loadGraduatedStudentsList();
+        return;
+      }
+      if (nextTab === "batches" && currentUser?.isHeadAdmin && !r4dAdminState.batches.length) {
+        await loadAdminBatchHistory();
+        return;
+      }
+      renderAdminProgressionBody();
+    });
+  });
+
+  document.querySelectorAll("[data-r4d-select-sem]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      loadAdminBatchPreview(btn.dataset.r4dSelectSem, btn.dataset.r4dTargetAy || "");
+    });
+  });
+
+  document.querySelectorAll("[data-r4d-toggle-student-id]").forEach(cb => {
+    cb.addEventListener("change", () => {
+      const stuId = cb.dataset.r4dToggleStudentId;
+      if (!stuId) return;
+      const next = new Set(r4dAdminState.manuallyExcludedIds || []);
+      if (cb.checked) next.delete(stuId);
+      else next.add(stuId);
+      r4dAdminState.manuallyExcludedIds = Array.from(next);
+      renderAdminProgressionBody();
+    });
+  });
+
+  document.querySelectorAll("[data-r4d-preview-filter]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      r4dAdminState.previewFilter = btn.dataset.r4dPreviewFilter || "all";
+      renderAdminProgressionBody();
+    });
+  });
+
+  const prevSearch = $("r4dPreviewSearchInput");
+  if (prevSearch) {
+    prevSearch.addEventListener("input", () => {
+      const pos = prevSearch.selectionStart;
+      r4dAdminState.previewSearch = prevSearch.value;
+      renderAdminProgressionBody();
+      const restored = $("r4dPreviewSearchInput");
+      if (restored) {
+        restored.focus();
+        if (typeof pos === "number") restored.setSelectionRange(pos, pos);
+      }
+    });
+  }
+
+  const bulkBtn = $("r4dOpenBulkApproveModalBtn");
+  if (bulkBtn) {
+    bulkBtn.addEventListener("click", () => openProgressionApproveModal(bulkBtn));
+  }
+
+  document.querySelectorAll("[data-r4d-inspect-batch]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const batchId = btn.dataset.r4dInspectBatch;
+      if (!batchId) return;
+      const { response, data } = await r4dFetchJson(`/api/admin/progression/batches/${encodeURIComponent(batchId)}`);
+      if (response.ok && data && data.success && data.batch) {
+        r4dAdminState.expandedBatchId = batchId;
+        r4dAdminState.expandedBatchDetail = data.batch;
+        renderAdminProgressionBody();
+      } else {
+        showToast((data && data.message) || "Unable to load batch details.", "error");
+      }
+    });
+  });
+
+  const closeBatchBtn = $("r4dCloseBatchDetailBtn");
+  if (closeBatchBtn) {
+    closeBatchBtn.addEventListener("click", () => {
+      r4dAdminState.expandedBatchId = "";
+      r4dAdminState.expandedBatchDetail = null;
+      renderAdminProgressionBody();
+    });
+  }
+
+  document.querySelectorAll("[data-r4d-grad-div]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      r4dAdminState.gradDivFilter = btn.dataset.r4dGradDiv || "all";
+      renderAdminProgressionBody();
+    });
+  });
+
+  const gradSearch = $("r4dGradSearchInput");
+  if (gradSearch) {
+    gradSearch.addEventListener("input", () => {
+      const pos = gradSearch.selectionStart;
+      r4dAdminState.gradSearch = gradSearch.value;
+      renderAdminProgressionBody();
+      const restored = $("r4dGradSearchInput");
+      if (restored) {
+        restored.focus();
+        if (typeof pos === "number") restored.setSelectionRange(pos, pos);
+      }
+    });
+  }
+
+  document.querySelectorAll("[data-open-lifecycle-username]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const uname = decodeURIComponent(btn.dataset.openLifecycleUsername || "");
+      if (uname) openStudentLifecycleModal(uname, btn);
+    });
+  });
+
+  document.querySelectorAll("[data-open-grad-correction]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const uname = decodeURIComponent(btn.dataset.openGradCorrection || "");
+      if (uname) openGraduationCorrectionModal(uname, btn);
+    });
+  });
+}
+
+async function initAdminProgressionPage() {
+  if (!currentUser || currentUser.role !== "admin") return;
+  if (r4dAdminState.ownerUsername !== currentUser.username) {
+    r4dResetSessionStates();
+    r4dAdminState.ownerUsername = currentUser.username;
+  }
+  const refreshBtn = $("r4dRefreshProgressionBtn");
+  if (refreshBtn && !refreshBtn.dataset.r4dBound) {
+    refreshBtn.dataset.r4dBound = "true";
+    refreshBtn.addEventListener("click", async () => {
+      await hydrateUsersFromServer(true);
+      if (currentUser.isHeadAdmin) {
+        await loadAdminPendingGroups();
+        if (r4dAdminState.activeTab === "batches") await loadAdminBatchHistory();
+      }
+      if (r4dAdminState.activeTab === "graduation") await loadGraduatedStudentsList();
+      renderAdminProgressionBody();
+      showToast("Lifecycle and progression records refreshed.", "success");
+    });
+  }
+
+  if (currentUser.isHeadAdmin) {
+    await loadAdminPendingGroups();
+    if (r4dAdminState.activeTab === "batches") await loadAdminBatchHistory();
+  } else {
+    await loadGraduatedStudentsList();
+    if (r4dAdminState.activeTab === "batches") r4dAdminState.activeTab = "pending";
+  }
+  if (r4dAdminState.activeTab === "graduation") {
+    await loadGraduatedStudentsList();
+  }
+  renderAdminProgressionBody();
+}
+
+/* ---------------- STUDENT LIFECYCLE INSPECTOR MODAL ---------------- */
+
+async function openStudentLifecycleModal(username, triggerBtn = null) {
+  if (!username) return;
+  r4dAdminState.lastModalTrigger = triggerBtn || null;
+  const modalBody = $("stuLifecycleModalBody");
+  const titleEl = $("stuLifecycleModalTitle");
+  const subEl = $("stuLifecycleModalSubtitle");
+  if (titleEl) titleEl.textContent = `Student Lifecycle Inspector — ${username}`;
+  if (subEl) subEl.textContent = currentUser?.isHeadAdmin
+    ? "Head Admin official placement inspection, reconciliation & append-only audit log"
+    : "Read-only official placement & append-only lifecycle audit log";
+  if (modalBody) modalBody.innerHTML = `<div class="cs-r4d-loading">Loading official placement and lifecycle ledger...</div>`;
+  r4dToggleModal("studentLifecycleModal", true);
+
+  const encUser = encodeURIComponent(username);
+  const [placeRes, lifeRes, ledgerRes] = await Promise.all([
+    r4dFetchJson(`/api/users/student/${encUser}/placement`),
+    r4dFetchJson(`/api/users/student/${encUser}/lifecycle`),
+    r4dFetchJson(`/api/users/student/${encUser}/ledger?limit=30`)
+  ]);
+
+  if (!placeRes.response.ok || !placeRes.data || !placeRes.data.success) {
+    if (modalBody) {
+      modalBody.innerHTML = `<div class="cs-r4d-callout error">${escapeHtml((placeRes.data && placeRes.data.message) || "Unable to load student lifecycle data.")}</div>`;
+    }
+    return;
+  }
+
+  const lifecycle = (lifeRes.response.ok && lifeRes.data && lifeRes.data.lifecycle) || {};
+  const student = placeRes.data.student || {};
+  const placement = placeRes.data.placement || {};
+  const official = placement.officialPlacement || student.officialPlacement || {};
+  const editable = placement.editablePlacement || student;
+  const pState = placement.placementState || student.placementState || "legacy_verification_required";
+  const isHeadAdmin = Boolean(currentUser && currentUser.role === "admin" && currentUser.isHeadAdmin);
+  const items = ledgerRes.response.ok && ledgerRes.data && Array.isArray(ledgerRes.data.items) ? ledgerRes.data.items : [];
+  const stuStatus = String(lifecycle.status || student.status || "active").trim().toLowerCase();
+
+  const canReconcile = isHeadAdmin && stuStatus === "active" && pState !== "aligned";
+  const reconcileHtml = canReconcile
+    ? `<div class="cs-r4d-callout warn">
+        <strong>Placement Reconciliation Required (Head Admin)</strong>
+        <div class="cs-r4d-field" style="margin-top:8px;">
+          <label for="stuReconcileReasonInput">Administrative Reconciliation Reason (Required)</label>
+          <input type="text" id="stuReconcileReasonInput" maxlength="300" placeholder="Enter reason for official placement verification or override">
+        </div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px;">
+          ${pState === "student_modified_pending_review" ? `
+            <button type="button" class="primary-btn" data-r4d-reconcile="approve_student_change" style="margin:0; min-height:38px; padding:6px 12px; font-size:12px;">Approve Student Edit as Official</button>
+            <button type="button" class="secondary-btn" data-r4d-reconcile="enforce_official_to_editable" style="margin:0; min-height:38px; padding:6px 12px; font-size:12px;">Restore Official to Profile</button>
+          ` : `
+            <button type="button" class="primary-btn" data-r4d-reconcile="verify_official_placement" style="margin:0; min-height:38px; padding:6px 12px; font-size:12px;">Verify Current Placement as Official</button>
+          `}
+        </div>
+      </div>`
+    : "";
+
+  const gradCorrectBtnHtml = isHeadAdmin && stuStatus === "graduated"
+    ? `<div class="cs-r4d-callout warn" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+        <span>This student is currently marked <strong>Graduated</strong> (read-only archive).</span>
+        <button type="button" class="primary-btn" id="stuLifecycleGradCorrBtn" style="margin:0; min-height:38px; padding:6px 12px; font-size:12px; background:#b45309; border-color:#b45309;">Correct Graduation Status</button>
+      </div>`
+    : "";
+
+  if (modalBody) {
+    modalBody.innerHTML = `
+      <div class="cs-r4d-placement-grid">
+        <div class="cs-r4d-placement-cell">
+          <small>Student &amp; Cohort</small>
+          <b>${escapeHtml(student.name || username)}</b>
+          <div style="font-size:12px; color:#475569;"><code>${escapeHtml(student.username || username)}</code> | Cohort: ${escapeHtml(student.admissionYear || "—")}</div>
+        </div>
+        <div class="cs-r4d-placement-cell">
+          <small>Account Status</small>
+          <span class="status ${stuStatus === "active" ? "good" : (stuStatus === "suspended" ? "bad" : "warn")}">${escapeHtml(stuStatus.charAt(0).toUpperCase() + stuStatus.slice(1))}</span>
+          ${student.exitAcademicYear ? `<div style="font-size:12px; color:#475569; margin-top:4px;">Exit AY: ${escapeHtml(student.exitAcademicYear)}</div>` : ""}
+        </div>
+        <div class="cs-r4d-placement-cell">
+          <small>Official Institutional Placement</small>
+          <b>${escapeHtml(official.courseYear || "—")} - ${escapeHtml(official.semester || "Not Verified")}</b>
+          <div style="font-size:12px; color:#475569;">Div: ${escapeHtml(official.division || "—")} | AY: ${escapeHtml(official.academicYear || "—")}</div>
+        </div>
+        <div class="cs-r4d-placement-cell">
+          <small>Student Profile Alignment</small>
+          <div>${r4dFormatPlacementStateBadge(pState)}</div>
+          <div style="font-size:12px; color:#475569; margin-top:4px;">Profile: ${escapeHtml(editable.courseYear || "—")} - ${escapeHtml(editable.semester || "—")} (${escapeHtml(editable.division || "—")})</div>
+        </div>
+      </div>
+      ${reconcileHtml}
+      ${gradCorrectBtnHtml}
+      <div>
+        <h4 style="margin:4px 0 10px 0; font-size:14px; color:var(--campus-navy);">Append-Only Lifecycle Ledger (${items.length})</h4>
+        <div class="cs-r4d-ledger-list">
+          ${items.length ? items.map(ev => `<div class="cs-r4d-ledger-item">
+            <div class="cs-r4d-ledger-top">
+              <span class="chip-sm" style="background:#e0f2fe; color:#0369a1;">${escapeHtml(ev.eventType || "event")}</span>
+              <small style="color:#64748b;">${r4dEscapeDate(ev.createdAt)}</small>
+            </div>
+            <div style="font-size:12.5px; color:#1e293b;">
+              Actor: <code>${escapeHtml(ev.actorUsername || "system")}</code> (${escapeHtml(ev.actorRole || "system")})
+              ${ev.previousStatus && ev.newStatus && ev.previousStatus !== ev.newStatus ? ` | Status: ${escapeHtml(ev.previousStatus)} &rarr; <strong>${escapeHtml(ev.newStatus)}</strong>` : ""}
+            </div>
+            ${ev.reason ? `<div style="font-size:12px; color:#475569;">Reason: ${escapeHtml(ev.reason)}</div>` : ""}
+          </div>`).join("") : `<div class="cs-r4d-callout">No lifecycle ledger entries recorded for this student yet.</div>`}
+        </div>
+      </div>
+    `;
+
+    modalBody.querySelectorAll("[data-r4d-reconcile]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const reasonInput = $("stuReconcileReasonInput");
+        const reason = reasonInput ? reasonInput.value.trim() : "";
+        if (!reason) {
+          showToast("Please enter an administrative reason before reconciling placement.", "warning");
+          if (reasonInput) reasonInput.focus();
+          return;
+        }
+        await withActionLock(btn, async () => {
+          const { response, data } = await r4dFetchJson(`/api/users/student/${encUser}/official-placement/reconcile`, {
+            method: "POST",
+            body: JSON.stringify({
+              action: btn.dataset.r4dReconcile,
+              reason,
+              expectedPlacementState: pState
+            })
+          });
+          if (!response.ok || !data || !data.success) {
+            showToast((data && data.message) || "Placement reconciliation failed.", "error");
+            return;
+          }
+          showToast(data.message || "Official placement reconciled.", "success");
+          await hydrateUsersFromServer(true);
+          if (currentPage === "progression" && currentUser?.isHeadAdmin) {
+            await loadAdminPendingGroups();
+            if (r4dAdminState.selectedSourceSemester) {
+              await loadAdminBatchPreview(r4dAdminState.selectedSourceSemester, r4dAdminState.selectedTargetAcademicYear);
+            } else {
+              renderAdminProgressionBody();
+            }
+          } else if (currentPage === "students") {
+            render();
+          }
+          await openStudentLifecycleModal(username);
+        });
+      });
+    });
+
+    const gradBtn = $("stuLifecycleGradCorrBtn");
+    if (gradBtn) {
+      gradBtn.addEventListener("click", () => {
+        closeStudentLifecycleModal();
+        openGraduationCorrectionModal(username, gradBtn);
+      });
+    }
+  }
+}
+
+/* ---------------- STUDENT ADVANCEMENT PORTAL ---------------- */
+
+function renderStudentAdvancementPageHtml() {
+  if (!currentUser || currentUser.role !== "student") {
+    return `<section class="panel"><div class="empty-state">Student portal access required.</div></section>`;
+  }
+  return `<section class="panel" id="studentAdvancementRoot">
+    <div class="panel-head" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+      <div>
+        <h3>Semester Advancement &amp; Official Placement</h3>
+        <span class="badge">${escapeHtml(currentUser.admissionYear ? `Cohort ${currentUser.admissionYear}` : "BCA Lifecycle")}</span>
+      </div>
+      <button type="button" class="secondary-btn" id="r4dRefreshStudentAdvBtn" style="margin:0; min-height:40px; padding:6px 14px; font-size:12.5px; font-weight:700;">
+        ${renderIcon("rotate-cw", 16)} Refresh Status
+      </button>
+    </div>
+    <div id="r4dStudentAdvMount">
+      <div class="cs-r4d-loading">Loading official placement and semester advancement eligibility...</div>
+    </div>
+  </section>`;
+}
+
+function renderStudentAdvancementBody() {
+  const mount = $("r4dStudentAdvMount");
+  if (!mount || !currentUser || currentUser.role !== "student") return;
+  if (r4dStudentState.loading) {
+    mount.innerHTML = `<div class="cs-r4d-loading">Loading official placement and progression status...</div>`;
+    return;
+  }
+  if (r4dStudentState.error) {
+    mount.innerHTML = `<div class="cs-r4d-callout error">${escapeHtml(r4dStudentState.error)}</div>`;
+    return;
+  }
+
+  const placement = r4dStudentState.placement || {};
+  const official = placement.officialPlacement || currentUser.officialPlacement || {};
+  const editable = placement.editablePlacement || currentUser;
+  const pState = placement.placementState || currentUser.placementState || "legacy_verification_required";
+  const elig = r4dStudentState.eligibility || {};
+  const requests = Array.isArray(r4dStudentState.requests) ? r4dStudentState.requests : [];
+  const ledger = Array.isArray(r4dStudentState.ledger) ? r4dStudentState.ledger : [];
+  const isGraduated = String(currentUser.status || "").toLowerCase() === "graduated" || Boolean(currentUser.archiveReadOnly);
+
+  const archiveBanner = isGraduated
+    ? `<div class="cs-r4d-callout warn">
+        <strong>Graduated Alumni Archive (Read-Only):</strong> Congratulations on completing the BCA program (${escapeHtml(currentUser.exitAcademicYear || official.academicYear || "")}). Your account and academic history remain preserved in read-only mode.
+      </div>`
+    : "";
+
+  const conflictNote = pState === "student_modified_pending_review"
+    ? `<div class="cs-r4d-callout warn">
+        <strong>Profile Placement Mismatch Detected:</strong> Your official verified placement is <b>${escapeHtml(official.courseYear || "—")} - ${escapeHtml(official.semester || "—")} (${escapeHtml(official.division || "—")})</b>, while your editable profile currently shows <b>${escapeHtml(editable.courseYear || "—")} - ${escapeHtml(editable.semester || "—")} (${escapeHtml(editable.division || "—")})</b>. Semester advancement requires aligned placement reviewed by Head Admin.
+      </div>`
+    : (pState === "legacy_verification_required"
+      ? `<div class="cs-r4d-callout warn">
+          <strong>Official Placement Verification Pending:</strong> Your account requires one-time Head Admin placement verification before semester advancement requests can be submitted.
+        </div>`
+      : "");
+
+  const transitionPreview = elig.requestedNextSemester
+    ? (elig.graduates
+        ? `<div class="cs-r4d-info-note" style="margin-bottom:12px;">
+            <strong>Server-Resolved Next Step:</strong> ${escapeHtml(official.courseYear || "")} - ${escapeHtml(official.semester || "")} &rarr; <strong>Graduated Alumni Archive</strong> (Exit AY: ${escapeHtml(elig.targetAcademicYear || official.academicYear || "")})
+          </div>`
+        : `<div class="cs-r4d-info-note" style="margin-bottom:12px;">
+            <strong>Server-Resolved Next Step:</strong> ${escapeHtml(official.courseYear || "")} - ${escapeHtml(official.semester || "")} &rarr; <strong>${escapeHtml(elig.requestedCourseYear || "")} - ${escapeHtml(elig.requestedNextSemester || "")}</strong> (Target AY: ${escapeHtml(elig.targetAcademicYear || "")})
+          </div>`)
+    : "";
+
+  const actionArea = isGraduated
+    ? `<div class="cs-r4d-callout">Account is graduated; new semester advancement submissions are closed.</div>`
+    : (elig.canSubmit
+        ? `${transitionPreview}
+           <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
+             <div style="font-size:12.5px; color:#475569;">Advancement requests are strictly resolved from your verified official placement.</div>
+             <button type="button" class="primary-btn" id="r4dStudentSubmitAdvBtn" style="margin:0; min-height:42px; padding:8px 18px; font-size:13.5px; font-weight:700;">
+               ${elig.graduates ? "Submit Final Graduation Request" : "Request Semester Advancement"}
+             </button>
+           </div>`
+        : `${transitionPreview}<div class="cs-r4d-callout ${elig.code === "DUPLICATE_PENDING_REQUEST" ? "" : "warn"}">${escapeHtml(elig.message || "Semester advancement request is currently unavailable.")}</div>`);
+
+  mount.innerHTML = `
+    ${archiveBanner}
+    <div class="cs-r4d-placement-grid">
+      <div class="cs-r4d-placement-cell">
+        <small>Official Verified Placement</small>
+        <b>${escapeHtml(official.courseYear || "—")} - ${escapeHtml(official.semester || "Pending Verification")}</b>
+        <div style="font-size:12px; color:#475569; margin-top:4px;">Division: ${escapeHtml(official.division || "—")} | AY: ${escapeHtml(official.academicYear || "—")}</div>
+      </div>
+      <div class="cs-r4d-placement-cell">
+        <small>Admission Cohort</small>
+        <b>${escapeHtml(currentUser.admissionYear || "—")}</b>
+        <div style="font-size:12px; color:#475569; margin-top:4px;">Status: ${escapeHtml(String(currentUser.status || "active").toUpperCase())}</div>
+      </div>
+      <div class="cs-r4d-placement-cell">
+        <small>Alignment Status</small>
+        <div>${r4dFormatPlacementStateBadge(pState)}</div>
+        <div style="font-size:12px; color:#475569; margin-top:4px;">Profile: ${escapeHtml(editable.courseYear || "—")} - ${escapeHtml(editable.semester || "—")}</div>
+      </div>
+    </div>
+    ${conflictNote}
+
+    <div class="cs-r4d-modal-summary" style="margin-bottom:18px; background:#ffffff;">
+      <h4 style="margin:0 0 10px 0; font-size:15px; color:var(--campus-navy);">Next Semester Advancement Request</h4>
+      ${actionArea}
+    </div>
+
+    <div style="margin-bottom:20px;">
+      <h4 style="margin:0 0 10px 0; font-size:15px; color:var(--campus-navy);">My Advancement Requests (${requests.length})</h4>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Request ID</th>
+              <th>Transition</th>
+              <th>Target Academic Year</th>
+              <th>Submitted At</th>
+              <th>Status</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${requests.length ? requests.map(r => `<tr>
+              <td><code>${escapeHtml(r.requestId)}</code></td>
+              <td>${escapeHtml(r.currentSemester)} &rarr; <strong>${escapeHtml(r.requestedNextSemester)}</strong></td>
+              <td>${escapeHtml(r.targetAcademicYear || "—")}</td>
+              <td>${r4dEscapeDate(r.createdAt)}</td>
+              <td>${r4dFormatRequestStatusChip(r.status)}${r.approvedBatchId ? `<div style="font-size:11px; color:#64748b; margin-top:3px;">Batch: ${escapeHtml(r.approvedBatchId)}</div>` : ""}</td>
+              <td>${r.status === "pending" && !isGraduated
+                ? `<button type="button" class="danger-btn" data-cancel-adv-req="${escapeAttr(r.requestId)}" style="margin:0; min-height:36px; padding:4px 12px; font-size:12px;">Cancel</button>`
+                : `<span style="color:#94a3b8; font-size:12px;">—</span>`}</td>
+            </tr>`).join("") : `<tr><td colspan="6" style="text-align:center;">No semester advancement requests submitted yet.</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div>
+      <h4 style="margin:0 0 10px 0; font-size:15px; color:var(--campus-navy);">Academic Lifecycle History (${ledger.length})</h4>
+      <div class="cs-r4d-ledger-list">
+        ${ledger.length ? ledger.map(ev => `<div class="cs-r4d-ledger-item">
+          <div class="cs-r4d-ledger-top">
+            <span class="chip-sm" style="background:#e0f2fe; color:#0369a1;">${escapeHtml(ev.eventType || "lifecycle_event")}</span>
+            <small style="color:#64748b;">${r4dEscapeDate(ev.createdAt)}</small>
+          </div>
+          <div style="font-size:12.5px; color:#1e293b;">
+            Updated by <code>${escapeHtml(ev.actorUsername || "system")}</code> (${escapeHtml(ev.actorRole || "system")})
+            ${ev.newPlacement && ev.newPlacement.semester ? ` &rarr; <strong>${escapeHtml(ev.newPlacement.courseYear || "")} - ${escapeHtml(ev.newPlacement.semester)}</strong>` : ""}
+          </div>
+        </div>`).join("") : `<div class="cs-r4d-callout">No lifecycle events recorded yet.</div>`}
+      </div>
+    </div>
+  `;
+
+  const submitBtn = $("r4dStudentSubmitAdvBtn");
+  if (submitBtn) {
+    submitBtn.addEventListener("click", async () => {
+      await withActionLock(submitBtn, async () => {
+        const { response, data } = await r4dFetchJson("/api/advancement-requests", {
+          method: "POST",
+          body: JSON.stringify({})
+        });
+        if (!response.ok || !data || !data.success) {
+          showToast((data && data.message) || "Unable to submit semester advancement request.", "error");
+          await loadStudentAdvancementData();
+          return;
+        }
+        showToast(data.message || "Semester advancement request submitted.", "success");
+        await loadStudentAdvancementData();
+      });
+    });
+  }
+
+  mount.querySelectorAll("[data-cancel-adv-req]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const reqId = btn.dataset.cancelAdvReq;
+      if (!reqId) return;
+      await withActionLock(btn, async () => {
+        const { response, data } = await r4dFetchJson(`/api/advancement-requests/${encodeURIComponent(reqId)}/cancel`, {
+          method: "POST",
+          body: JSON.stringify({})
+        });
+        if (!response.ok || !data || !data.success) {
+          showToast((data && data.message) || "Unable to cancel advancement request.", "error");
+          return;
+        }
+        showToast(data.message || "Advancement request cancelled.", "success");
+        await loadStudentAdvancementData();
+      });
+    });
+  });
+}
+
+async function loadStudentAdvancementData(options = {}) {
+  const { silent = false } = options || {};
+  if (!currentUser || currentUser.role !== "student") return;
+  if (silent && (r4dStudentState.loading || r4dStudentState.submitting)) return;
+  if (!silent) {
+    r4dStudentState.loading = true;
+    r4dStudentState.error = "";
+    renderStudentAdvancementBody();
+  }
+
+  const encUser = encodeURIComponent(currentUser.username);
+  const [placeRes, reqRes, ledgerRes] = await Promise.all([
+    r4dFetchJson(`/api/users/student/${encUser}/placement`),
+    r4dFetchJson("/api/advancement-requests/my"),
+    r4dFetchJson(`/api/users/student/${encUser}/ledger?limit=50`)
+  ]);
+
+  r4dStudentState.loading = false;
+  if (!reqRes.response.ok || !reqRes.data || !reqRes.data.success) {
+    if (!silent) {
+      r4dStudentState.error = (reqRes.data && reqRes.data.message) || "Unable to load advancement portal data.";
+      renderStudentAdvancementBody();
+    }
+    return;
+  }
+
+  r4dStudentState.placement = placeRes.response.ok && placeRes.data ? placeRes.data.placement : null;
+  r4dStudentState.requests = Array.isArray(reqRes.data.requests) ? reqRes.data.requests : [];
+  r4dStudentState.eligibility = reqRes.data.eligibility || null;
+  r4dStudentState.ledger = ledgerRes.response.ok && ledgerRes.data && Array.isArray(ledgerRes.data.items)
+    ? ledgerRes.data.items
+    : [];
+  renderStudentAdvancementBody();
+}
+
+async function initStudentAdvancementPage() {
+  if (!currentUser || currentUser.role !== "student") return;
+  if (r4dStudentState.ownerUsername !== currentUser.username) {
+    r4dResetSessionStates();
+    r4dStudentState.ownerUsername = currentUser.username;
+  }
+  const refreshBtn = $("r4dRefreshStudentAdvBtn");
+  if (refreshBtn && !refreshBtn.dataset.r4dBound) {
+    refreshBtn.dataset.r4dBound = "true";
+    refreshBtn.addEventListener("click", () => loadStudentAdvancementData());
+  }
+  await loadStudentAdvancementData();
+}
+
+/* ---------------- GLOBAL MODAL FORM HANDLERS (INITIALIZED ONCE) ---------------- */
+
+(function initRound4DModalHandlers() {
+  const closeApprove = $("closeProgApproveModalBtn");
+  const cancelApprove = $("cancelProgApproveBtn");
+  const overlayApprove = $("progApproveOverlay");
+  [closeApprove, cancelApprove, overlayApprove].forEach(el => {
+    if (el) el.addEventListener("click", closeProgressionApproveModal);
+  });
+
+  const closeCorr = $("closeGradCorrModalBtn");
+  const cancelCorr = $("cancelGradCorrBtn");
+  const overlayCorr = $("gradCorrOverlay");
+  [closeCorr, cancelCorr, overlayCorr].forEach(el => {
+    if (el) el.addEventListener("click", closeGraduationCorrectionModal);
+  });
+
+  const closeLife = $("closeStuLifecycleModalBtn");
+  const footerLife = $("closeStuLifecycleFooterBtn");
+  const overlayLife = $("stuLifecycleOverlay");
+  [closeLife, footerLife, overlayLife].forEach(el => {
+    if (el) el.addEventListener("click", closeStudentLifecycleModal);
+  });
+
+  const verifyBtn = $("progApproveVerifyBtn");
+  if (verifyBtn) {
+    verifyBtn.addEventListener("click", async () => {
+      const ctx = r4dAdminState.pendingModalContext;
+      if (!ctx || !ctx.operationId) return;
+      const feedback = $("progApproveFeedback");
+      await withActionLock(verifyBtn, async () => {
+        const { response, data } = await r4dFetchJson(`/api/admin/progression/batches/${encodeURIComponent(ctx.operationId)}`);
+        if (response.ok && data && data.success && data.batch) {
+          const b = data.batch;
+          if (feedback) {
+            feedback.className = "message success";
+            feedback.textContent = `Verified Completed Batch (${b.batchId}): Processed ${b.processedCount}, Excluded ${b.excludedCount}, Graduated ${b.graduatedCount || 0}. No duplicate action needed.`;
+            feedback.style.display = "block";
+          }
+          showToast(`Verified batch ${b.batchId} was already recorded safely.`, "success");
+          await hydrateUsersFromServer(true);
+          await loadAdminPendingGroups();
+          r4dAdminState.preview = null;
+          renderAdminProgressionBody();
+          return;
+        }
+        if (response.status === 404) {
+          if (feedback) {
+            feedback.className = "message";
+            feedback.textContent = `No persisted batch was found for Operation Key ${ctx.operationId}. You can safely retry executing with this same Operation Key.`;
+            feedback.style.display = "block";
+          }
+          return;
+        }
+        if (feedback) {
+          feedback.className = "message error";
+          feedback.textContent = (data && data.message) || "Unable to verify batch status yet.";
+          feedback.style.display = "block";
+        }
+      });
+    });
+  }
+
+  const approveForm = $("progressionApproveForm");
+  if (approveForm) {
+    approveForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const ctx = r4dAdminState.pendingModalContext;
+      if (!ctx || !currentUser || !currentUser.isHeadAdmin) return;
+      const check = $("progApproveConfirmCheck");
+      const feedback = $("progApproveFeedback");
+      const submitBtn = $("progApproveSubmitBtn");
+      const cancelBtn = $("cancelProgApproveBtn");
+      const verifyEl = $("progApproveVerifyBtn");
+
+      if (!check || !check.checked) {
+        if (feedback) {
+          feedback.className = "message error";
+          feedback.textContent = "Please check the confirmation checkbox to proceed.";
+          feedback.style.display = "block";
+        }
+        return;
+      }
+
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Executing Batch...";
+      }
+      if (cancelBtn) cancelBtn.disabled = true;
+      if (feedback) feedback.style.display = "none";
+
+      try {
+        const payload = {
+          sourceSemester: ctx.sourceSemester,
+          operationId: ctx.operationId,
+          excludedStudentIds: Array.isArray(ctx.excludedStudentIds) ? ctx.excludedStudentIds : [],
+          expectedEligibleStudentIds: Array.isArray(ctx.expectedEligibleStudentIds) ? ctx.expectedEligibleStudentIds : []
+        };
+        if (ctx.targetAcademicYear) payload.targetAcademicYear = ctx.targetAcademicYear;
+
+        const { response, data } = await r4dFetchJson("/api/admin/progression/batches/execute", {
+          method: "POST",
+          headers: { "X-Idempotency-Key": ctx.operationId },
+          body: JSON.stringify(payload)
+        });
+
+        if (response.status >= 502 && response.status <= 504) {
+          if (verifyEl) verifyEl.classList.remove("hidden");
+          if (feedback) {
+            feedback.className = "message";
+            feedback.textContent = `Server gateway interruption (${response.status}). Click "Verify Batch Status" before retrying to confirm whether Operation Key ${ctx.operationId} already completed.`;
+            feedback.style.display = "block";
+          }
+          if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = "Retry With Same Key"; }
+          if (cancelBtn) cancelBtn.disabled = false;
+          return;
+        }
+
+        if (!response.ok || !data || !data.success) {
+          if (feedback) {
+            feedback.className = "message error";
+            feedback.textContent = (data && data.message) || "Batch advancement execution blocked.";
+            feedback.style.display = "block";
+          }
+          if (data && data.code === "STALE_BATCH_PREVIEW") {
+            await loadAdminPendingGroups();
+            if (r4dAdminState.selectedSourceSemester) {
+              await loadAdminBatchPreview(r4dAdminState.selectedSourceSemester, r4dAdminState.selectedTargetAcademicYear);
+            }
+          }
+          if (submitBtn) {
+            submitBtn.disabled = false;
+            submitBtn.textContent = ctx.isGraduationBatch ? "Execute Auto-Graduation" : "Execute Advancement Batch";
+          }
+          if (cancelBtn) cancelBtn.disabled = false;
+          return;
+        }
+
+        const batch = data.batch || {};
+        const msg = data.idempotentReplay
+          ? `Idempotent Replay (${batch.batchId}): Existing batch returned without duplicate mutations.`
+          : `Batch ${batch.batchId} complete: Advanced ${batch.processedCount || 0}, Excluded ${batch.excludedCount || 0}${batch.manualExcludedCount ? ` (${batch.manualExcludedCount} manual)` : ""}${batch.graduatedCount ? `, Graduated ${batch.graduatedCount}` : ""}.`;
+        closeProgressionApproveModal();
+        showToast(msg, "success");
+        await hydrateUsersFromServer(true);
+        await loadAdminPendingGroups();
+        r4dAdminState.selectedSourceSemester = "";
+        r4dAdminState.preview = null;
+        r4dAdminState.previewError = "";
+        r4dAdminState.manuallyExcludedIds = [];
+        await loadAdminBatchHistory();
+        if (batch.isGraduationBatch) {
+          await loadGraduatedStudentsList();
+        }
+        renderAdminProgressionBody();
+      } catch (networkErr) {
+        if (verifyEl) verifyEl.classList.remove("hidden");
+        if (feedback) {
+          feedback.className = "message";
+          feedback.textContent = `Network uncertainty (${networkErr && networkErr.message ? networkErr.message : "connection interrupted"}). Click "Verify Batch Status" to inspect Operation Key ${ctx.operationId} before retrying.`;
+          feedback.style.display = "block";
+        }
+        if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = "Retry With Same Key"; }
+        if (cancelBtn) cancelBtn.disabled = false;
+      }
+    });
+  }
+
+  const gradCorrForm = $("graduationCorrectionForm");
+  if (gradCorrForm) {
+    gradCorrForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const targetEl = $("gradCorrTargetUsername");
+      const reasonEl = $("gradCorrReasonInput");
+      const checkEl = $("gradCorrConfirmCheck");
+      const feedback = $("gradCorrFeedback");
+      const submitBtn = $("gradCorrSubmitBtn");
+      const cancelBtn = $("cancelGradCorrBtn");
+      const username = targetEl ? targetEl.value.trim() : "";
+
+      if (!username || !currentUser || !currentUser.isHeadAdmin) return;
+      if (!checkEl || !checkEl.checked) {
+        if (feedback) {
+          feedback.className = "message error";
+          feedback.textContent = "Please confirm restoring the student to active enrollment.";
+          feedback.style.display = "block";
+        }
+        return;
+      }
+
+      if (submitBtn) {
+        submitBtn.disabled = true;
+        submitBtn.textContent = "Restoring...";
+      }
+      if (cancelBtn) cancelBtn.disabled = true;
+      if (feedback) feedback.style.display = "none";
+
+      const reason = reasonEl ? reasonEl.value.trim() : "";
+      const body = { confirmCorrection: true };
+      if (reason) body.reason = reason;
+
+      const { response, data } = await r4dFetchJson(`/api/users/student/${encodeURIComponent(username)}/graduation-correction`, {
+        method: "POST",
+        body: JSON.stringify(body)
+      });
+
+      if (!response.ok || !data || !data.success) {
+        if (feedback) {
+          feedback.className = "message error";
+          feedback.textContent = (data && data.message) || "Graduation correction failed.";
+          feedback.style.display = "block";
+        }
+        if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = "Restore to Active Enrollment"; }
+        if (cancelBtn) cancelBtn.disabled = false;
+        return;
+      }
+
+      closeGraduationCorrectionModal();
+      showToast(data.message || `Graduation reversed for ${username} by ${data.correctedBy || "Head Admin"}.`, "success");
+      await hydrateUsersFromServer(true);
+      if (currentPage === "progression") {
+        await loadGraduatedStudentsList();
+        renderAdminProgressionBody();
+      } else if (currentPage === "students") {
+        render();
+      }
+    });
+  }
+})();
+
+// ============================================================================
+// ADMIN FACULTY REGISTRATION APPROVAL WORKFLOW
+// ============================================================================
+
+let adminFacultyTab = "active";
+let adminFacultyRegState = {
+  loaded: false,
+  loading: false,
+  error: "",
+  items: [],
+  counts: { pending: 0, approvedSelfRegistered: 0, activeFaculty: 0, rejected: 0, total: 0 }
+};
+
+async function loadAdminFacultyRegistrations(options = {}) {
+  const { silentRender = false } = options || {};
+  if (!currentUser || currentUser.role !== "admin") return;
+  adminFacultyRegState.loading = true;
+  adminFacultyRegState.error = "";
+  try {
+    const res = await authenticatedFetch(`${API_BASE_URL}/api/admin/faculty-registrations?status=all`, {
+      cache: "no-store"
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data || !data.success) {
+      adminFacultyRegState.error = (data && data.message) || "Unable to load faculty registration requests.";
+    } else {
+      adminFacultyRegState.items = Array.isArray(data.registrations) ? data.registrations.map(sanitizeClientUser) : [];
+      adminFacultyRegState.counts = data.counts || adminFacultyRegState.counts;
+      adminFacultyRegState.loaded = true;
+    }
+  } catch (err) {
+    adminFacultyRegState.error = err.message || "Unable to load faculty registration requests.";
+  } finally {
+    adminFacultyRegState.loading = false;
+  }
+  if (!silentRender && currentPage === "faculty") {
+    const content = $("content");
+    if (content) {
+      content.innerHTML = pages.faculty();
+      initAdminUserManagement("faculty");
+    }
+  }
+}
+
+function openFacultyApprovalDecisionModal(username, action) {
+  const modal = $("facultyApprovalDecisionModal");
+  if (!modal || !username || (action !== "approve" && action !== "reject")) return;
+  const applicant = (adminFacultyRegState.items || []).find(u => String(u.username || "").toLowerCase() === username.toLowerCase())
+    || (USERS.faculty || []).find(u => String(u.username || "").toLowerCase() === username.toLowerCase());
+  const isApprove = action === "approve";
+  if ($("facApprovalTargetUsername")) $("facApprovalTargetUsername").value = applicant ? applicant.username : username;
+  if ($("facApprovalAction")) $("facApprovalAction").value = action;
+  if ($("facApprovalModalTitle")) $("facApprovalModalTitle").textContent = isApprove ? "Approve Faculty Registration" : "Reject Faculty Registration";
+  if ($("facApprovalModalSubtitle")) {
+    $("facApprovalModalSubtitle").textContent = isApprove
+      ? "Activate this faculty account with its requested subjects and department"
+      : "Reject this registration request without deleting the record";
+  }
+  const summaryEl = $("facApprovalApplicantSummary");
+  if (summaryEl) {
+    const displayName = applicant ? (applicant.name || applicant.username) : username;
+    const displayEmail = applicant ? (applicant.email || "—") : "—";
+    const displayDept = applicant ? (applicant.department || "Department of Computer Science & Applications") : "—";
+    const subCount = applicant ? getFacultyEligibleSubjects(applicant).length : 0;
+    summaryEl.innerHTML = `
+      <div><strong>${escapeHtml(displayName)}</strong> (<code>@${escapeHtml(applicant ? applicant.username : username)}</code>)</div>
+      <div style="font-size:12.5px; color:#475569; margin-top:4px;">${escapeHtml(displayEmail)}</div>
+      <div style="font-size:12px; color:#64748b; margin-top:2px;">${escapeHtml(displayDept)} &bull; ${subCount} requested subject(s)</div>
+    `;
+  }
+  const reasonEl = $("facApprovalReasonInput");
+  if (reasonEl) reasonEl.value = "";
+  const feedbackEl = $("facApprovalFeedback");
+  if (feedbackEl) {
+    feedbackEl.style.display = "none";
+    feedbackEl.textContent = "";
+    feedbackEl.className = "message";
+  }
+  const submitBtn = $("submitFacApprovalBtn");
+  if (submitBtn) {
+    submitBtn.disabled = false;
+    submitBtn.className = isApprove ? "primary-btn" : "danger-btn";
+    submitBtn.textContent = isApprove ? "Confirm Approval" : "Confirm Rejection";
+  }
+  modal.classList.remove("hidden");
+  modal.style.display = "";
+}
+
+function closeFacultyApprovalDecisionModal() {
+  const modal = $("facultyApprovalDecisionModal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  const feedbackEl = $("facApprovalFeedback");
+  if (feedbackEl) {
+    feedbackEl.style.display = "none";
+    feedbackEl.textContent = "";
+  }
+}
+
+(function bindFacultyApprovalModalEvents() {
+  const closeBtn = $("closeFacApprovalModalBtn");
+  const cancelBtn = $("cancelFacApprovalBtn");
+  const overlay = $("facApprovalModalOverlay");
+  const form = $("facultyApprovalDecisionForm");
+
+  if (closeBtn) closeBtn.addEventListener("click", closeFacultyApprovalDecisionModal);
+  if (cancelBtn) cancelBtn.addEventListener("click", closeFacultyApprovalDecisionModal);
+  if (overlay) overlay.addEventListener("click", closeFacultyApprovalDecisionModal);
+
+  if (form) {
+    form.addEventListener("submit", async e => {
+      e.preventDefault();
+      const username = $("facApprovalTargetUsername") ? $("facApprovalTargetUsername").value.trim() : "";
+      const action = $("facApprovalAction") ? $("facApprovalAction").value.trim() : "";
+      const reason = $("facApprovalReasonInput") ? $("facApprovalReasonInput").value.trim() : "";
+      const feedbackEl = $("facApprovalFeedback");
+      const submitBtn = $("submitFacApprovalBtn");
+      if (!username || (action !== "approve" && action !== "reject")) return;
+
+      await withActionLock(submitBtn, async () => {
+        try {
+          const endpoint = `${API_BASE_URL}/api/admin/faculty-registrations/${encodeURIComponent(username)}/${action}`;
+          const res = await authenticatedFetch(endpoint, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(reason ? { reason } : {})
+          });
+          const data = await res.json().catch(() => null);
+          if (!res.ok || !data || !data.success) {
+            if (feedbackEl) {
+              feedbackEl.style.display = "block";
+              feedbackEl.className = "message error";
+              feedbackEl.textContent = (data && data.message) || "Unable to update faculty registration status.";
+            }
+            return;
+          }
+
+          closeFacultyApprovalDecisionModal();
+          const msg = data.message || `Faculty registration ${action === "approve" ? "approved" : "rejected"}.`;
+          setAdminNotice(msg, "success");
+          showToast(msg, "success");
+
+          try {
+            localStorage.setItem("campussphere_stats_trigger", String(Date.now()));
+            if (typeof window.CampusSphereSyncCounts === "function") window.CampusSphereSyncCounts(true);
+            if (typeof window.loadHomeStatsCount === "function") window.loadHomeStatsCount(true);
+          } catch (_) {}
+
+          await loadAdminFacultyRegistrations({ silentRender: true });
+          await hydrateUsersFromServer();
+          if (currentPage === "faculty") {
+            const content = $("content");
+            if (content) {
+              content.innerHTML = pages.faculty();
+              initAdminUserManagement("faculty");
+            }
+          }
+        } catch (err) {
+          if (feedbackEl) {
+            feedbackEl.style.display = "block";
+            feedbackEl.className = "message error";
+            feedbackEl.textContent = err.message || "Unable to update faculty registration status.";
+          }
+        }
+      }, { loadingText: action === "approve" ? "Approving..." : "Rejecting..." });
     });
   }
 })();

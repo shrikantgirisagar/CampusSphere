@@ -4,7 +4,10 @@
 // 1. All details are totally saved in MongoDB database collections.
 // 2. All details are automatically synchronized to code data files (data/*.json).
 
-require("dotenv").config();
+process.env.NODE_ENV = "test";
+process.env.CAMPUSSPHERE_SKIP_STARTUP = "1";
+process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/FileSync_bootstrap_test";
+const os = require("os");
 const dns = require("dns");
 try { dns.setDefaultResultOrder("ipv4first"); } catch (_) {}
 const http = require("http");
@@ -12,11 +15,13 @@ const fs = require("fs");
 const path = require("path");
 const mongoose = require("mongoose");
 const crypto = require("crypto");
+const { setupTestDb, stopTestDb } = require("./lib/test-db");
 
 const TEST_PORT = 3101;
 const BASE_URL = `http://localhost:${TEST_PORT}`;
 
-const DATA_DIR = path.join(__dirname, "..", "data");
+const DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), "campussphere-filesync-test-"));
+process.env.CAMPUSSPHERE_TEST_DATA_DIR = DATA_DIR;
 const DB_FILE = path.join(DATA_DIR, "database.json");
 const USERS_FILE = path.join(DATA_DIR, "users.json");
 const ACADEMIC_FILE = path.join(DATA_DIR, "academic.json");
@@ -94,42 +99,21 @@ async function run() {
   console.log("CAMPUSSPHERE MONGODB & CODE FILE SYNCHRONIZATION VERIFICATION");
   console.log("==================================================================\n");
 
-  const mongoUri = process.env.MONGODB_URI;
-  if (!mongoUri) {
-    console.error("FATAL: MONGODB_URI is not set in environment or .env");
-    process.exit(1);
-  }
-
-  for (let attempt = 1; attempt <= 3; attempt++) {
-    try {
-      if (mongoose.connection.readyState === 1) break;
-      if (mongoose.connection.readyState === 2) {
-        await new Promise(resolve => mongoose.connection.once("open", resolve));
-        break;
-      }
-      await mongoose.connect(mongoUri, {
-        dbName: "CampusSphere",
-        serverSelectionTimeoutMS: 20000,
-        connectTimeoutMS: 20000
-      });
-      break;
-    } catch (err) {
-      if (attempt === 3) throw err;
-      console.warn(`[WARN] MongoDB connect retry ${attempt}/3:`, err.message);
-      await delay(2000);
-    }
-  }
-  console.log("✓ Connected to MongoDB");
+  const mongoUri = await setupTestDb("FileSync_test");
+  console.log("✓ Connected to isolated in-memory MongoDB:", mongoUri);
 
   const User = require("../models/User");
   const AcademicStore = require("../models/AcademicStore");
   const Assignment = require("../models/Assignment");
 
-  // Spin up test server instance
+  // Spin up isolated test server instance (zero .env DB / zero repo data/ mutation)
   process.env.PORT = String(TEST_PORT);
   process.env.NODE_ENV = "test";
-  serverInstance = require("../server.js");
-  await delay(2000);
+  process.env.CAMPUSSPHERE_SKIP_STARTUP = "1";
+  process.env.SESSION_SECRET = "file_sync_isolated_test_secret_32_characters";
+  const app = require("../server.js");
+  serverInstance = http.createServer(app);
+  await new Promise(res => serverInstance.listen(TEST_PORT, "127.0.0.1", res));
   console.log(`✓ Test server running at ${BASE_URL}\n`);
 
   const timestamp = Date.now();
@@ -414,9 +398,10 @@ async function run() {
 
   } finally {
     if (serverInstance && typeof serverInstance.close === "function") {
-      serverInstance.close();
+      await new Promise(resolve => serverInstance.close(resolve));
     }
-    await mongoose.disconnect();
+    await stopTestDb();
+    try { fs.rmSync(DATA_DIR, { recursive: true, force: true }); } catch (_) {}
   }
 
   console.log("\n==================================================================");

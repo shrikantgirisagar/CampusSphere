@@ -12,6 +12,7 @@
 
 const http = require('http');
 const fs = require('fs');
+const os = require('os');
 const crypto = require('crypto');
 const path = require('path');
 const { promisify } = require('util');
@@ -29,14 +30,32 @@ const TEST_SESSION_SECRET = 'campussphere_phase8_verified_secure_session_secret_
 const WATCHDOG_TIMEOUT_MS = 60000;
 const scryptAsync = promisify(crypto.scrypt);
 
-// Process Environment Overrides (Set Prior to Requiring Application Code)
+// Defensive Environment Allowlist Overrides (Set Strictly Prior to Requiring Application Code)
+// Caller-provided MONGOMS_* settings (e.g. MONGOMS_SYSTEM_BINARY, MONGOMS_DOWNLOAD_DIR) are preserved.
+process.env.NODE_ENV = 'test';
 process.env.PORT = String(TEST_PORT);
 process.env.SESSION_SECRET = TEST_SESSION_SECRET;
-process.env.NODE_ENV = 'test';
+process.env.TRUST_PROXY = '0';
+process.env.CORS_ORIGINS = `http://${TEST_HOST}:${TEST_PORT},http://localhost:${TEST_PORT}`;
+process.env.SYLLABUS_MAX_FILE_SIZE_MB = '100';
+process.env.RATE_LIMIT_LOGIN_MAX = '100';
+process.env.RATE_LIMIT_REGISTER_MAX = '100';
+process.env.RATE_LIMIT_EXPENSIVE_MAX = '200';
+process.env.RATE_LIMIT_MAX = '2000';
+process.env.RATE_LIMIT_WINDOW_MS = '900000';
+process.env.VAPID_PUBLIC_KEY = '';
+process.env.VAPID_PRIVATE_KEY = '';
+process.env.VAPID_SUBJECT = '';
+process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY = '';
+process.env.ADMIN_BOOTSTRAP_PASSWORD = '';
+process.env.ADMIN_BOOTSTRAP_USERNAME = '';
+process.env.ADMIN_BOOTSTRAP_EMAIL = '';
 
 // Authoritative File-Scoped State Declarations
 let mongodInstance = null;
 let capturedHttpServer = null;
+let createdUploadDir = null;
+let TEST_UPLOAD_DIR = null;
 let shutdownPromise = null;
 let isShuttingDown = false;
 let abortRequested = false;
@@ -45,6 +64,39 @@ let watchdogTimer = null;
 let harnessError = null;
 const originalListen = http.Server.prototype.listen;
 const results = [];
+
+function validateOwnedTempDir(targetPath) {
+  if (!targetPath || typeof targetPath !== 'string') {
+    throw new Error('Temporary upload directory path is missing.');
+  }
+  const lstat = fs.lstatSync(targetPath);
+  if (lstat.isSymbolicLink()) {
+    throw new Error('Refusing symlinked temporary upload directory.');
+  }
+  if (!lstat.isDirectory()) {
+    throw new Error('Temporary upload path is not a directory.');
+  }
+  const resolvedTarget = fs.realpathSync(targetPath);
+  const resolvedTmpRoot = fs.realpathSync(os.tmpdir());
+  const resolvedProjectRoot = fs.realpathSync(PROJECT_ROOT);
+  const resolvedProjectUploads = path.join(resolvedProjectRoot, 'uploads');
+
+  const tmpRootPrefix = resolvedTmpRoot.endsWith(path.sep) ? resolvedTmpRoot : `${resolvedTmpRoot}${path.sep}`;
+  const projectPrefix = resolvedProjectRoot.endsWith(path.sep) ? resolvedProjectRoot : `${resolvedProjectRoot}${path.sep}`;
+
+  if (resolvedTarget === resolvedTmpRoot || !resolvedTarget.startsWith(tmpRootPrefix)) {
+    throw new Error('Temporary upload directory is not strictly inside os.tmpdir().');
+  }
+  if (
+    resolvedTarget === resolvedProjectRoot ||
+    resolvedTarget.startsWith(projectPrefix) ||
+    resolvedTarget === resolvedProjectUploads ||
+    resolvedTarget.startsWith(`${resolvedProjectUploads}${path.sep}`)
+  ) {
+    throw new Error('Temporary upload directory must remain strictly outside PROJECT_ROOT.');
+  }
+  return resolvedTarget;
+}
 
 // Intercept listen to force loopback 127.0.0.1 binding and capture server instance
 http.Server.prototype.listen = function (...args) {
@@ -160,8 +212,11 @@ async function executeShutdown(triggerSource = 'normal') {
       server: 'not_started',
       mongoose: 'not_connected',
       mms: 'not_started',
-      allConfirmed: false
+      uploads: 'not_created',
+      allConfirmed: false,
+      error: null
     };
+    const cleanupErrors = [];
 
     // 1. Clear Watchdog Timer
     if (watchdogTimer) {
@@ -174,21 +229,28 @@ async function executeShutdown(triggerSource = 'normal') {
       http.Server.prototype.listen = originalListen;
     }
 
-    // 3. Close HTTP Server and Terminate Client Sockets
+    // 3. Stop Accepting New HTTP Connections, Close Active Sockets, and Await Server Closure
     if (capturedHttpServer) {
       shutdownReport.server = 'pending';
       try {
+        const serverClosePromise = new Promise(resolve => capturedHttpServer.close(resolve));
         if (typeof capturedHttpServer.closeAllConnections === 'function') {
           capturedHttpServer.closeAllConnections();
         }
-        const outcome = await closeWithBoundedTimeout(
-          () => new Promise(resolve => capturedHttpServer.close(resolve)),
-          4000
-        );
-        shutdownReport.server = outcome === 'confirmed' ? 'closed' : outcome;
+        const outcome = await closeWithBoundedTimeout(() => serverClosePromise, 4000);
+        if (outcome === 'confirmed') {
+          shutdownReport.server = 'closed';
+        } else if (outcome === 'shutdown_unconfirmed') {
+          shutdownReport.server = 'unconfirmed';
+          cleanupErrors.push('HTTP server closure did not settle within 4000ms bounded wait (underlying operation not cancelled).');
+        } else {
+          shutdownReport.server = 'failed';
+          cleanupErrors.push(`HTTP server closure ${outcome}`);
+        }
         console.log(`  [OK] Express HTTP listener: ${shutdownReport.server}`);
       } catch (err) {
-        shutdownReport.server = `error: ${err.message}`;
+        shutdownReport.server = 'failed';
+        cleanupErrors.push(`Express HTTP listener cleanup error: ${err.message}`);
       }
     }
 
@@ -200,14 +262,23 @@ async function executeShutdown(triggerSource = 'normal') {
           () => mongoose.disconnect(),
           4000
         );
-        shutdownReport.mongoose = outcome === 'confirmed' ? 'disconnected' : outcome;
+        if (outcome === 'confirmed') {
+          shutdownReport.mongoose = 'disconnected';
+        } else if (outcome === 'shutdown_unconfirmed') {
+          shutdownReport.mongoose = 'unconfirmed';
+          cleanupErrors.push('Mongoose disconnect did not settle within 4000ms bounded wait (underlying operation not cancelled).');
+        } else {
+          shutdownReport.mongoose = 'failed';
+          cleanupErrors.push(`Mongoose disconnect ${outcome}`);
+        }
         console.log(`  [OK] Mongoose connection: ${shutdownReport.mongoose}`);
       } catch (err) {
-        shutdownReport.mongoose = `error: ${err.message}`;
+        shutdownReport.mongoose = 'failed';
+        cleanupErrors.push(`Mongoose disconnect error: ${err.message}`);
       }
     }
 
-    // 5. Stop MongoMemoryServer
+    // 5. Stop Owned MongoMemoryServer Instance
     if (mongodInstance) {
       shutdownReport.mms = 'pending';
       try {
@@ -215,18 +286,75 @@ async function executeShutdown(triggerSource = 'normal') {
           () => mongodInstance.stop(),
           5000
         );
-        shutdownReport.mms = outcome === 'confirmed' ? 'stopped' : outcome;
+        if (outcome === 'confirmed') {
+          shutdownReport.mms = 'stopped';
+        } else if (outcome === 'shutdown_unconfirmed') {
+          shutdownReport.mms = 'unconfirmed';
+          cleanupErrors.push('MongoMemoryServer stop did not settle within 5000ms bounded wait (underlying operation not cancelled).');
+        } else {
+          shutdownReport.mms = 'failed';
+          cleanupErrors.push(`MongoMemoryServer stop ${outcome}`);
+        }
         console.log(`  [OK] MongoMemoryServer: ${shutdownReport.mms}`);
       } catch (err) {
-        shutdownReport.mms = `error: ${err.message}`;
+        shutdownReport.mms = 'failed';
+        cleanupErrors.push(`MongoMemoryServer stop error: ${err.message}`);
       }
       mongodInstance = null;
+    }
+
+    // 6. Remove Only the Harness-Owned Temporary Upload Directory
+    if (createdUploadDir) {
+      shutdownReport.uploads = 'pending';
+      try {
+        if (TEST_UPLOAD_DIR && createdUploadDir !== TEST_UPLOAD_DIR) {
+          throw new Error('Owned upload directory reference mismatch.');
+        }
+        const verifiedDir = validateOwnedTempDir(createdUploadDir);
+        const outcome = await closeWithBoundedTimeout(
+          () => fs.promises.rm(verifiedDir, { recursive: true, force: false }),
+          4000
+        );
+        if (outcome === 'confirmed') {
+          if (fs.existsSync(verifiedDir)) {
+            shutdownReport.uploads = 'failed';
+            cleanupErrors.push('Temporary upload directory still exists after removal.');
+          } else {
+            shutdownReport.uploads = 'cleaned';
+          }
+        } else if (outcome === 'shutdown_unconfirmed') {
+          shutdownReport.uploads = 'unconfirmed';
+          cleanupErrors.push('Temporary upload directory removal did not settle within 4000ms bounded wait (underlying operation not cancelled).');
+        } else {
+          shutdownReport.uploads = 'failed';
+          cleanupErrors.push(`Temporary upload directory cleanup ${outcome}`);
+        }
+        console.log(`  [OK] Temporary upload directory: ${shutdownReport.uploads}`);
+      } catch (err) {
+        shutdownReport.uploads = 'failed';
+        cleanupErrors.push(`Temporary upload directory cleanup error: ${err.message}`);
+        console.error(`  [ERR] Temporary upload directory cleanup failed: ${err.message}`);
+      }
+      createdUploadDir = null;
+      TEST_UPLOAD_DIR = null;
     }
 
     shutdownReport.allConfirmed =
       (shutdownReport.server === 'closed' || shutdownReport.server === 'not_started') &&
       (shutdownReport.mongoose === 'disconnected' || shutdownReport.mongoose === 'not_connected') &&
-      (shutdownReport.mms === 'stopped' || shutdownReport.mms === 'not_started');
+      (shutdownReport.mms === 'stopped' || shutdownReport.mms === 'not_started') &&
+      (shutdownReport.uploads === 'cleaned' || shutdownReport.uploads === 'not_created');
+
+    if (!shutdownReport.allConfirmed) {
+      const detail = cleanupErrors.length > 0
+        ? cleanupErrors.join('; ')
+        : `Incomplete shutdown states: ${JSON.stringify(shutdownReport)}`;
+      shutdownReport.error = detail;
+      if (!harnessError) {
+        harnessError = new Error(`Shutdown cleanup failed: ${detail}`);
+      }
+      process.exitCode = 1;
+    }
 
     console.log('[Shutdown Controller] Summary:', JSON.stringify(shutdownReport));
     return shutdownReport;
@@ -277,6 +405,14 @@ process.on('unhandledRejection', async (err) => {
 });
 
 async function runMasterVerification() {
+  // Provision Unique Harness-Owned Temporary Upload Directory Outside PROJECT_ROOT Prior to Any Startup
+  const rawTempUploadDir = fs.mkdtempSync(path.join(os.tmpdir(), 'campussphere-integ-'));
+  createdUploadDir = rawTempUploadDir;
+  const verifiedTempUploadDir = validateOwnedTempDir(rawTempUploadDir);
+  TEST_UPLOAD_DIR = verifiedTempUploadDir;
+  createdUploadDir = verifiedTempUploadDir;
+  process.env.UPLOAD_DIR = verifiedTempUploadDir;
+
   watchdogTimer = setTimeout(async () => {
     console.error('\n[FATAL] Watchdog timeout (60s) reached. Halting harness...');
     harnessError = new Error("Watchdog timeout (60s) reached");
@@ -287,8 +423,9 @@ async function runMasterVerification() {
   console.log('======================================================================');
   console.log('CAMPUSSPHERE PHASE 8, SECTION 3.3.3.10: REAL DATABASE & INTEGRATION AUDIT');
   console.log('======================================================================\n');
+  console.log(`  [OK] Isolated upload directory provisioned: ${TEST_UPLOAD_DIR}`);
 
-  // Preflight Safety Gate: Validate Host Isolation
+  // Preflight Safety Gate: Validate Host, Port, and Explicit Database Isolation
   console.log('[Safety Gate 1/4] Starting isolated disposable MongoMemoryServer...');
   const startedInstance = await MongoMemoryServer.create({
     instance: {
@@ -302,20 +439,39 @@ async function runMasterVerification() {
   }
   mongodInstance = startedInstance;
 
-  const uri = mongodInstance.getUri();
+  const uri = mongodInstance.getUri(TEST_DB_NAME);
   const parsedUri = new URL(uri);
+  if (parsedUri.protocol !== 'mongodb:') {
+    throw new Error(`CRITICAL TEST VIOLATION: Unexpected URI protocol '${parsedUri.protocol}'!`);
+  }
   if (parsedUri.hostname !== '127.0.0.1' && parsedUri.hostname !== 'localhost') {
     throw new Error(`CRITICAL TEST VIOLATION: Target host '${parsedUri.hostname}' is not loopback!`);
   }
   if (uri.includes('mongodb.net')) {
     throw new Error('CRITICAL TEST VIOLATION: URI points to MongoDB Atlas!');
   }
+  const ownedPort = mongodInstance.instanceInfo?.port;
+  if (!ownedPort || !parsedUri.port || parsedUri.port !== String(ownedPort)) {
+    throw new Error(`CRITICAL TEST VIOLATION: URI port '${parsedUri.port}' does not match owned MongoMemoryServer port '${ownedPort}'!`);
+  }
+  if (parsedUri.pathname !== `/${TEST_DB_NAME}`) {
+    throw new Error(`CRITICAL TEST VIOLATION: URI database path '${parsedUri.pathname}' must be '/${TEST_DB_NAME}'!`);
+  }
 
   process.env.MONGODB_URI = uri;
   console.log(`  [OK] Isolated disposable MongoDB URI: ${uri.replace(/\/\/([^:]+):([^@]+)@/, '//***:***@')}`);
 
-  // Connect Mongoose to Disposable Database
-  await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000 });
+  // Connect Mongoose to Explicit Disposable Database
+  await mongoose.connect(uri, {
+    dbName: TEST_DB_NAME,
+    serverSelectionTimeoutMS: 5000
+  });
+  if (mongoose.connection.readyState !== 1) {
+    throw new Error(`CRITICAL TEST VIOLATION: Mongoose readyState is ${mongoose.connection.readyState}, expected 1.`);
+  }
+  if (mongoose.connection.name !== TEST_DB_NAME) {
+    throw new Error(`CRITICAL TEST VIOLATION: Connected database name '${mongoose.connection.name}' does not match '${TEST_DB_NAME}'.`);
+  }
   checkAbort();
 
   // Correct Absolute Model Imports Relative to PROJECT_ROOT
@@ -473,10 +629,19 @@ async function runMasterVerification() {
     email: 'alice@campussphere.edu',
     passwordHash: stuHash,
     tokenVersion: 0,
+    courseYear: '1st Year',
     division: 'Div A',
     semester: '1st Semester',
     admissionYear: '2024–25',
-    academicYear: '2025–26'
+    academicYear: '2025–26',
+    placementState: 'aligned',
+    officialPlacement: {
+      courseYear: '1st Year',
+      semester: '1st Semester',
+      division: 'Div A',
+      academicYear: '2025–26',
+      source: 'admin_verified'
+    }
   });
 
   await User.create({
@@ -488,10 +653,19 @@ async function runMasterVerification() {
     email: 'bob@campussphere.edu',
     passwordHash: stuHash,
     tokenVersion: 0,
+    courseYear: '1st Year',
     division: 'Div B',
     semester: '1st Semester',
     admissionYear: '2025–26',
-    academicYear: '2025–26'
+    academicYear: '2025–26',
+    placementState: 'aligned',
+    officialPlacement: {
+      courseYear: '1st Year',
+      semester: '1st Semester',
+      division: 'Div B',
+      academicYear: '2025–26',
+      source: 'admin_verified'
+    }
   });
 
   const aliceLoginRes = await request('POST', '/api/auth/login', {
@@ -897,7 +1071,10 @@ async function runMasterVerification() {
   checkAbort();
 
   // D1. Standalone Topology Fail-Closed Gate: Valid sync + attachment payload must reject 503 TRANSACTIONS_REQUIRED before any disk/DB write
-  const attachmentsDirD1 = path.join(PROJECT_ROOT, 'uploads', 'attachments');
+  if (!TEST_UPLOAD_DIR) {
+    throw new Error('Isolated TEST_UPLOAD_DIR is not initialized.');
+  }
+  const attachmentsDirD1 = path.join(TEST_UPLOAD_DIR, 'attachments');
   const attFilesBeforeD1 = fs.existsSync(attachmentsDirD1) ? fs.readdirSync(attachmentsDirD1).sort() : [];
   const noticeBeforeD1 = await Notice.find({}).lean();
   const noteBeforeD1 = await Note.find({}).lean();
@@ -986,8 +1163,8 @@ async function runMasterVerification() {
         semester: '1st Semester',
         division: 'Div A',
         subject: 'C Programming',
-        date: '12-08-27',
-        isoDate: '2027-08-12',
+        date: '12-08-25',
+        isoDate: '2025-08-12',
         records: { student_alice: 'P' }
       }
     ],
@@ -1641,6 +1818,7 @@ async function runMasterVerification() {
   const rawTtIndexes = await mongoose.connection.db.collection('timetables').indexes();
   const ttCompoundIdx = rawTtIndexes.find(idx =>
     idx.key &&
+    Object.keys(idx.key).length === 3 &&
     idx.key.academicYear === 1 &&
     idx.key.semester === 1 &&
     idx.key.division === 1
@@ -2188,7 +2366,10 @@ async function runMasterVerification() {
   );
 
   // L3. Attachment download resolves active operational year (ignoring stale user.academicYear), rejects unversioned notes/assignments, and checks notice division
-  const attachmentsDirL3 = path.join(PROJECT_ROOT, 'uploads', 'attachments');
+  if (!TEST_UPLOAD_DIR) {
+    throw new Error('Isolated TEST_UPLOAD_DIR is not initialized.');
+  }
+  const attachmentsDirL3 = path.join(TEST_UPLOAD_DIR, 'attachments');
   const l3DivFile = 'l3_divb_notice_test.png';
   const l3HistFile = 'l3_2025_hist_notice.png';
   const l3UnverNoteFile = 'l3_unver_note.png';
@@ -2332,10 +2513,16 @@ async function runMasterVerification() {
     console.error('\n[FATAL ERROR IN HARNESS RUNNER]:', err.message || err);
   } finally {
     try {
-      await executeShutdown('normal');
+      const shutdownSummary = await executeShutdown('normal');
+      if (shutdownSummary && !shutdownSummary.allConfirmed) {
+        const msg = shutdownSummary.error || 'Cleanup did not confirm completion.';
+        if (!harnessError) harnessError = new Error(msg);
+        process.exitCode = 1;
+      }
     } catch (cleanupErr) {
       console.error('\n[FATAL CLEANUP FAILURE]:', cleanupErr.message || cleanupErr);
       if (!harnessError) harnessError = cleanupErr;
+      process.exitCode = 1;
     }
     printFinalDiagnosticSummary();
   }

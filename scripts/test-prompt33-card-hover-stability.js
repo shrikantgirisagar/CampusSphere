@@ -213,10 +213,17 @@ async function runTests() {
         mobile: false
       });
 
-      await new Promise(r => setTimeout(r, 800));
+      for (let i = 0; i < 40; i++) {
+        const readyRes = await send('Runtime.evaluate', {
+          expression: `document.readyState === 'complete' && typeof USERS !== 'undefined' && typeof openPortal === 'function' && typeof navigate === 'function'`,
+          returnByValue: true
+        });
+        if (readyRes?.result?.result?.value === true) break;
+        await new Promise(r => setTimeout(r, 150));
+      }
 
       // 1. Admin Faculty Management In-Browser Tests
-      await send('Runtime.evaluate', {
+      const adminNavRes = await send('Runtime.evaluate', {
         expression: `
           (async () => {
             const facultyUsers = ${JSON.stringify(usersData.filter(x => x.role === "faculty"))};
@@ -230,6 +237,9 @@ async function runTests() {
         `,
         awaitPromise: true
       });
+      if (adminNavRes?.result?.exceptionDetails) {
+        consoleErrors.push(adminNavRes.result.exceptionDetails.exception?.description || adminNavRes.result.exceptionDetails.text);
+      }
 
       await new Promise(r => setTimeout(r, 400));
 

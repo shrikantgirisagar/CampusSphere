@@ -6,7 +6,9 @@
 // (d) Student cannot read another student's profile or restricted data
 // (e) usernameLower partial unique index rejects "Admin" when "admin" exists
 
-require("dotenv").config();
+process.env.NODE_ENV = "test";
+process.env.CAMPUSSPHERE_SKIP_STARTUP = "1";
+process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/CampusSphere_a3_proofs_test";
 const http = require("http");
 const mongoose = require("mongoose");
 const path = require("path");
@@ -74,6 +76,7 @@ async function runProofs() {
   console.log("================================================================\n");
 
   process.env.NODE_ENV = "test";
+  process.env.CAMPUSSPHERE_SKIP_STARTUP = "1";
   process.env.SESSION_SECRET = "test_phase_a3_security_proofs_secret_key_32chars_len";
   process.env.PORT = String(TEST_PORT);
 

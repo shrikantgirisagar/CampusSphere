@@ -26,7 +26,11 @@ function report(name, ok, err = null) {
 async function runSuite() {
   console.log("=== CampusSphere Prompt 10: Production Auth, Secrets & Admin Configuration ===\n");
 
-  // Load server module (without starting listener)
+  // Load server module in isolated non-startup unit-test mode (zero .env DB / file sync / port bind)
+  process.env.NODE_ENV = "test";
+  process.env.CAMPUSSPHERE_SKIP_STARTUP = "1";
+  process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/Prompt10_Unit_test";
+  process.env.SESSION_SECRET = "prompt10_unit_test_secret_key_32_characters_len";
   const app = require("../server.js");
   const validateAuthConfig = app.validateAuthConfig;
 
@@ -135,7 +139,7 @@ async function runSuite() {
 
   // 2.1 Subprocess without SESSION_SECRET in production exits with 1
   try {
-    const output = execSync('node -e "process.env.NODE_ENV=\'production\'; delete process.env.SESSION_SECRET; require(\'./server.js\');"', {
+    const output = execSync('node -e "process.env.NODE_ENV=\'production\'; process.env.CAMPUSSPHERE_SKIP_STARTUP=\'1\'; process.env.MONGODB_URI=\'mongodb://127.0.0.1:27017/Prompt10_Guard_test\'; delete process.env.SESSION_SECRET; require(\'./server.js\');"', {
       cwd: path.resolve(__dirname, ".."),
       stdio: "pipe",
       timeout: 5000
@@ -154,7 +158,7 @@ async function runSuite() {
 
   // 2.2 Subprocess with placeholder SESSION_SECRET in production exits with 1
   try {
-    const output = execSync('node -e "process.env.NODE_ENV=\'production\'; process.env.SESSION_SECRET=\'campussphere_session_secret_key_2026_secure\'; require(\'./server.js\');"', {
+    const output = execSync('node -e "process.env.NODE_ENV=\'production\'; process.env.CAMPUSSPHERE_SKIP_STARTUP=\'1\'; process.env.MONGODB_URI=\'mongodb://127.0.0.1:27017/Prompt10_Guard_test\'; process.env.SESSION_SECRET=\'campussphere_session_secret_key_2026_secure\'; require(\'./server.js\');"', {
       cwd: path.resolve(__dirname, ".."),
       stdio: "pipe",
       timeout: 5000

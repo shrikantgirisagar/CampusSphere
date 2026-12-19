@@ -5,7 +5,9 @@
  * ============================================================================
  */
 
-require('dotenv').config();
+process.env.NODE_ENV = 'test';
+process.env.CAMPUSSPHERE_SKIP_STARTUP = '1';
+process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/PushNotification_bootstrap_test';
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
@@ -166,19 +168,15 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
   let testDbActive = false;
 
   try {
-    // 1. Setup isolated in-memory test database first
-    try {
-      if (mongoose.connection.readyState !== 1) {
-        await setupTestDb('PushNotification_test');
-        testDbActive = true;
-      }
-    } catch (dbErr) {
-      console.warn('  [WARN] Isolated test database initialization notice:', dbErr.message);
-    }
+    // 1. Setup isolated in-memory test database first (fail closed: never fall back to .env MONGODB_URI)
+    await setupTestDb('PushNotification_test');
+    testDbActive = true;
 
     // 2. Start test server instance with isolated test port and test environment
     process.env.PORT = String(TEST_PORT);
     process.env.NODE_ENV = 'test';
+    process.env.CAMPUSSPHERE_SKIP_STARTUP = '0';
+    process.env.SESSION_SECRET = 'push_notification_isolated_test_secret_32_chars';
     try { delete require.cache[require.resolve('../server')]; } catch (_) {}
     const serverModule = require('../server');
     await new Promise((resolve) => setTimeout(resolve, 1000));

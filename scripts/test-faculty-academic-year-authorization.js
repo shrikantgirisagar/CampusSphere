@@ -18,6 +18,10 @@ const assert = require("assert");
 const fs = require("fs");
 const path = require("path");
 
+process.env.NODE_ENV = "test";
+process.env.CAMPUSSPHERE_SKIP_STARTUP = "1";
+process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/FacultyAuthUnit_test";
+process.env.SESSION_SECRET = "faculty_auth_unit_test_secret_32_characters_len";
 const app = require("../server.js");
 const {
   getFacultyAuthorizedScope,

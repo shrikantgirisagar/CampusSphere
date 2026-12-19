@@ -2,8 +2,10 @@ const http = require('http');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const mongoose = require('mongoose');
-require('dotenv').config();
-const { setupTestDb, stopTestDb } = require('./lib/test-db');
+process.env.NODE_ENV = 'test';
+process.env.CAMPUSSPHERE_SKIP_STARTUP = '1';
+process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/UserApiSecurity_bootstrap_test';
+const { MongoMemoryReplSet } = require('mongodb-memory-server');
 
 const User = require('../models/User');
 
@@ -43,15 +45,26 @@ function wait(ms) {
 async function run() {
   console.log('=== CampusSphere User API Security, Privacy & IDOR Test Suite ===\n');
 
-  // 1. Connect to MongoDB
-  const mongoUri = await setupTestDb('UserApiSecurity_test');
-  console.log('✓ Connected to MongoDB');
+  // 1. Connect to isolated replica-set MongoDB (enables ACID transaction verification for DELETE)
+  const replSet = await MongoMemoryReplSet.create({
+    replSet: { count: 1, dbName: 'UserApiSecurity_test', storageEngine: 'wiredTiger' }
+  });
+  const baseUri = replSet.getUri();
+  const parsedUri = new URL(baseUri);
+  if (parsedUri.hostname !== '127.0.0.1' && parsedUri.hostname !== 'localhost') {
+    throw new Error('Refusing non-local test URI');
+  }
+  parsedUri.pathname = '/UserApiSecurity_test';
+  const mongoUri = parsedUri.toString();
+  process.env.MONGODB_URI = mongoUri;
+  await mongoose.connect(mongoUri, { serverSelectionTimeoutMS: 10000 });
+  console.log('✓ Connected to isolated replica-set MongoDB');
 
   // 2. Start server instance on test port
   console.log(`Starting test server on port ${TEST_PORT}...`);
   const serverProc = spawn('node', ['server.js'], {
     cwd: process.cwd(),
-    env: { ...process.env, PORT: String(TEST_PORT) },
+    env: { ...process.env, PORT: String(TEST_PORT), CAMPUSSPHERE_SKIP_STARTUP: '0' },
     stdio: 'pipe'
   });
 
@@ -341,6 +354,57 @@ async function run() {
     const studentWithEmail = facultyPublicUsers.filter(u => u.role === 'student' && u.email);
     assertTest(!exposedAdmin && studentWithEmail.length === 0, 'GET /api/users/public for Faculty redacts student emails and excludes admin accounts');
 
+    console.log('\n--- 8. FP1 Security Hardening: Faculty Division & Subject Allocation Isolation (S-1) ---');
+
+    // 33. Faculty cannot modify own division
+    const t33 = await request('PUT', `/api/users/faculty/${facultyA}`, { Authorization: `Bearer ${tokenFacultyA}` }, {
+      division: 'Div B'
+    });
+    const facAfterDiv = await User.findOne({ username: facultyA });
+    assertTest(
+      t33.status === 403 && t33.body?.code === 'FORBIDDEN_FACULTY_ALLOCATION_MODIFICATION' && facAfterDiv.division !== 'Div B',
+      'Faculty cannot modify own division (rejected explicitly with 403)'
+    );
+
+    // 34. Faculty cannot modify own official subject allocations (subject, subjects, subjectDivisions, facultyAllocations)
+    const t34_sub = await request('PUT', `/api/users/faculty/${facultyA}`, { Authorization: `Bearer ${tokenFacultyA}` }, {
+      subject: 'sub-bca999',
+      subjects: ['sub-cs101', 'sub-bca999'],
+      subjectDivisions: { 'sub-bca999': 'Both Divisions' }
+    });
+    const t34_alloc = await request('PUT', `/api/users/faculty/${facultyA}`, { Authorization: `Bearer ${tokenFacultyA}` }, {
+      facultyAllocations: [{ academicYear: '2026–27', subject: 'sub-bca999', semester: '1st Semester', division: 'Div B' }]
+    });
+    const facAfterAlloc = await User.findOne({ username: facultyA });
+    assertTest(
+      t34_sub.status === 403 && t34_alloc.status === 403 && facAfterAlloc.subject === 'sub-cs101' && (!facAfterAlloc.facultyAllocations || facAfterAlloc.facultyAllocations.length === 0),
+      'Faculty cannot modify own subjects, subjectDivisions, or facultyAllocations (403 Forbidden)'
+    );
+
+    // 35. Legitimate faculty self-profile editing (name, department) still succeeds
+    const t35 = await request('PUT', `/api/users/faculty/${facultyA}`, { Authorization: `Bearer ${tokenFacultyA}` }, {
+      name: 'Faculty Alpha Updated',
+      department: 'Computer Applications'
+    });
+    const facAfterProfile = await User.findOne({ username: facultyA });
+    assertTest(
+      t35.status === 200 && facAfterProfile.name === 'Faculty Alpha Updated' && facAfterProfile.department === 'Computer Applications',
+      'Faculty retains legitimate self-profile editing for name and department (200 OK)'
+    );
+
+    // 36. Admin can legitimately update faculty division, subjects, subjectDivisions, and facultyAllocations
+    const t36 = await request('PUT', `/api/users/faculty/${facultyA}`, { Authorization: `Bearer ${tokenAdmin}` }, {
+      division: 'Div A',
+      subjects: ['sub-cs101', 'sub-bca101'],
+      subjectDivisions: { 'sub-cs101': 'Div A', 'sub-bca101': 'Div A' },
+      facultyAllocations: [{ academicYear: '2026–27', subject: 'sub-bca101', semester: '1st Semester', division: 'Div A' }]
+    });
+    const facAfterAdmin = await User.findOne({ username: facultyA });
+    assertTest(
+      t36.status === 200 && facAfterAdmin.division === 'Div A' && Array.isArray(facAfterAdmin.subjects) && facAfterAdmin.subjects.includes('sub-bca101') && Array.isArray(facAfterAdmin.facultyAllocations) && facAfterAdmin.facultyAllocations.length === 1,
+      'Administrator retains ability to update faculty division and allocations (200 OK)'
+    );
+
     console.log(`\n==============================================`);
     console.log(`Results: ${testPassedCount} / ${testTotalCount} tests passed.`);
     console.log(`==============================================\n`);
@@ -353,7 +417,10 @@ async function run() {
           $in: [studentA, studentB, facultyA, facultyB, adminUser, `mig_stu_${timeTag}`]
         }
       });
-      await stopTestDb();
+      if (mongoose.connection.readyState !== 0) {
+        await mongoose.disconnect();
+      }
+      await replSet.stop();
     } catch (cleanErr) {
       console.warn('Cleanup warning:', cleanErr.message);
     }

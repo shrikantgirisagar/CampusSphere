@@ -1,6 +1,7 @@
 // scripts/test-xss-security.js
 // Dedicated automated test suite for Cross-Site Scripting (XSS) & Input Security Hardening
-require("dotenv").config();
+process.env.NODE_ENV = "test";
+process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/XssSecurity_bootstrap_test";
 const http = require("http");
 const mongoose = require("mongoose");
 const fs = require("fs");
