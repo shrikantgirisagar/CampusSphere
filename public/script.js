@@ -15287,8 +15287,112 @@ executeUniversalAutoSync();
     }
   };
 
+  const getFacultyDivisionChoices = (courseYear = null) => {
+    const divs = typeof getAvailableDivisions === "function" ? getAvailableDivisions(courseYear) : ["Div A", "Div B"];
+    const allLabel = divs.length === 2 ? "Both Divisions" : "All Divisions";
+    const choices = [{ value: "Both Divisions", label: allLabel }];
+    divs.forEach(div => choices.push({ value: div, label: div }));
+    return choices;
+  };
+
+  const closeAllPageFacultyDivisionMenus = (exceptDropdown = null) => {
+    if (!pageSignupSelectedSubjectsWrap) return;
+    pageSignupSelectedSubjectsWrap.querySelectorAll(".faculty-division-dropdown.is-open").forEach(dd => {
+      if (dd === exceptDropdown) return;
+      dd.classList.remove("is-open", "open-up");
+      const row = dd.closest(".faculty-selected-item");
+      if (row) row.classList.remove("is-div-open");
+      const trigger = dd.querySelector(".faculty-division-trigger");
+      const menu = dd.querySelector(".faculty-division-menu");
+      if (trigger) {
+        trigger.setAttribute("aria-expanded", "false");
+        trigger.removeAttribute("aria-activedescendant");
+      }
+      if (menu) {
+        menu.hidden = true;
+        menu.querySelectorAll(".faculty-division-option.is-active").forEach(o => o.classList.remove("is-active"));
+      }
+    });
+  };
+
+  const setActiveDivisionOption = (dd, optEl) => {
+    if (!dd || !optEl) return;
+    const menu = dd.querySelector(".faculty-division-menu");
+    const trigger = dd.querySelector(".faculty-division-trigger");
+    if (!menu || !trigger) return;
+    menu.querySelectorAll(".faculty-division-option.is-active").forEach(o => o.classList.remove("is-active"));
+    optEl.classList.add("is-active");
+    if (optEl.id) trigger.setAttribute("aria-activedescendant", optEl.id);
+    if (typeof optEl.scrollIntoView === "function") optEl.scrollIntoView({ block: "nearest" });
+  };
+
+  const openPageFacultyDivisionMenu = (dd, focusMode = "selected") => {
+    if (!dd) return;
+    closeAllPageFacultyDivisionMenus(dd);
+    const row = dd.closest(".faculty-selected-item");
+    const trigger = dd.querySelector(".faculty-division-trigger");
+    const menu = dd.querySelector(".faculty-division-menu");
+    if (!trigger || !menu) return;
+
+    dd.classList.add("is-open");
+    dd.classList.remove("open-up");
+    if (row) row.classList.add("is-div-open");
+    trigger.setAttribute("aria-expanded", "true");
+    menu.hidden = false;
+
+    // Flip upward automatically when near the bottom of the scroll panel or viewport
+    const scroller = dd.closest(".auth-form-panel");
+    const scrollerRect = scroller ? scroller.getBoundingClientRect() : { top: 0, bottom: window.innerHeight };
+    const trigRect = trigger.getBoundingClientRect();
+    const menuHeight = menu.offsetHeight || 160;
+    const spaceBelow = Math.min(window.innerHeight, scrollerRect.bottom) - trigRect.bottom;
+    const spaceAbove = trigRect.top - Math.max(0, scrollerRect.top);
+    if (spaceBelow < menuHeight + 10 && spaceAbove > menuHeight + 10) {
+      dd.classList.add("open-up");
+    }
+
+    const opts = Array.from(menu.querySelectorAll(".faculty-division-option"));
+    if (opts.length) {
+      let target = opts.find(o => o.getAttribute("aria-selected") === "true") || opts[0];
+      if (focusMode === "first") target = opts[0];
+      else if (focusMode === "last") target = opts[opts.length - 1];
+      setActiveDivisionOption(dd, target);
+    }
+  };
+
+  const selectPageFacultyDivisionOption = (dd, optEl, restoreFocus = true) => {
+    if (!dd || !optEl) return;
+    const trigger = dd.querySelector(".faculty-division-trigger");
+    const menu = dd.querySelector(".faculty-division-menu");
+    if (!trigger || !menu) return;
+    const subId = trigger.getAttribute("data-subject-id") || "";
+    const val = optEl.getAttribute("data-value") || "Both Divisions";
+    const labelSpan = optEl.querySelector(".faculty-division-option-label");
+    const label = labelSpan ? labelSpan.textContent.trim() : val;
+
+    if (typeof updatePageFacultySubjectDivision === "function") {
+      updatePageFacultySubjectDivision(subId, val);
+    }
+
+    trigger.setAttribute("data-value", val);
+    const subjName = trigger.getAttribute("data-subject-name") || subId;
+    trigger.setAttribute("aria-label", `Assigned division for ${subjName}, current: ${label}`);
+    const trigLabel = trigger.querySelector(".faculty-division-trigger-label");
+    if (trigLabel) trigLabel.textContent = label;
+
+    menu.querySelectorAll(".faculty-division-option").forEach(o => {
+      const sel = o === optEl;
+      o.classList.toggle("is-selected", sel);
+      o.setAttribute("aria-selected", sel ? "true" : "false");
+    });
+
+    closeAllPageFacultyDivisionMenus();
+    if (restoreFocus && typeof trigger.focus === "function") trigger.focus();
+  };
+
   const renderPageFacultyChips = () => {
     if (!pageSignupSelectedSubjectsWrap) return;
+    closeAllPageFacultyDivisionMenus();
     if (!pageFacultySelectedSubjects.length) {
       pageSignupSelectedSubjectsWrap.innerHTML = "";
       pageSignupSelectedSubjectsWrap.style.display = "none";
@@ -15306,6 +15410,9 @@ executeUniversalAutoSync();
       const compactMeta = [shortSem, shortYr].filter(Boolean).join(" • ");
       const displayName = s.name || s.short || id;
       const currentDiv = pageFacultySubjectDivisions[id] || "Both Divisions";
+      const choices = getFacultyDivisionChoices(yr);
+      const selectedChoice = choices.find(c => c.value === currentDiv) || choices[0];
+      const menuId = `facDivMenu_${idx}`;
       return `
         <div class="assigned-subject-config-item faculty-selected-item" data-subject-row="${escapeHtml(id)}">
           <div class="faculty-selected-meta">
@@ -15316,15 +15423,128 @@ executeUniversalAutoSync();
             ${compactMeta ? `<span class="faculty-selected-submeta">${escapeHtml(compactMeta)}</span>` : ""}
           </div>
           <div class="faculty-selected-controls">
-            <select class="faculty-division-select" data-onchange="update-page-faculty-division" data-subject-id="${escapeHtml(id)}" aria-label="Assigned division for ${escapeHtml(displayName)}" title="Assigned division for this subject">
-              ${typeof renderFacultyDivisionSelectOptions === "function" ? renderFacultyDivisionSelectOptions(currentDiv, yr, true) : `<option value="Both Divisions">Both Divisions</option>`}
-            </select>
+            <div class="faculty-division-dropdown">
+              <button type="button"
+                class="faculty-division-trigger"
+                data-subject-id="${escapeHtml(id)}"
+                data-subject-name="${escapeHtml(displayName)}"
+                data-value="${escapeHtml(selectedChoice.value)}"
+                aria-haspopup="listbox"
+                aria-expanded="false"
+                aria-controls="${escapeHtml(menuId)}"
+                aria-label="Assigned division for ${escapeHtml(displayName)}, current: ${escapeHtml(selectedChoice.label)}"
+                title="Assigned division for this subject">
+                <span class="faculty-division-trigger-label">${escapeHtml(selectedChoice.label)}</span>
+                <svg class="faculty-division-chevron" width="12" height="12" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M3 4.5L6 7.5L9 4.5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
+              </button>
+              <ul class="faculty-division-menu" id="${escapeHtml(menuId)}" role="listbox" aria-label="Division options for ${escapeHtml(displayName)}" hidden>
+                ${choices.map((c, oi) => {
+                  const isSel = c.value === selectedChoice.value;
+                  return `<li role="option" id="facDivOpt_${idx}_${oi}" class="faculty-division-option${isSel ? " is-selected" : ""}" data-value="${escapeHtml(c.value)}" aria-selected="${isSel ? "true" : "false"}"><span class="faculty-division-option-label">${escapeHtml(c.label)}</span><span class="faculty-division-check" aria-hidden="true">✓</span></li>`;
+                }).join("")}
+              </ul>
+            </div>
             <button type="button" class="faculty-selected-remove" data-action="remove-page-faculty-subject" data-subject-id="${escapeHtml(id)}" aria-label="Remove ${escapeHtml(displayName)}" title="Remove">✕</button>
           </div>
         </div>
       `;
     }).join("");
   };
+
+  if (pageSignupSelectedSubjectsWrap) {
+    // Prevent mousedown on option from blurring trigger before click fires
+    pageSignupSelectedSubjectsWrap.addEventListener("mousedown", e => {
+      if (e.target.closest(".faculty-division-option")) {
+        e.preventDefault();
+      }
+    });
+
+    pageSignupSelectedSubjectsWrap.addEventListener("click", e => {
+      const opt = e.target.closest(".faculty-division-option");
+      if (opt) {
+        e.preventDefault();
+        e.stopPropagation();
+        const dd = opt.closest(".faculty-division-dropdown");
+        selectPageFacultyDivisionOption(dd, opt, true);
+        return;
+      }
+      const trigger = e.target.closest(".faculty-division-trigger");
+      if (trigger) {
+        e.preventDefault();
+        e.stopPropagation();
+        const dd = trigger.closest(".faculty-division-dropdown");
+        if (dd && dd.classList.contains("is-open")) {
+          closeAllPageFacultyDivisionMenus();
+        } else {
+          openPageFacultyDivisionMenu(dd, "selected");
+        }
+      }
+    });
+
+    pageSignupSelectedSubjectsWrap.addEventListener("keydown", e => {
+      const dd = e.target.closest(".faculty-division-dropdown");
+      if (!dd) return;
+      const isOpen = dd.classList.contains("is-open");
+      const menu = dd.querySelector(".faculty-division-menu");
+      const opts = menu ? Array.from(menu.querySelectorAll(".faculty-division-option")) : [];
+
+      if (!isOpen) {
+        if (e.key === "Enter" || e.key === " " || e.key === "Spacebar" || e.key === "ArrowDown") {
+          e.preventDefault();
+          openPageFacultyDivisionMenu(dd, e.key === "ArrowDown" ? "selected" : "selected");
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          openPageFacultyDivisionMenu(dd, "last");
+        }
+        return;
+      }
+
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        closeAllPageFacultyDivisionMenus();
+        const trig = dd.querySelector(".faculty-division-trigger");
+        if (trig) trig.focus();
+        return;
+      }
+      if (e.key === "Tab") {
+        closeAllPageFacultyDivisionMenus();
+        return;
+      }
+      if (!opts.length) return;
+      const curIdx = opts.findIndex(o => o.classList.contains("is-active"));
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        const nextIdx = curIdx < 0 ? 0 : Math.min(opts.length - 1, curIdx + 1);
+        setActiveDivisionOption(dd, opts[nextIdx]);
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        const prevIdx = curIdx < 0 ? opts.length - 1 : Math.max(0, curIdx - 1);
+        setActiveDivisionOption(dd, opts[prevIdx]);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        setActiveDivisionOption(dd, opts[0]);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        setActiveDivisionOption(dd, opts[opts.length - 1]);
+      } else if (e.key === "Enter" || e.key === " " || e.key === "Spacebar") {
+        e.preventDefault();
+        const chosen = curIdx >= 0 ? opts[curIdx] : (opts.find(o => o.getAttribute("aria-selected") === "true") || opts[0]);
+        selectPageFacultyDivisionOption(dd, chosen, true);
+      }
+    });
+
+    document.addEventListener("click", e => {
+      if (!e.target.closest || !e.target.closest(".faculty-division-dropdown")) {
+        closeAllPageFacultyDivisionMenus();
+      }
+    });
+    document.addEventListener("focusin", e => {
+      if (!e.target.closest || !e.target.closest(".faculty-division-dropdown")) {
+        closeAllPageFacultyDivisionMenus();
+      }
+    });
+  }
 
   window.addPageFacultySubject = (subId) => {
     const id = String(subId || "").trim();
@@ -15409,8 +15629,11 @@ executeUniversalAutoSync();
     if (!isStudent) {
       renderPageFacultySubjects();
       loadPublicAcademicSubjects();
-    } else if (typeof refreshSignupAcademicYearInfo === "function") {
-      refreshSignupAcademicYearInfo(pageSignupAcademicYearBanner, pageSignupCourseYear ? pageSignupCourseYear.value : "");
+    } else {
+      closeAllPageFacultyDivisionMenus();
+      if (typeof refreshSignupAcademicYearInfo === "function") {
+        refreshSignupAcademicYearInfo(pageSignupAcademicYearBanner, pageSignupCourseYear ? pageSignupCourseYear.value : "");
+      }
     }
     if (pageSignupMessage) {
       pageSignupMessage.textContent = "";
