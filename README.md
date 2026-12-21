@@ -1,6 +1,6 @@
 # CampusSphere — Academic Management System
 
-A modern, secure, and responsive **CampusSphere** web application built with HTML5, CSS3, JavaScript, Node.js, Express 5, and MongoDB / Mongoose 9. CampusSphere provides complete role-based institutional management for students, faculty, and administrators with persistent database storage, real-time push notifications, and analytics.
+**CampusSphere** is a role-based institutional academic management portal for **Bharatesh College of Computer Applications, Belagavi** (affiliated with Rani Channamma University, Belagavi — RCUB). Built with HTML5, CSS3, Vanilla ES6+ JavaScript, Node.js, Express 5, and MongoDB / Mongoose 9, it supports students, faculty, administrators, and designated head administrators with MongoDB persistence, Web Push notifications, and Progressive Web App (PWA) support.
 
 ---
 
@@ -9,234 +9,276 @@ A modern, secure, and responsive **CampusSphere** web application built with HTM
 ```text
 CampusSphere/
 ├── public/                         # Dedicated web root for static client assets
-│   ├── js/
-│   │   └── utils.js                # Core pure utility library (sanitization, validation, formatting)
-│   ├── index.html                  # Single Page Application (SPA) entry interface
-│   ├── admin-courses-syllabus.html # Syllabus management interface
-│   ├── courses.html                # Course catalogue interface
-│   ├── about.html                  # About CampusSphere interface
-│   ├── script.js                   # Client frontend SPA controller & state management
-│   ├── style.css                   # Clean, high-contrast light theme design stylesheet
-│   ├── animated-background.js      # Interactive background canvas rendering
-│   ├── service-worker.js           # Progressive Web App service worker (safe static asset caching)
-│   ├── manifest.json               # Web App Manifest with 192x192 & 512x512 icons
-│   ├── icon-192x192.png            # Standard PWA application icon (192x192)
-│   ├── icon-512x512.png            # High-resolution PWA application icon (512x512)
-│   ├── CampusSphere-logo.png       # Institutional branding logo
-│   └── favicon.ico                 # Browser shortcut favicon
+│   ├── index.html                  # Public homepage & Single Page Application (SPA) entry
+│   ├── courses.html                # Course catalogue & syllabus viewer
+│   ├── about.html                  # About CampusSphere & institutional profile
+│   ├── admin-courses-syllabus.html # Administrator courses & syllabus management page
+│   ├── students.html               # Legacy page (/students redirects to /#students-faculty-count)
+│   ├── script.js                   # Main SPA controller & state management
+│   ├── style.css                   # Enforced light-mode Blue SaaS stylesheet & design tokens
+│   ├── bgcode.js                   # Ambient background canvas/component script
+│   ├── service-worker.js           # PWA service worker (static asset caching + Web Push)
+│   ├── manifest.json               # Web App Manifest (uses CampusSpheree.png & CampusSphere.png)
+│   ├── CampusSphere-logo.png       # Institutional header branding logo
+│   ├── CampusSpheree.png           # PWA icon (192x192) & push notification badge
+│   ├── CampusSphere.png            # PWA icon (512x512)
+│   ├── favicon.ico                 # Browser shortcut favicon
+│   ├── assets/images/              # Dashboard preview image assets
+│   ├── vendor/
+│   │   └── chart.umd.min.js        # Locally vendored Chart.js 4.4.7
+│   └── js/
+│       ├── api.js                  # Authenticated fetch wrapper & sliding token refresh
+│       ├── auth.js                 # Login, signup, session persistence & logout lifecycle
+│       ├── charts.js               # Attendance & CIE marks chart rendering (Chart.js)
+│       ├── dashboard.js            # Student, faculty & admin dashboard view helpers
+│       ├── home-stats.js           # Live overview counts & curriculum stats loader
+│       ├── icons.js                # Central Lucide-style SVG icon registry
+│       ├── utils.js                # Pure sanitization, escaping, validation & format helpers
+│       ├── about.js                # About page client script
+│       ├── courses.js              # Courses & syllabus page client script
+│       ├── students.js             # Students page client script
+│       └── admin-courses-syllabus.js # Admin syllabus management client script
 ├── models/                         # Mongoose 9 database schemas and models
-│   ├── AcademicStore.js            # Consolidated academic data store model (with __v optimistic concurrency)
-│   ├── User.js                     # User accounts model with tokenVersion, usernameLower, and scrypt hashing
-│   ├── Timetable.js                # Master class schedule and timetable model
-│   ├── Notice.js                   # Institutional announcements schema
-│   ├── Attendance.js               # Attendance logs schema
-│   ├── Mark.js                     # Examination marks schema
-│   ├── Assignment.js               # Academic assignments schema
-│   └── Note.js                     # Study notes schema
+│   ├── AcademicStore.js            # Consolidated academic store (__v optimistic concurrency)
+│   ├── AcademicYear.js             # Dynamic academic year & semester configuration model
+│   ├── Assignment.js               # Assignments and student submissions schema
+│   ├── Attendance.js               # Subject/division attendance logs schema
+│   ├── Mark.js                     # Continuous Internal Evaluation (CIE) marks schema
+│   ├── Note.js                     # Study notes schema
+│   ├── Notice.js                   # Institutional announcements & notices schema
+│   ├── ProgressionBatch.js         # Head Admin bulk progression & graduation batch log
+│   ├── PushSubscription.js         # Web Push subscription records per user/role
+│   ├── StudentAdvancementRequest.js # Student semester advancement requests
+│   ├── StudentLifecycleLedger.js   # Append-only lifecycle & official placement audit ledger
+│   ├── Syllabus.js                 # Year-level BCA syllabus metadata model
+│   ├── Timetable.js                # Class schedule and timetable model
+│   └── User.js                     # User accounts (status, tokenVersion, usernameLower)
 ├── services/                       # Backend domain services
-│   ├── fileSyncService.js          # File synchronization and sanitized data dump service
-│   └── pushNotificationService.js  # Web Push notification dispatcher (VAPID)
-├── scripts/                        # Database migration, verification, and automated test suites
-│   ├── list-admins.js              # Read-only administrative account inventory utility
-│   ├── migrate-usernamelower.js    # Username normalization migration script
-│   ├── test-production-auth-config.js      # Auth config, startup guards, and secret verification
-│   ├── test-sensitive-data-audit.js        # Sensitive file and credential exposure audit
-│   ├── test-xss-security.js                # DOM sanitization and stored XSS prevention tests
-│   ├── test-phase1a-regression.js          # Phase 1A regression verification
-│   ├── test-phase1b-deletion.js            # Phase 1B student deletion and MongoDB consistency tests
-│   ├── test-academic-security.js           # Academic isolation and RBAC test suite
-│   ├── test-api-hardening.js               # Rate limiting, CORS, headers & request bounds test suite
-│   ├── test-mongodb-integrity.js           # Schemas, uniqueness, and compound index tests
-│   ├── test-user-api-security.js           # User API IDOR, field allowlist & migration tests
-│   ├── test-sync-safety.js                 # Idempotent sync and queue serialization tests
-│   └── ...                                 # Comprehensive mobile, UX, and accessibility test suites
-├── uploads/                        # Persistent storage directory for syllabus PDFs and attachments
-├── server.js                       # Express.js 5 backend application and security middleware
-├── package.json                    # Node.js project manifest, dependencies, and npm scripts
+│   ├── academicYearService.js      # Academic year lifecycle & active-year coordination
+│   ├── fileSyncService.js          # MongoDB-to-JSON sync & sanitized demo snapshot writer
+│   ├── placementService.js         # Official placement, ledger & Head Admin authorization
+│   ├── progressionService.js       # Semester advancement, bulk approval & graduation runs
+│   └── pushNotificationService.js  # VAPID Web Push dispatcher & idempotency cache
+├── scripts/                        # Migrations, audits, packaging & test suites
+│   ├── adapters/
+│   │   └── atlas-readonly-adapter.js # Read-only Atlas audit adapter
+│   ├── lib/
+│   │   └── test-db.js              # Shared test database helper
+│   ├── check-secrets.js            # Tracked-file secret/hash leakage audit
+│   ├── make-clean-zip.js           # Distributable archive builder (CampusSphere-clean.zip)
+│   ├── list-admins.js              # Read-only admin account inventory utility
+│   ├── prune-admins.js             # Dry-run-by-default excess admin pruning utility
+│   ├── review-database-indexes.js  # Read-only index & duplicate-key precheck tool
+│   ├── audit-academic-store-atlas.js       # Operator CLI wrapper for read-only audits
+│   ├── audit-academic-store-consistency.js # Read-only AcademicStore reconciliation engine
+│   ├── migrate-usernamelower.js    # Populate usernameLower & detect collisions
+│   ├── migrate-academic-years.js   # Historical academic-year classification & migration
+│   ├── migrate-official-placement.js       # Legacy student placement backfill engine
+│   ├── migrate-user-lifecycle-status.js    # Idempotent User lifecycle status migration
+│   └── test-*.js                   # Unit, security, RBAC, UI, mobile & integration suites
+├── data/                           # Local runtime JSON sync (gitignored except sanitized/)
+│   └── sanitized/                  # Sanitized demo dataset (users.json, database.json)
+├── docs/                           # Audit, architecture & phase implementation reports
+├── assets-source/                  # Source logo assets
+├── uploads/                        # Local upload storage (gitignored; blocked from HTTP static)
+│   ├── syllabi/                    # first-year/, second-year/, third-year/ PDFs
+│   └── attachments/                # Assignment/note attachments (PDF, PNG, JPEG, WEBP)
+├── server.js                       # Express 5 application, API routes & security middleware
+├── package.json                    # Manifest, dependencies & npm scripts
 ├── package-lock.json               # Locked dependency tree
 ├── .env.example                    # Environment variable configuration template
-├── .gitignore                      # Git exclusion rules (secrets, operational data, logs, uploads)
-├── Start_CampusSphere.bat          # 1-Click Local Launcher (starts server + opens browser)
-├── Stop_CampusSphere.bat           # 1-Click Stopper (terminates backend on port 3000)
+├── .gitignore                      # Git exclusions (secrets, runtime data, backups, uploads)
+├── Start.bat                       # Windows 1-click launcher (starts server + opens browser)
+├── Stop.bat                        # Windows 1-click stopper (stops process on port 3000)
 └── README.md                       # Project documentation and operational guide
 ```
+
+> Local-only, gitignored paths such as `.env`, `.dev-secret`, `backups/`, `scratch/`, and `AGENTS.md` may also be present in development workspaces.
 
 ---
 
 ## Design & UI Architecture
 
-CampusSphere features an **enforced light theme design**:
-- **Palette**: Clean slate (`#f8fafc`) and pure white (`#ffffff`) background layers, paired with deep slate text (`#0f172a` / `#334155`) for WCAG AAA contrast compliance.
-- **Accents**: Modern indigo (`#4f46e5`) primary branding, emerald (`#10b981`) success indicators, and amber/rose contextual badges.
-- **Components**: Polished border radiuses, soft elevation shadows, crisp data tables, and responsive cards engineered for stability across all viewport resolutions.
-- **Accessibility**: Explicit hover states, keyboard navigation focus rings, screen-reader accessible ARIA attributes, and zero layout shift on interactive controls.
+CampusSphere enforces a **light-mode-only Blue SaaS institutional theme** (`color-scheme: light !important`; no dark-mode toggle):
+
+- **Palette** (`public/style.css`): Ice-blue canvas (`#F1F6FD`), white primary surfaces (`#FFFFFF`), soft blue secondary surfaces (`#EFF6FF`), deep navy branding (`#102A56`), royal blue accent (`#2563EB`), and sky blue highlights (`#60A5FA`), with primary/secondary/muted text tokens (`#172B4D`, `#526685`, `#71829D`).
+- **Semantic & Service Tokens**: Restrained green (`#15803D`), amber (`#B45309`), and red (`#B91C1C`) status tokens alongside color-coded academic service cards (blue, teal, royal blue, sky, emerald, and deep navy).
+- **Typography**: `Inter` for UI and reading, paired with `Playfair Display`, `Ga Maamli`, `Cookie`, `Passion One`, `Manrope`, `DM Sans`, and `Aclonica` via Google Fonts.
+- **Accessibility & Responsiveness**: Responsive layout across desktop, tablet, and mobile viewports with keyboard focus styles, ARIA attributes, and light-mode enforcement verified by automated suites.
 
 ---
 
-## Features
+## Key Features
 
-- **Role-Based Access Control (RBAC):** Dedicated, secure views for **Student**, **Faculty**, and **Administrator** accounts.
-- **Enterprise-Grade Authentication:**
-  - Password hashing via Node.js native `crypto.scrypt` with timing-safe equality checks.
-  - Signed HMAC SHA-256 session tokens with sliding expiration (12-hour validity, refreshed via `X-Refreshed-Token`).
-  - Active token revocation via database-backed `tokenVersion` (invalidates sessions on password change, admin reset, or explicit logout).
-  - Per-account brute-force throttling with exponential backoff on consecutive failed logins.
-- **MongoDB & Mongoose 9 Persistence:** Scalable database schemas with optimistic concurrency control (`__v`) and automated session transactions.
-- **Academic Management & Analytics:**
-  - **Student**: Profile details, subject-wise attendance tracking, marks breakdown, downloadable assignments, and Chart.js performance metrics.
-  - **Faculty**: Daily attendance recording, batch examination marks entry, assignment publishing, student interaction, and profile customization.
-  - **Admin**: Student, faculty, and administrator account provisioning, semester-wise subjects configuration, timetable management, and system health status.
-- **Web Push Notifications:** Real system-level browser and mobile push alerts powered by standard VAPID Web Push protocols.
-- **Progressive Web App (PWA):** Service worker static asset caching, offline resiliency, manifest metadata, and responsive mobile layout.
-
----
-
-## Environment Variables
-
-Configure application settings by copying `.env.example` to `.env`:
-
-| Variable | Required? | Default | Description |
-| :--- | :---: | :--- | :--- |
-| `NODE_ENV` | Optional | `development` | Environment mode (`development`, `production`, or `test`). In production, strict security validations are enforced. |
-| `PORT` | Optional | `3000` | Port on which the Express server listens. |
-| `SESSION_SECRET` | **Required (Prod)** | Random (Dev) | Cryptographic signing key (min 32 characters). In production, startup fails if unset, weak, or matching known placeholders. |
-| `MONGODB_URI` | **Required** | `mongodb://127.0.0.1:27017/CampusSphere` | MongoDB connection URI (supports local instances and MongoDB Atlas clusters). |
-| `CORS_ORIGINS` | Optional | Localhost | Comma-separated list of allowed origins. Wildcard `*` and `null` origins are strictly prohibited when credentials are enabled. |
-| `TRUST_PROXY` | Optional | `0` | Number of upstream reverse proxy hops to trust (set to `1` when deployed behind Nginx, Cloudflare, or AWS ALB). |
-| `UPLOAD_DIR` | Optional | `./uploads` | Directory for uploaded syllabus PDFs and attachments. In production, map this to a persistent volume. |
-| `VAPID_PUBLIC_KEY` | Optional | Generated | VAPID public key for web push notification subscriptions. |
-| `VAPID_PRIVATE_KEY` | Optional | Generated | VAPID private key for authenticating web push payloads. |
-| `VAPID_SUBJECT` | Optional | `mailto:admin@campussphere.edu` | Contact URI included in VAPID push payloads. |
-| `ADMIN_BOOTSTRAP_PASSWORD` | Optional | *(None)* | Initial password (min 12 characters) for one-time admin account provisioning on fresh databases. Unset after initialization. |
+- **Institutional Scope (RCUB NEP BCA):** Covers all 6 BCA semesters across 3 academic years. University semester-end results and SGPA/CGPA calculations are intentionally excluded because those examinations are conducted externally by Rani Channamma University.
+- **Role-Based Access Control (RBAC):** Isolated experiences and server-side scoping for **Student**, **Faculty**, **Administrator**, and server-configured **Head Administrator** (`HEAD_ADMIN_USERNAMES`) accounts.
+- **Authentication & Session Security:**
+  - Passwords hashed with Node.js native `crypto.scrypt` (`N=16384`, `r=8`, `p=1`, 16-byte salt, 64-byte derived key) and verified via `crypto.timingSafeEqual`.
+  - Custom HMAC SHA-256 signed session tokens (12-hour validity) with sliding refresh via the `X-Refreshed-Token` response header when less than 6 hours remain.
+  - Database-backed `tokenVersion` revocation on logout, password change, admin reset, or status changes.
+  - Dual brute-force throttling: IP-based rate limiting plus per-account exponential backoff (5 failures per IP+username; 15 failures per username across IPs, capped at 15 minutes) with dummy `scrypt` equalization against username enumeration.
+- **Academic Workflows:**
+  - **Student:** Read-only personal attendance tracking, CIE marks ledger, timetable, downloadable study notes/assignments, division-scoped notices, Chart.js analytics, and semester advancement requests.
+  - **Faculty:** Self-registration with admin approval (and push notification upon approval), daily three-state attendance (`Present`, `Absent`, `Not Marked`), CIE marks entry, assignments, study notes, notices, and timetable views scoped to assigned subjects/divisions.
+  - **Admin:** Account provisioning and lifecycle status management, academic year and semester configuration, division cascading, timetable management, syllabus PDF uploads/deletions, faculty registration approvals, and database diagnostics.
+  - **Head Admin (`HEAD_ADMIN_USERNAMES`):** Official student placement reconciliation, append-only lifecycle ledger governance, bulk semester-wise progression approvals, automatic post-Semester-6 graduation batches, and graduation corrections (fails closed if unset).
+- **MongoDB & Mongoose 9 Persistence:** Dedicated collections with `AcademicStore` optimistic concurrency (`__v`), transactional mutations where supported, and non-destructive index verification on startup. In non-production/non-test environments, `services/fileSyncService.js` also synchronizes MongoDB snapshots to gitignored `data/*.json` and writes redacted demo exports to `data/sanitized/`.
+- **Web Push Notifications & PWA:** VAPID Web Push notifications via `web-push`, static asset caching (`service-worker.js` never caches `/api/`), and safe same-origin relative URL validation on notification clicks.
 
 ---
+
 
 ## Quick Start (Local Development)
 
 ### 1. Prerequisites
-- [Node.js](https://nodejs.org/) `>= 20.19.0` (required for Mongoose 9 and native crypto support).
-- [MongoDB](https://www.mongodb.com/) (running locally on port 27017 or a MongoDB Atlas URI).
+- [Node.js](https://nodejs.org/) `>= 20.19.0` (per `package.json` `engines`).
+- [MongoDB](https://www.mongodb.com/) running locally on `127.0.0.1:27017` or a MongoDB Atlas URI.
 
 ### 2. Installation
-Clone the repository and install dependencies:
 ```powershell
 npm install
 ```
 
 ### 3. Environment Setup
-Create a `.env` file from the provided template:
 ```powershell
-cp .env.example .env
+Copy-Item .env.example .env
 ```
-*(In local development, if `SESSION_SECRET` is omitted, the server will automatically generate an ephemeral random secret on launch).*
+In local development, if `SESSION_SECRET` is omitted or shorter than 32 characters, the server generates and reuses a random key in gitignored `.dev-secret`.
 
-### 4. Running the Application
+### 4. Run the Application
 - **Terminal**:
   ```powershell
   npm start
   ```
-  *(Or use `npm run dev` to automatically reload on file modifications).*
-- **1-Click Batch Launcher (Windows)**:
-  - Double-click `Start_CampusSphere.bat` to launch the server and automatically open the application in your default browser.
-  - Double-click `Stop_CampusSphere.bat` to safely terminate the running backend server process.
-
----
-
-## Test Suites & Verification
-
-CampusSphere includes comprehensive automated unit, security, and integration test suites:
-
-### Running Fast Unit & Security Tests
-To execute all offline static, auth config, and security tests without database dependencies:
-```powershell
-npm test
-```
-*(Or `npm run test:unit`)*
-
-### Specific Test Commands
-| Command | Description |
-| :--- | :--- |
-| `npm run test:auth-config` | Verifies production secret guards, placeholder rejection, and admin bootstrap rules. |
-| `npm run test:sensitive-audit` | Audits repository files to ensure no credentials, tokens, or hashes are exposed. |
-| `npm run test:xss` | Tests DOM sanitization, attribute escaping, and stored XSS defenses. |
-| `npm run test:phase1a` | Verifies Phase 1A assignment isolation and syllabus token validation. |
-| `npm run test:phase1b` | Verifies Phase 1B safe student account deletion and multi-collection consistency. |
-| `npm run test:syllabus` | Verifies course syllabus upload, download, and path traversal defenses. |
-| `npm run test:divisions` | Tests semester-wise division synchronization and data consistency. |
-| `npm run test:file-sync` | Validates safe atomic writes and temporary file cleanup. |
-| `npm run test:login-ratelimit` | Validates exponential backoff and IP-based rate limiting on login attempts. |
-| `npm run test:light-mode` | Enforces light theme stylesheet constraints across all components. |
-| `npm run test:all` | Executes the complete regression and end-to-end integration test suite. |
+  Or watch mode:
+  ```powershell
+  npm run dev
+  ```
+- **Windows 1-Click Batch Scripts**:
+  - `Start.bat` — checks Node.js, installs packages if missing, creates a development `.env` if absent, restarts any existing CampusSphere process listening on port `3000`, waits for `/api/health`, and opens `http://127.0.0.1:3000/#publicHome`.
+  - `Stop.bat` — terminates the running CampusSphere backend process listening on port `3000`.
 
 ---
 
 ## Starter Demo Accounts (Development Mode Only)
 
-In local development environments where `NODE_ENV === "development"`, when connecting to a completely empty database, the server automatically provisions a temporary development administrator account:
+When the database has **no administrator account** and `NODE_ENV` is explicitly set to `"development"`, startup seeds a temporary local administrator account:
 
 | Role | Username | Default Password | Environment |
 | :--- | :--- | :--- | :--- |
 | **Admin** | `admin` | `admin@123` | Development Mode Only |
 
 > [!WARNING]
-> Default administrator accounts and automatic demo seeding are **strictly disabled in production** (`NODE_ENV=production` or whenever `NODE_ENV` is unset). For production deployments, configure `SESSION_SECRET` (minimum 32 characters) and use `ADMIN_BOOTSTRAP_PASSWORD` for one-time initialization on empty databases.
+> Default administrator creation and automatic `data/database.json` seeding are **strictly disabled in production** (`NODE_ENV=production`) and whenever `NODE_ENV` is not explicitly `"development"`. For production initialization on an empty database, set `SESSION_SECRET` (min 32 characters) and `ADMIN_BOOTSTRAP_PASSWORD` (min 12 characters), then remove `ADMIN_BOOTSTRAP_PASSWORD` after verifying login.
+
+---
+
+## Test Suites & Verification
+
+### Default Test Runner
+```powershell
+npm test
+```
+*(Alias: `npm run test:unit`.)* Executes:
+1. `scripts/test-production-auth-config.js`
+2. `scripts/test-sensitive-data-audit.js`
+3. `scripts/test-xss-lint.js`
+4. `scripts/test-prompt23-mobile-screen-fit.js`
+5. `scripts/test-prompt22-mobile-responsive.js`
+6. `scripts/test-faculty-workflows.js`
+
+### Selected `package.json` Scripts
+
+| Command | Description |
+| :--- | :--- |
+| `npm run test:auth-config` | Production secret guards, placeholder checks, and bootstrap rules |
+| `npm run test:sensitive-audit` | Sensitive file isolation and credential exposure audit |
+| `npm run test:xss-lint` | Static XSS hygiene scan across client code |
+| `npm run test:xss` | DOM sanitization, escaping, and stored XSS checks |
+| `npm run test:static` | Static assets and route integrity checks |
+| `npm run test:smoke` | Headless smoke verification |
+| `npm run test:faculty` | Faculty workflows and scoping checks |
+| `npm run test:integration` | Phase A3 proofs, academic security, login rate limits, user API security & sync safety |
+| `npm run test:pra2` | PRA-2 security and startup remediation checks |
+| `npm run test:syllabus` | Syllabus upload, download, and traversal defenses |
+| `npm run test:divisions` | Division synchronization and consistency tests |
+| `npm run test:file-sync` | Atomic file writes and temporary file cleanup tests |
+| `npm run test:login-ratelimit` | Login IP limiter and per-account exponential backoff tests |
+| `npm run test:phase1a` | Phase 1A regression suite |
+| `npm run test:phase1b` | Phase 1B account deletion consistency suite |
+| `npm run test:e2e` | End-to-end workflow suite |
+| `npm run test:performance` | Performance and reliability suite |
+| `npm run test:timetable-workflow` | Timetable management workflow checks |
+| `npm run test:attendance` | Attendance workflow and invariant checks |
+| `npm run test:mobile-responsive` | Mobile responsive layout verification |
+| `npm run test:mobile-screen-fit` | Mobile screen-fit verification |
+| `npm run test:auth-nav` | Auth page navigation checks |
+| `npm run test:a11y` | Accessibility browser checks |
+| `npm run test:light-mode` | Enforced light-mode stylesheet checks |
+| `npm run test:ux` | Loading and error-state UX checks |
+| `npm run test:push` | Web Push notification suite |
+| `npm run test:predeployment-audit` | Pre-deployment audit suite |
+| `npm run test:card-hover` | Card hover stability checks |
+| `npm run test:all` | Combined 18-suite security, UI, MongoDB, API, and workflow run |
+
+Additional domain scripts (such as `test-round4b-official-placement-foundation.js`, `test-round4c-semester-progression.js`, and `test-academic-year-*.js`) can be executed directly with `node scripts/<name>.js`.
 
 ---
 
 ## Security Architecture & Practices
 
-1. **Content Security Policy (CSP)**:
-   - Configured via strict HTTP response headers: `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none';`
-   - Notice: **Zero external script CDNs and zero 'unsafe-inline' in `script-src`**. All external libraries (including Chart.js 4.4.7) are vendored locally under `public/vendor/`.
-2. **Vendored Libraries & Zero Inline Handlers**:
-   - Chart.js 4.4.7 is vendored locally at `public/vendor/chart.umd.min.js`.
-   - All dynamic UI elements utilize delegated event listeners (`data-action`, `data-navigate`, `data-onchange`), eliminating all inline `onclick=`, `onchange=`, and `onsubmit=` event handlers across the entire frontend.
-3. **Dedicated Static Root**:
-   - Express static middleware serves only from the isolated `public/` directory, preventing exposure of server code, environment templates, or operational data.
-4. **Token Revocation & Versioning**:
-   - User models track a `tokenVersion` integer that is embedded into signed HMAC tokens. Tokens with mismatched versions are rejected with HTTP 401, providing immediate session invalidation upon password modification, administrator reset, or logout.
-5. **Ownership & Role Integrity**:
-   - Faculty users can only update academic records and attendance for classes they are assigned to.
-   - Administrative role changes require existing administrator privileges, and demotion or deletion of the last remaining administrator is blocked.
-6. **Path Traversal Defenses**:
-   - File uploads and syllabus downloads enforce normalized path resolution (`resolved.startsWith(BASE_DIR + path.sep)`), blocking directory traversal exploits.
-7. **Input Sanitization**:
-   - Dynamic user-supplied text rendered into the DOM is sanitized using `escapeHtml()` and `escapeAttr()` helper functions to prevent Cross-Site Scripting (XSS).
+1. **Content Security Policy (CSP):**
+   ```text
+   default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self';
+   ```
+   All client scripts are served from `'self'`, including Chart.js 4.4.7 vendored at `public/vendor/chart.umd.min.js`, with delegated event listeners (`data-action`, `data-navigate`, `data-onchange`) and no inline `onclick=`/`onchange=`/`onsubmit=` handlers.
+2. **Additional HTTP Security Headers:** Sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Referrer-Policy: strict-origin-when-cross-origin`, `X-XSS-Protection: 0`, `Permissions-Policy: geolocation=(), camera=(), microphone=()`, `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Resource-Policy: same-origin`, disables `X-Powered-By`, and sends `Strict-Transport-Security` when served over HTTPS (`req.secure` or `x-forwarded-proto: https`).
+3. **Static & Upload Isolation:** Express serves static assets strictly from `public/`. Direct requests to `/uploads` return HTTP `403`. Syllabi and attachments are served only through authenticated endpoints (`/api/syllabus/:yearLevel/download`, `/api/academic/attachments/:filename`) with magic-byte validation (`%PDF-`, PNG, JPEG, WEBP) and resolved-path containment checks (`startsWith(baseDirWithSep)`). Attachment payloads are capped at 10 MB (14 MB encoded data URL).
+4. **Request Body Limits:** Standard JSON/form payloads are capped at `1mb`; `/api/academic/sync` allows `15mb`.
+5. **Token Revocation & Authorization:** Signed HMAC tokens embed `tokenVersion`; mismatches return HTTP `401`. Inactive/pending/rejected accounts are rejected, and privileged placement/progression actions additionally require `HEAD_ADMIN_USERNAMES` membership.
+6. **Input Sanitization:** Dynamic client HTML uses `escapeHtml()` and `escapeAttr()` (`public/js/utils.js`), backend text fields strip HTML tags, and MongoDB operators are rejected in auth/request checks.
+7. **Rate Limiter Storage Note:** Rate limiters, login backoff counters, and the push idempotency cache use in-memory `Map` stores by default. They reset on restart and are not shared across multiple worker processes or instances.
 
 ---
 
 ## Production Deployment Guide
 
-Follow these steps to deploy CampusSphere to a production environment:
-
 ### Step 1: System Provisioning
-- Deploy to a Linux/Windows server with Node.js `>= 20.19.0` and process supervision (e.g. `pm2`, `systemd`, or Docker).
-- Attach a persistent volume or mount path for file uploads (e.g. `/var/data/campussphere/uploads`).
+- Provision a server with Node.js `>= 20.19.0` and process supervision (e.g., `pm2`, `systemd`, or container orchestration).
+- Mount a persistent volume for `UPLOAD_DIR` (e.g., `/var/data/campussphere/uploads`).
 
 ### Step 2: Environment Configuration
-Create the production `.env` file:
+Create `.env` in production:
 ```env
 NODE_ENV=production
 PORT=3000
-SESSION_SECRET=<generate-a-strong-random-32+-char-secret>
+SESSION_SECRET=<cryptographically-random-32+-char-secret>
 MONGODB_URI=mongodb+srv://<user>:<pass>@<cluster>.mongodb.net/CampusSphere?retryWrites=true&w=majority
 CORS_ORIGINS=https://campussphere.yourinstitution.edu
 TRUST_PROXY=1
 UPLOAD_DIR=/var/data/campussphere/uploads
-ADMIN_BOOTSTRAP_PASSWORD=<strong-initial-admin-password>
+SYLLABUS_MAX_FILE_SIZE_MB=100
+HEAD_ADMIN_USERNAMES=<admin_username>
+GRADUATED_ARCHIVE_ACCESS=read_only
+ADMIN_BOOTSTRAP_PASSWORD=<strong-12+-char-initial-admin-password>
+VAPID_PUBLIC_KEY=<vapid-public-key>
+VAPID_PRIVATE_KEY=<vapid-private-key>
+VAPID_SUBJECT=mailto:admin@campussphere.edu
 ```
-> [!NOTE]
-> Generate a cryptographically secure 64-character secret using Node.js:
-> `node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"`
+Generate `SESSION_SECRET` and VAPID keys:
+```powershell
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+npx web-push generate-vapid-keys
+```
 
-### Step 3: Initial Database Migration & Admin Bootstrap
-If starting with an empty database:
-1. Start the server once with `ADMIN_BOOTSTRAP_PASSWORD` configured in `.env`.
-2. Verify initial login with username `admin` and the configured bootstrap password.
-3. Remove or comment out `ADMIN_BOOTSTRAP_PASSWORD` from `.env` to prevent future re-triggering.
+### Step 3: Index Check & Admin Bootstrap
+Because Mongoose `autoIndex` is automatically disabled in `NODE_ENV=production`:
+1. Verify required database indexes before launch: `npm run review:indexes`.
+2. Start once with `ADMIN_BOOTSTRAP_PASSWORD` configured (if no admin exists in MongoDB).
+3. Verify login, then remove or unset `ADMIN_BOOTSTRAP_PASSWORD` from `.env`.
 
-### Step 4: Reverse Proxy & TLS Configuration (Nginx Example)
-Configure Nginx to terminate TLS and forward requests to the Node.js backend:
+### Step 4: Reverse Proxy & TLS (Nginx Example)
+Set `client_max_body_size` to match `SYLLABUS_MAX_FILE_SIZE_MB` (default `100M`):
 ```nginx
 server {
     listen 443 ssl http2;
@@ -245,7 +287,7 @@ server {
     ssl_certificate /etc/letsencrypt/live/campussphere.yourinstitution.edu/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/campussphere.yourinstitution.edu/privkey.pem;
 
-    client_max_body_size 15M;
+    client_max_body_size 100M;
 
     location / {
         proxy_pass http://127.0.0.1:3000;
@@ -262,9 +304,9 @@ server {
 ```
 
 ### Step 5: Process Supervision
-Start and monitor the process with `pm2`:
+Because the built-in rate limiters, login backoff tracking, and push idempotency cache are in-memory, run a single process unless you attach a shared store (e.g., Redis):
 ```bash
-pm2 start server.js --name "campussphere" -i max
+pm2 start server.js --name "campussphere"
 pm2 save
 pm2 startup
 ```
@@ -273,49 +315,39 @@ pm2 startup
 
 ## Operational Workflows & Administrative Tools
 
-### 1. The Operational Golden Rule: "Backup, Then Migrate, Then Start"
-When updating CampusSphere or running schema migrations in production, always follow the three-phase operational workflow:
-1. **Backup**: Create a full verified filesystem snapshot of `data/`, `backups/`, and database collections:
+### 1. Backup, Then Migrate, Then Start
+1. **Backup** database collections and local files before any schema migration:
    ```powershell
-   # Run git bundle or mongodump before making any schema changes
-   mongodump --uri="$MONGODB_URI" --out="backups/db_backup_$(date +%Y%m%d)"
+   $stamp = Get-Date -Format "yyyyMMdd_HHmmss"
+   mongodump --uri="$env:MONGODB_URI" --out="backups/db_backup_$stamp"
    ```
-2. **Migrate**: Run any required schema migrations and index synchronizations:
-   ```powershell
-   node scripts/migrate-usernamelower.js
-   ```
-3. **Start**: Verify startup configuration summary and start the server:
-   ```powershell
-   npm start
-   ```
+2. **Review / Migrate** (all migration scripts default to read-only dry-run):
+   - `npm run review:indexes` — read-only index and duplicate-key review
+   - `node scripts/migrate-usernamelower.js` (pass `--apply` to commit)
+   - `node scripts/migrate-user-lifecycle-status.js` (pass `--apply` to commit)
+   - `node scripts/migrate-academic-years.js`
+   - `node scripts/migrate-official-placement.js` (pass `--apply` with explicit URI to commit)
+3. **Start**: `npm start`
 
-### 2. Admin Account Pruning (`scripts/prune-admins.js`)
-To audit and safely clean up excess administrator accounts:
-- **Dry-run (Default)**: Inspect accounts without making any changes:
+### 2. Administrator Inventory & Pruning
+- **List admins (read-only):** `node scripts/list-admins.js`
+- **Prune extra admins (dry-run default):**
   ```powershell
   node scripts/prune-admins.js --keep "admin"
   ```
-- **Apply (Destructive - Requires Triple Confirmation)**:
+- **Apply pruning (requires explicit confirmation phrase and preserves at least one admin):**
   ```powershell
   node scripts/prune-admins.js --keep "admin" --apply --confirm "DELETE EXTRA ADMINS"
   ```
-  *(Safety rules: The script strictly refuses to delete accounts unless `--apply` AND `--confirm "DELETE EXTRA ADMINS"` are passed, and will always preserve at least one active administrator).*
 
-### 3. Packaging & Pre-Commit Hygiene
-- **Clean Distributable Archive**:
-  ```powershell
-  npm run package
-  ```
-  Creates `CampusSphere-clean.zip` excluding `node_modules`, `.env*`, `.git`, `data/`, `backups/`, and temporary logs.
-- **Pre-Commit Secret Check**:
-  ```powershell
-  npm run check:secrets
-  ```
-  Audits all tracked Git files to guarantee zero unredacted scrypt hashes, MongoDB Atlas connection URIs, or private keys are committed.
+### 3. Packaging & Pre-Commit Checks
+- **Create clean distributable archive:** `npm run package`
+  Outputs `CampusSphere-clean.zip` using `tar`, excluding `node_modules`, `.env*`, `.dev-secret`, `data`, `backups`, `scratch`, `uploads`, `.git`, `*.tmp*`, `*.tmp`, `*.log`, and any prior `CampusSphere-clean.zip`.
+- **Check for leaked secrets:** `npm run check:secrets`
+  Audits tracked Git files (or workspace files outside Git) for exposed `mongodb+srv://` credentials and real `scrypt$` password hashes.
 
 ---
 
 ## License & Maintainers
 
-Maintained by the CampusSphere Engineering Team. Developed with **Antigravity IDE**.
-All rights reserved.
+Private project (`"private": true` in `package.json`) maintained for **Bharatesh College of Computer Applications, Belagavi**. All rights reserved.
