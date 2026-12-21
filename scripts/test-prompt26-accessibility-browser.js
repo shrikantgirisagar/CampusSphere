@@ -436,7 +436,7 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
       // 5. Check visible focus ring computation
       const focusRingResult = await evalInPage(`
         (() => {
-          const btn = document.querySelector('.hero-primary-btn');
+          const btn = document.querySelector('.nav-login-btn');
           if (!btn) return false;
           btn.focus();
           const style = window.getComputedStyle(btn);

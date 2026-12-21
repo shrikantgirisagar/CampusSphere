@@ -406,6 +406,30 @@ const userSchema = new mongoose.Schema(
       default: "",
       trim: true
     },
+    pendingPushTokenHash: {
+      type: String,
+      default: "",
+      select: false
+    },
+    pendingPushTokenExpiresAt: {
+      type: Date,
+      default: null,
+      select: false
+    },
+    approvalPush: {
+      sentAt: { type: Date, default: null },
+      lastAttemptAt: { type: Date, default: null },
+      attempts: { type: Number, default: 0 },
+      status: {
+        type: String,
+        enum: ["", "sent", "partial", "failed", "no_subscriptions", "skipped"],
+        default: ""
+      },
+      lastError: { type: String, default: "", maxlength: 200 },
+      sentCount: { type: Number, default: 0 },
+      failedCount: { type: Number, default: 0 },
+      removedCount: { type: Number, default: 0 }
+    },
     statusChangedAt: {
       type: Date,
       default: null
@@ -515,6 +539,8 @@ userSchema.methods.toPublicJSON = function () {
   const obj = this.toObject();
   delete obj.passwordHash;
   delete obj.password;
+  delete obj.pendingPushTokenHash;
+  delete obj.pendingPushTokenExpiresAt;
   delete obj.__v;
   obj.status = getEffectiveAccountStatus(obj);
   obj.exitAcademicYear = obj.exitAcademicYear || "";

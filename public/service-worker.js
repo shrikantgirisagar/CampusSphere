@@ -4,7 +4,7 @@
    - Versioned Safe Static Asset Caching (Never caches /api)
    ============================================================================ */
 
-const CACHE_NAME = "campussphere-static-v6";
+const CACHE_NAME = "campussphere-static-v18";
 const STATIC_ASSETS = [
   "/",
   "/index.html",
@@ -12,17 +12,17 @@ const STATIC_ASSETS = [
   "/about.html",
   "/style.css",
   "/script.js",
-  "/animated-background.js",
+  "/bgcode.js",
   "/manifest.json",
   "/favicon.ico",
-  "/icon-192x192.png",
-  "/icon-512x512.png",
+  "/CampusSpheree.png",
+  "/CampusSphere.png",
   "/CampusSphere-logo.png"
 ];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS)).catch(() => {})
+    caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS))
   );
   self.skipWaiting();
 });
@@ -123,10 +123,11 @@ self.addEventListener("push", (event) => {
 
   const options = {
     body: body,
-    icon: "/CampusSphere-logo.png?v=20261027_opt",
-    badge: "/CampusSphere-logo.png?v=20261027_opt",
+    icon: "/CampusSpheree.png",
+    badge: "/CampusSpheree.png",
     tag: tag,
     renotify: true,
+    requireInteraction: data.type === "faculty_approval",
     data: {
       url: targetUrl,
       type: data.type || "general",
@@ -153,11 +154,11 @@ self.addEventListener("notificationclick", (event) => {
 
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clientList) => {
-      // 1. If an existing CampusSphere window is open, focus it and navigate
+      // 1. If an existing CampusSphere window is open on this origin, navigate and focus it
       for (const client of clientList) {
-        if ("focus" in client) {
+        if ("focus" in client && client.url && client.url.startsWith(self.location.origin)) {
           if (targetUrl !== "/" && "navigate" in client) {
-            return client.navigate(targetUrl).then(() => client.focus());
+            return client.navigate(targetUrl).then((navClient) => (navClient || client).focus());
           }
           return client.focus();
         }

@@ -576,6 +576,14 @@ function updateUserAvatarUI() {
   const avatarEl = $("userAvatar");
   if (!avatarEl || !currentUser) return;
   const picUrl = sanitizeImageUrl(getProfilePicUrl(currentUser));
+  const existingImg = avatarEl.querySelector("img");
+  if (existingImg && existingImg.getAttribute("src") === picUrl) {
+    return;
+  }
+  if (existingImg) {
+    existingImg.src = picUrl;
+    return;
+  }
   avatarEl.innerHTML = "";
   const img = document.createElement("img");
   img.src = picUrl;
@@ -967,52 +975,109 @@ function syncUsersToServer() {
   // Disabled intentionally (PRA-2-A): client state never triggers POST /api/users/migrate or default admin creation.
 }
 
-async function hydrateUsersFromServer() {
-  try {
-    const response = await authenticatedFetch(`${API_BASE_URL}/api/users/public`);
-    const data = await response.json();
-    if (!response.ok || !data.success) {
-      if (response.status === 403) {
-        console.warn("Access forbidden when loading users.");
-      }
-      throw new Error(data.message || "Unable to load database users.");
-    }
-    USERS = normalizeClientUsers({
-      student: (data.users || []).filter(u => u.role === "student"),
-      faculty: (data.users || []).filter(u => u.role === "faculty"),
-      admin: (data.users || []).filter(u => u.role === "admin")
-    });
-    USERS.student.forEach(s => ensureStudentRecord(s.username));
+let _hydrateUsersInFlight = null;
+let _lastHydratedUsersSig = "";
 
-    // If currentUser is logged in, sync currentUser with latest database user state
-    if (currentUser && currentUser.role) {
-      const allUsers = [...(USERS.student || []), ...(USERS.faculty || []), ...(USERS.admin || [])];
-      const matched = allUsers.find(u => (currentUser.id && u.id && u.id === currentUser.id) || u.username.toLowerCase() === currentUser.username.toLowerCase());
-      if (matched) {
-        const prevRole = currentUser.role;
-        const prevUiSubject = prevRole === "faculty"
-          ? (getStoredFacultyUiSubject(matched.username) || currentUser.subject || "")
-          : "";
-        currentUser = { ...currentUser, ...matched };
-        if (currentUser.role === "faculty" && prevUiSubject) {
-          const eligibleSubs = getFacultyEligibleSubjects(currentUser);
-          if (eligibleSubs.some(s => s.id === prevUiSubject)) {
-            currentUser.subject = prevUiSubject;
-          } else {
-            clearStoredFacultyUiSubject(currentUser.username);
-          }
-        }
-        sessionStorage.setItem("portalUser", JSON.stringify(currentUser));
-        if ($("userName")) $("userName").textContent = currentUser.name;
-        if (typeof updateUserAvatarUI === "function") updateUserAvatarUI();
-      }
-    }
+function isUserInteractingInsideContent() {
+  const active = document.activeElement;
+  if (!active || active === document.body) return false;
+  const contentEl = $("content");
+  if (!contentEl || !contentEl.contains(active)) return false;
+  const tag = String(active.tagName || "").toUpperCase();
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || active.isContentEditable;
+}
 
-    if (typeof syncAssignmentsForStudents === "function") syncAssignmentsForStudents();
-    if (typeof render === "function") render();
-  } catch (error) {
-    console.warn("Database sync unavailable:", error.message);
+async function hydrateUsersFromServer(optionsOrForce = false) {
+  const opts = (optionsOrForce && typeof optionsOrForce === "object")
+    ? optionsOrForce
+    : { force: optionsOrForce === true };
+  const force = Boolean(opts.force);
+  const skipRender = Boolean(opts.skipRender);
+
+  if (_hydrateUsersInFlight && !force) {
+    return _hydrateUsersInFlight;
   }
+
+  const run = (async () => {
+    try {
+      const response = await authenticatedFetch(`${API_BASE_URL}/api/users/public`);
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        if (response.status === 403) {
+          console.warn("Access forbidden when loading users.");
+        }
+        throw new Error(data.message || "Unable to load database users.");
+      }
+
+      const rawUsers = Array.isArray(data.users) ? data.users : [];
+      const nextSig = JSON.stringify(rawUsers);
+      const usersChanged = nextSig !== _lastHydratedUsersSig;
+      _lastHydratedUsersSig = nextSig;
+
+      const prevUserSnap = currentUser ? JSON.stringify(currentUser) : "";
+
+      USERS = normalizeClientUsers({
+        student: rawUsers.filter(u => u.role === "student"),
+        faculty: rawUsers.filter(u => u.role === "faculty"),
+        admin: rawUsers.filter(u => u.role === "admin")
+      });
+      USERS.student.forEach(s => ensureStudentRecord(s.username));
+
+      // If currentUser is logged in, sync currentUser with latest database user state
+      if (currentUser && currentUser.role) {
+        const allUsers = [...(USERS.student || []), ...(USERS.faculty || []), ...(USERS.admin || [])];
+        const matched = allUsers.find(u => (currentUser.id && u.id && u.id === currentUser.id) || u.username.toLowerCase() === currentUser.username.toLowerCase());
+        if (matched) {
+          const prevRole = currentUser.role;
+          const prevUiSubject = prevRole === "faculty"
+            ? (getStoredFacultyUiSubject(matched.username) || currentUser.subject || "")
+            : "";
+          currentUser = { ...currentUser, ...matched };
+          if (currentUser.role === "faculty" && prevUiSubject) {
+            const eligibleSubs = getFacultyEligibleSubjects(currentUser);
+            if (eligibleSubs.some(s => s.id === prevUiSubject)) {
+              currentUser.subject = prevUiSubject;
+            } else {
+              clearStoredFacultyUiSubject(currentUser.username);
+            }
+          }
+          const nextUserSnap = JSON.stringify(currentUser);
+          if (nextUserSnap !== prevUserSnap) {
+            sessionStorage.setItem("portalUser", nextUserSnap);
+          }
+          if ($("userName") && $("userName").textContent !== currentUser.name) {
+            $("userName").textContent = currentUser.name;
+          }
+          if (typeof updateUserAvatarUI === "function") updateUserAvatarUI();
+        }
+      }
+
+      const currentUserChanged = (currentUser ? JSON.stringify(currentUser) : "") !== prevUserSnap;
+      const didChange = usersChanged || currentUserChanged;
+
+      if (didChange && typeof syncAssignmentsForStudents === "function") {
+        syncAssignmentsForStudents();
+      }
+      if (!skipRender && (didChange || force) && typeof render === "function") {
+        if (force || !isUserInteractingInsideContent()) {
+          render({ skipBackgroundHydrate: true, preserveMotion: true });
+        }
+      }
+      return { success: true, changed: didChange };
+    } catch (error) {
+      console.warn("Database sync unavailable:", error.message);
+      return { success: false, changed: false, error };
+    } finally {
+      if (_hydrateUsersInFlight === run) {
+        _hydrateUsersInFlight = null;
+      }
+    }
+  })();
+
+  if (!force) {
+    _hydrateUsersInFlight = run;
+  }
+  return run;
 }
 
 async function refreshSignupAcademicYearInfo(bannerEl, courseYear = "") {
@@ -1992,32 +2057,40 @@ if (typeof window !== "undefined") {
   window.isLoginSubmitting = () => isLoginSubmitting;
 }
 
+function setLoginRole(role = "student") {
+  const cleanRole = (role === "faculty" || role === "admin") ? role : "student";
+  document.querySelectorAll("#loginPage .role-tab").forEach(b => {
+    const match = b.dataset.role === cleanRole;
+    b.classList.toggle("active", match);
+    b.setAttribute("aria-selected", match ? "true" : "false");
+  });
+  currentRole = cleanRole;
+  resetLoginForm();
+  updateLoginUsernameLabel(currentRole);
+}
+window.setLoginRole = setLoginRole;
+
 document.querySelectorAll("#loginPage .role-tab").forEach(btn => {
   btn.addEventListener("click", () => {
-    document.querySelectorAll("#loginPage .role-tab").forEach(b => {
-      b.classList.remove("active");
-      b.setAttribute("aria-selected", "false");
-    });
-    btn.classList.add("active");
-    btn.setAttribute("aria-selected", "true");
-    currentRole = btn.dataset.role;
-    resetLoginForm();
-    updateLoginUsernameLabel(currentRole);
+    setLoginRole(btn.dataset.role);
   });
 });
 updateLoginUsernameLabel(currentRole);
 
-$("togglePassword").addEventListener("click", () => {
-  const p = $("password");
-  const button = $("togglePassword");
-  const visible = p.type === "password";
-  p.type = visible ? "text" : "password";
-  button.classList.toggle("is-visible", visible);
-  button.innerHTML = visible ? eyeClosedSVG : eyeOpenSVG;
-  button.setAttribute("aria-label", visible ? "Hide password" : "Show password");
-  button.setAttribute("title", visible ? "Hide password" : "Show password");
-  button.setAttribute("aria-pressed", visible ? "true" : "false");
-});
+const togglePasswordBtn = $("togglePassword");
+if (togglePasswordBtn) {
+  togglePasswordBtn.addEventListener("click", () => {
+    const p = $("password");
+    if (!p) return;
+    const visible = p.type === "password";
+    p.type = visible ? "text" : "password";
+    togglePasswordBtn.classList.toggle("is-visible", visible);
+    togglePasswordBtn.innerHTML = visible ? eyeClosedSVG : eyeOpenSVG;
+    togglePasswordBtn.setAttribute("aria-label", visible ? "Hide password" : "Show password");
+    togglePasswordBtn.setAttribute("title", visible ? "Hide password" : "Show password");
+    togglePasswordBtn.setAttribute("aria-pressed", visible ? "true" : "false");
+  });
+}
 
 document.addEventListener("click", e => {
   const toggleBtn = e.target.closest("#toggleSignupPassword");
@@ -3076,7 +3149,7 @@ $("signupForm").addEventListener("submit", async e => {
   }, { loadingText: "Saving..." });
 });
 
-$("loginForm").addEventListener("submit", async e => {
+if ($("loginForm")) $("loginForm").addEventListener("submit", async e => {
   e.preventDefault();
   if (isLoginSubmitting) return;
 
@@ -4285,8 +4358,12 @@ function updateNoticeBadges() {
 
   const topbarBadge = $("topbarNoticeBadge");
   if (topbarBadge) {
-    topbarBadge.textContent = unreadCount;
-    topbarBadge.classList.toggle("hidden", unreadCount === 0);
+    const nextText = String(unreadCount);
+    if (topbarBadge.textContent !== nextText) topbarBadge.textContent = nextText;
+    const shouldHide = unreadCount === 0;
+    if (topbarBadge.classList.contains("hidden") !== shouldHide) {
+      topbarBadge.classList.toggle("hidden", shouldHide);
+    }
   }
 
   const topbarBtn = $("topbarNoticeBtn");
@@ -4380,17 +4457,126 @@ function urlBase64ToUint8Array(base64String) {
   return outputArray;
 }
 
+let _swRegisterPromise = null;
+
 async function registerCampusSphereServiceWorker() {
   if (typeof window === "undefined" || !("serviceWorker" in navigator)) {
     return null;
   }
-  try {
-    const reg = await navigator.serviceWorker.register("/service-worker.js", { scope: "/" });
-    return reg;
-  } catch (err) {
-    console.warn("[WebPush] Service Worker registration failed:", err.message);
-    return null;
+  if (_swRegisterPromise) {
+    return _swRegisterPromise;
   }
+  _swRegisterPromise = (async () => {
+    try {
+      const reg = await navigator.serviceWorker.register("/service-worker.js", { scope: "/" });
+      return reg;
+    } catch (err) {
+      console.warn("[WebPush] Service Worker registration failed:", err.message);
+      return null;
+    } finally {
+      _swRegisterPromise = null;
+    }
+  })();
+  return _swRegisterPromise;
+}
+
+async function waitForServiceWorkerActive(registration, timeoutMs = 30000) {
+  if (!registration) {
+    throw new Error("Service Worker registration is unavailable.");
+  }
+  if (registration.active && registration.active.state === "activated") {
+    return registration;
+  }
+
+  const candidate = registration.installing || registration.waiting || registration.active;
+  if (!candidate) {
+    const readyReg = await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("Service Worker activation timed out. Please check your connection and try again.")), timeoutMs))
+    ]);
+    if (readyReg && readyReg.active && readyReg.active.state === "activated") {
+      return readyReg;
+    }
+    throw new Error("No active Service Worker is available for this site.");
+  }
+
+  await new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      candidate.removeEventListener("statechange", onStateChange);
+      if (err) reject(err);
+      else resolve();
+    };
+    const onStateChange = () => {
+      if (candidate.state === "activated" || (registration.active && registration.active.state === "activated")) {
+        finish(null);
+      } else if (candidate.state === "redundant") {
+        if (registration.active && registration.active.state === "activated") {
+          finish(null);
+        } else {
+          finish(new Error("Service Worker failed to activate. Please refresh the page and try again."));
+        }
+      }
+    };
+    const timer = setTimeout(() => {
+      if (registration.active && registration.active.state === "activated") {
+        finish(null);
+      } else {
+        finish(new Error("Service Worker activation timed out. Please check your connection and try again."));
+      }
+    }, timeoutMs);
+
+    if (candidate.state === "activated") {
+      finish(null);
+      return;
+    }
+    if (candidate.state === "redundant") {
+      finish(new Error("Service Worker failed to activate. Please refresh the page and try again."));
+      return;
+    }
+    candidate.addEventListener("statechange", onStateChange);
+  });
+
+  return registration;
+}
+
+async function ensureActiveCampusSphereServiceWorker(timeoutMs = 30000) {
+  if (typeof window === "undefined" || !("serviceWorker" in navigator)) {
+    throw new Error("Service Workers are not supported by this browser.");
+  }
+  if (!window.isSecureContext && window.location.hostname !== "localhost" && window.location.hostname !== "127.0.0.1") {
+    throw new Error("Push notifications require a secure HTTPS connection.");
+  }
+
+  const expectedScope = new URL("/", window.location.origin).href;
+  let reg = await registerCampusSphereServiceWorker();
+  if (!reg) {
+    throw new Error("Service Worker could not be registered. Please refresh the page and try again.");
+  }
+
+  // Strictly require the root-scoped CampusSphere Service Worker
+  if (reg.scope !== expectedScope) {
+    reg = await navigator.serviceWorker.register("/service-worker.js", { scope: "/" });
+  }
+
+  if (!reg.active || reg.active.state !== "activated") {
+    reg = await waitForServiceWorkerActive(reg, timeoutMs);
+  }
+
+  const readyReg = await Promise.race([
+    navigator.serviceWorker.ready,
+    new Promise((_, reject) => setTimeout(() => reject(new Error("Service Worker did not become ready in time. Please try again.")), timeoutMs))
+  ]);
+
+  const activeReg = (readyReg && readyReg.scope === expectedScope && readyReg.active) ? readyReg : reg;
+  if (!activeReg || !activeReg.active || activeReg.active.state !== "activated") {
+    throw new Error("Service Worker is not active yet. Please refresh the page and try again.");
+  }
+
+  return activeReg;
 }
 
 function getDesktopNotificationPermission() {
@@ -4474,11 +4660,7 @@ async function subscribeToPushNotifications(interactive = false) {
   }
 
   try {
-    const reg = await registerCampusSphereServiceWorker();
-    if (!reg) {
-      if (interactive) showToast("Service Worker could not be registered.", "error");
-      return false;
-    }
+    const reg = await ensureActiveCampusSphereServiceWorker();
 
     const keyRes = await apiRequest("/api/push/public-key");
     if (!keyRes || !keyRes.success || !keyRes.publicKey) {
@@ -4555,8 +4737,7 @@ async function syncPushSubscriptionIfGranted() {
     return;
   }
   try {
-    const reg = await registerCampusSphereServiceWorker();
-    if (!reg) return;
+    const reg = await ensureActiveCampusSphereServiceWorker();
     const sub = await reg.pushManager.getSubscription();
     if (sub) {
       await authenticatedFetch(`${API_BASE_URL}/api/push/subscribe`, {
@@ -4772,7 +4953,10 @@ function buildNav() {
   const unreadNoticeCount = getUnreadNoticeCount();
   const unreadNotesCount = getUnreadNotesCount();
 
-  $("sidebarNav").innerHTML = items.map(([id, icon, label]) => {
+  const sidebarNav = $("sidebarNav");
+  if (!sidebarNav) return;
+
+  sidebarNav.innerHTML = items.map(([id, icon, label]) => {
     let badgeMarkup = "";
     if (id === "notices" && unreadNoticeCount > 0) {
       badgeMarkup = `<span class="nav-badge notice-badge">${unreadNoticeCount}</span>`;
@@ -4872,6 +5056,8 @@ function navigate(page, updateHash = true) {
     academicYears: "Academic Years & Institutional Cycles",
     syllabus: (currentUser && currentUser.role === "admin") ? "Courses & Syllabus Management" : "Courses & Syllabus"
   };
+  const contentEl = $("content");
+  if (contentEl) contentEl.classList.remove("cs-stable-update");
   $("pageEyebrow").textContent = roleLabel(currentUser ? currentUser.role : "", currentUser ? currentUser.subject : "");
   $("pageTitle").textContent = titles[page] || "Dashboard";
   $("content").innerHTML = pages[page] ? pages[page]() : pages.dashboard();
@@ -4890,7 +5076,10 @@ window.addEventListener("hashchange", () => {
   }
 });
 
-function render() {
+function render(options = {}) {
+  const opts = (options && typeof options === "object") ? options : {};
+  const skipBackgroundHydrate = Boolean(opts.skipBackgroundHydrate);
+  const preserveMotion = Boolean(opts.preserveMotion);
   if (currentUser && currentPage && pages[currentPage]) {
     if (typeof isUniversalSyncInProgress !== "undefined" && isUniversalSyncInProgress && (currentPage === "progression" || currentPage === "advancement")) {
       return;
@@ -4899,14 +5088,24 @@ function render() {
     if (sidebarNav && sidebarNav.children.length === 0) {
       buildNav();
     }
-    $("pageEyebrow").textContent = roleLabel(currentUser ? currentUser.role : "", currentUser ? currentUser.subject : "");
-    $("content").innerHTML = pages[currentPage]();
+    const nextEyebrow = roleLabel(currentUser ? currentUser.role : "", currentUser ? currentUser.subject : "");
+    const eyebrowEl = $("pageEyebrow");
+    if (eyebrowEl && eyebrowEl.textContent !== nextEyebrow) {
+      eyebrowEl.textContent = nextEyebrow;
+    }
+    const contentEl = $("content");
+    if (contentEl) {
+      contentEl.classList.toggle("cs-stable-update", preserveMotion);
+      contentEl.innerHTML = pages[currentPage]();
+    }
     updateFacultySubjectSwitcher();
-    initPage(currentPage);
+    initPage(currentPage, { skipBackgroundHydrate });
   }
 }
 
-function initPage(page) {
+function initPage(page, options = {}) {
+  const opts = (options && typeof options === "object") ? options : {};
+  const skipBackgroundHydrate = Boolean(opts.skipBackgroundHydrate);
   if (page === "dashboard" && currentUser && currentUser.role === "student") {
     initStudentDashboardPage();
   }
@@ -4914,16 +5113,14 @@ function initPage(page) {
     initAdminDashboardPage();
   }
   if (page === "dashboard" && currentUser && currentUser.role === "faculty") {
-    initFacultyDashboardPage();
-    hydrateUsersFromServer().then(() => {
-      if (currentPage === "dashboard" && currentUser && currentUser.role === "faculty") {
-        const content = $("content");
-        if (content) {
-          content.innerHTML = pages.dashboard();
-          initFacultyDashboardPage();
+    initFacultyDashboardPage({ skipScheduleSync: skipBackgroundHydrate });
+    if (!skipBackgroundHydrate) {
+      hydrateUsersFromServer({ skipRender: true }).then((result) => {
+        if (result && result.changed && currentPage === "dashboard" && currentUser && currentUser.role === "faculty") {
+          render({ skipBackgroundHydrate: true, preserveMotion: true });
         }
-      }
-    }).catch(e => console.warn("Background faculty dashboard hydration failed:", e));
+      }).catch(e => console.warn("Background faculty dashboard hydration failed:", e));
+    }
   }
   if (page === "profile") initProfilePage();
   if (page === "attendance") initAttendancePage();
@@ -4939,27 +5136,21 @@ function initPage(page) {
   if (page === "progression") initAdminProgressionPage();
   if (page === "students") {
     initAdminUserManagement("student");
-    hydrateUsersFromServer().then(() => {
-      if (currentPage === "students") {
-        const content = $("content");
-        if (content) {
-          content.innerHTML = pages.students();
-          initAdminUserManagement("student");
+    if (!skipBackgroundHydrate) {
+      hydrateUsersFromServer({ skipRender: true }).then((result) => {
+        if (result && result.changed && currentPage === "students" && !isUserInteractingInsideContent()) {
+          render({ skipBackgroundHydrate: true, preserveMotion: true });
         }
-      }
-    }).catch(e => console.warn("Background student list hydration failed:", e));
+      }).catch(e => console.warn("Background student list hydration failed:", e));
+    }
   }
   if (page === "faculty") {
     initAdminUserManagement("faculty");
-    if (currentUser && currentUser.role === "admin") {
+    if (currentUser && currentUser.role === "admin" && !skipBackgroundHydrate) {
       loadAdminFacultyRegistrations();
-      hydrateUsersFromServer().then(() => {
-        if (currentPage === "faculty") {
-          const content = $("content");
-          if (content) {
-            content.innerHTML = pages.faculty();
-            initAdminUserManagement("faculty");
-          }
+      hydrateUsersFromServer({ skipRender: true }).then((result) => {
+        if (result && result.changed && currentPage === "faculty" && !isUserInteractingInsideContent()) {
+          render({ skipBackgroundHydrate: true, preserveMotion: true });
         }
       }).catch(e => console.warn("Background faculty list hydration failed:", e));
     }
@@ -5062,6 +5253,14 @@ async function syncFacultyDashboardTimetableFromServer(forceReload = false) {
   if (!forceReload && state.loading) return;
   if (!forceReload && state.loaded && state.academicYear === activeYear) return;
 
+  const prevSig = JSON.stringify({
+    academicYear: state.academicYear || "",
+    entries: Array.isArray(state.entries) ? state.entries : [],
+    loaded: Boolean(state.loaded),
+    error: state.error || "",
+    message: state.message || ""
+  });
+
   window._facultyDashboardSchedule = { ...state, loading: true, error: "" };
 
   try {
@@ -5131,8 +5330,16 @@ async function syncFacultyDashboardTimetableFromServer(forceReload = false) {
       message: ""
     };
   } finally {
-    if (currentPage === "dashboard" && currentUser && currentUser.role === "faculty") {
-      render();
+    const nextState = window._facultyDashboardSchedule || {};
+    const nextSig = JSON.stringify({
+      academicYear: nextState.academicYear || "",
+      entries: Array.isArray(nextState.entries) ? nextState.entries : [],
+      loaded: Boolean(nextState.loaded),
+      error: nextState.error || "",
+      message: nextState.message || ""
+    });
+    if (nextSig !== prevSig && currentPage === "dashboard" && currentUser && currentUser.role === "faculty") {
+      render({ skipBackgroundHydrate: true, preserveMotion: true });
     }
   }
 }
@@ -5244,7 +5451,8 @@ function initFacultyDashboardCharts() {
   }
 }
 
-function initFacultyDashboardPage() {
+function initFacultyDashboardPage(options = {}) {
+  const opts = (options && typeof options === "object") ? options : {};
   const btn = $("openFacultyEditProfileBtn");
   if (btn) {
     btn.onclick = () => {
@@ -5252,13 +5460,17 @@ function initFacultyDashboardPage() {
     };
   }
   document.querySelectorAll(".nav-action-btn").forEach(b => {
+    if (b.dataset.navBound === "true") return;
+    b.dataset.navBound = "true";
     b.addEventListener("click", () => {
       const target = b.dataset.navTarget;
       if (target) navigate(target);
     });
   });
   initFacultyDashboardCharts();
-  syncFacultyDashboardTimetableFromServer();
+  if (!opts.skipScheduleSync) {
+    syncFacultyDashboardTimetableFromServer();
+  }
 }
 
 
@@ -8014,6 +8226,8 @@ function initNoticesPage() {
     });
   }
 }
+
+let adminStudentStatusFilter = "all";
 
 function initAdminUserManagement(role = "student") {
   const searchInput = document.querySelector(`[data-user-search="${role}"]`);
@@ -11909,53 +12123,71 @@ const pages = {
       if (!rows.length) {
         return `<div class="empty-state">${escapeHtml(emptyMsg)}</div>`;
       }
-      return `<div class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Applicant</th>
-              <th>Email &amp; Department</th>
-              <th>Requested Subjects</th>
-              <th>Registered On</th>
-              <th style="text-align:center !important;">Status</th>
-              <th style="text-align:center !important;">Action</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${rows.map(f => {
-              const subs = getFacultyEligibleSubjects(f);
-              const subChips = subs.length
-                ? subs.map(sub => {
-                    const divLabel = getFacultySubjectDivision(f, sub.id);
-                    const shortDiv = (!divLabel || divLabel === "Both Divisions" || divLabel === "All Divisions") ? "Div A & B" : divLabel;
-                    return `<span class="chip-sm" style="background:#f1f5f9; color:#334155; margin:2px; display:inline-block;">${escapeHtml(sub.short || sub.name)} (${escapeHtml(shortDiv)})</span>`;
-                  }).join("")
-                : `<span style="font-size:12px; color:#94a3b8;">None selected</span>`;
-              const st = String(f.status || "pending").trim().toLowerCase();
-              const isPending = st === "pending";
-              const statusBadge = isPending
-                ? `<span class="status warn">Pending Approval</span>`
-                : `<span class="status bad">Rejected</span>`;
-              const auditNote = (!isPending && (f.statusChangedBy || f.statusReason))
-                ? `<div style="font-size:11px; color:#64748b; margin-top:4px;">${f.statusChangedBy ? `By <strong>${escapeHtml(f.statusChangedBy)}</strong>` : ""}${f.statusChangedAt ? ` (${escapeHtml(formatRegDate(f.statusChangedAt))})` : ""}${f.statusReason ? `<br>${escapeHtml(f.statusReason)}` : ""}</div>`
-                : "";
-              const actionCell = isPending
-                ? `<div class="fac-approval-actions">
-                    <button type="button" class="primary-btn fac-btn-approve" data-fac-approval-action="approve" data-fac-approval-username="${encodeURIComponent(f.username)}" aria-label="Approve faculty registration for ${escapeAttr(f.name || f.username)}">Approve</button>
-                    <button type="button" class="danger-btn fac-btn-reject" data-fac-approval-action="reject" data-fac-approval-username="${encodeURIComponent(f.username)}" aria-label="Reject faculty registration for ${escapeAttr(f.name || f.username)}">Reject</button>
-                  </div>`
-                : `<span style="font-size:12px; color:#64748b; font-weight:600;">Reviewed</span>`;
-              return `<tr data-user-row="faculty" data-user-name="${escapeAttr(f.name || "")}" data-user-username="${escapeAttr(f.username || "")}" data-user-status="${escapeAttr(st)}">
-                <td><strong>${escapeHtml(f.name || f.username)}</strong><br><code>@${escapeHtml(f.username)}</code></td>
-                <td><div style="word-break:break-word;">${escapeHtml(f.email || "—")}</div><small style="color:#64748b;">${escapeHtml(f.department || "Department of Computer Science & Applications")}</small></td>
-                <td><div style="display:flex; flex-wrap:wrap; gap:2px;">${subChips}</div></td>
-                <td style="white-space:nowrap;">${escapeHtml(formatRegDate(f.createdAt))}</td>
-                <td style="text-align:center !important;">${statusBadge}${auditNote}</td>
-                <td style="text-align:center !important; vertical-align:middle !important;">${actionCell}</td>
-              </tr>`;
-            }).join("")}
-          </tbody>
-        </table>
+      return `<div class="fac-reg-grid">
+        ${rows.map(f => {
+          const subs = getFacultyEligibleSubjects(f);
+          const subChips = subs.length
+            ? subs.map(sub => {
+                const divLabel = getFacultySubjectDivision(f, sub.id);
+                const shortDiv = (!divLabel || divLabel === "Both Divisions" || divLabel === "All Divisions") ? "Div A & B" : divLabel;
+                return `<span class="fac-reg-subject-chip">
+                  <span class="fac-reg-subject-name">${escapeHtml(sub.name || sub.short)}</span>
+                  <span class="fac-reg-subject-div">${escapeHtml(shortDiv)}</span>
+                </span>`;
+              }).join("")
+            : `<span class="fac-reg-empty-note">None selected</span>`;
+          const st = String(f.status || "pending").trim().toLowerCase();
+          const isPending = st === "pending";
+          const displayName = f.name || f.username || "Faculty Applicant";
+          const initial = String(displayName).trim().charAt(0).toUpperCase() || "F";
+          const statusBadge = isPending
+            ? `<span class="fac-reg-status is-pending">Pending Approval</span>`
+            : `<span class="fac-reg-status is-rejected">Rejected</span>`;
+          const auditNote = (!isPending && (f.statusChangedBy || f.statusReason))
+            ? `<div class="fac-reg-audit">
+                ${f.statusChangedBy ? `<div>Reviewed by <strong>${escapeHtml(f.statusChangedBy)}</strong>${f.statusChangedAt ? ` · ${escapeHtml(formatRegDate(f.statusChangedAt))}` : ""}</div>` : ""}
+                ${f.statusReason ? `<div class="fac-reg-audit-reason">${escapeHtml(f.statusReason)}</div>` : ""}
+              </div>`
+            : "";
+          const footerContent = isPending
+            ? `<div class="fac-approval-actions">
+                <button type="button" class="primary-btn fac-btn-approve" data-fac-approval-action="approve" data-fac-approval-username="${encodeURIComponent(f.username)}" aria-label="Approve faculty registration for ${escapeAttr(displayName)}">Approve</button>
+                <button type="button" class="danger-btn fac-btn-reject" data-fac-approval-action="reject" data-fac-approval-username="${encodeURIComponent(f.username)}" aria-label="Reject faculty registration for ${escapeAttr(displayName)}">Reject</button>
+              </div>`
+            : `<div class="fac-reg-reviewed">Reviewed</div>`;
+          return `<article class="fac-reg-card ${isPending ? "is-pending" : "is-rejected"}" data-user-row="faculty" data-user-name="${escapeAttr(f.name || "")}" data-user-username="${escapeAttr(f.username || "")}" data-user-status="${escapeAttr(st)}">
+            <div class="fac-reg-card-head">
+              <div class="fac-reg-identity">
+                <div class="fac-reg-avatar" aria-hidden="true">${escapeHtml(initial)}</div>
+                <div class="fac-reg-identity-text">
+                  <h4 class="fac-reg-name">${escapeHtml(displayName)}</h4>
+                  <span class="fac-reg-username">@${escapeHtml(f.username)}</span>
+                </div>
+              </div>
+              ${statusBadge}
+            </div>
+            <div class="fac-reg-details">
+              <div class="fac-reg-detail-row">
+                <span class="fac-reg-label">Email</span>
+                <span class="fac-reg-value">${escapeHtml(f.email || "—")}</span>
+              </div>
+              <div class="fac-reg-detail-row">
+                <span class="fac-reg-label">Department</span>
+                <span class="fac-reg-value">${escapeHtml(f.department || "Department of Computer Science & Applications")}</span>
+              </div>
+              <div class="fac-reg-detail-row">
+                <span class="fac-reg-label">Registered</span>
+                <span class="fac-reg-value">${escapeHtml(formatRegDate(f.createdAt))}</span>
+              </div>
+            </div>
+            <div class="fac-reg-subjects">
+              <div class="fac-reg-subjects-label">Assigned Subjects &amp; Divisions (${subs.length})</div>
+              <div class="fac-reg-subject-list">${subChips}</div>
+            </div>
+            ${auditNote}
+            <div class="fac-reg-card-foot">${footerContent}</div>
+          </article>`;
+        }).join("")}
       </div>`;
     };
 
@@ -13073,32 +13305,65 @@ function syncAcademicDataToBackend() {
   });
 }
 
-async function hydrateAcademicDataFromServer() {
-  if (!getStoredAuthToken() && !currentUser) return;
-  try {
-    const res = await authenticatedFetch(API_BASE_URL + "/api/academic/data");
-    const json = await res.json();
-    if (json.success && json.data) {
-      const serverAcademic = normalizeAcademicData(json.data);
-      if (!serverAcademic.subjects || !serverAcademic.subjects.length) {
-        serverAcademic.subjects = JSON.parse(JSON.stringify(SUBJECTS));
-      }
-      serverAcademic.divisions = normalizeAcademicDivisions(serverAcademic.divisions);
-      ACADEMIC = serverAcademic;
-      if (json.data.activeAcademicYear) {
-        window.activeInstitutionalAcademicYear = json.data.activeAcademicYear;
-      }
-      fetchAcademicYearsData().catch(() => {});
-      window.dispatchEvent(new CustomEvent("academicDataUpdated"));
-      updateNoticeBadges();
-      updateNotesBadges();
-      if (typeof render === "function") render();
-    } else if (res.status === 403) {
-      console.warn("Access forbidden when fetching academic data.");
-    }
-  } catch (e) {
-    console.warn("Could not hydrate academic data from MongoDB backend:", e);
+let _hydrateAcademicInFlight = null;
+let _lastHydratedAcademicSig = "";
+
+async function hydrateAcademicDataFromServer(options = {}) {
+  if (!getStoredAuthToken() && !currentUser) return { success: false, changed: false };
+  const opts = (options && typeof options === "object") ? options : {};
+  const force = Boolean(opts.force);
+  const skipRender = Boolean(opts.skipRender);
+
+  if (_hydrateAcademicInFlight && !force) {
+    return _hydrateAcademicInFlight;
   }
+
+  const run = (async () => {
+    try {
+      const res = await authenticatedFetch(API_BASE_URL + "/api/academic/data");
+      const json = await res.json();
+      if (json.success && json.data) {
+        const nextSig = JSON.stringify(json.data);
+        const dataChanged = nextSig !== _lastHydratedAcademicSig;
+        _lastHydratedAcademicSig = nextSig;
+
+        const serverAcademic = normalizeAcademicData(json.data);
+        if (!serverAcademic.subjects || !serverAcademic.subjects.length) {
+          serverAcademic.subjects = JSON.parse(JSON.stringify(SUBJECTS));
+        }
+        serverAcademic.divisions = normalizeAcademicDivisions(serverAcademic.divisions);
+        ACADEMIC = serverAcademic;
+        if (json.data.activeAcademicYear) {
+          window.activeInstitutionalAcademicYear = json.data.activeAcademicYear;
+        }
+        if (dataChanged || force) {
+          fetchAcademicYearsData().catch(() => {});
+          window.dispatchEvent(new CustomEvent("academicDataUpdated"));
+          updateNoticeBadges();
+          updateNotesBadges();
+          if (!skipRender && typeof render === "function" && (force || !isUserInteractingInsideContent())) {
+            render({ skipBackgroundHydrate: true, preserveMotion: true });
+          }
+        }
+        return { success: true, changed: dataChanged };
+      } else if (res.status === 403) {
+        console.warn("Access forbidden when fetching academic data.");
+      }
+      return { success: false, changed: false };
+    } catch (e) {
+      console.warn("Could not hydrate academic data from MongoDB backend:", e);
+      return { success: false, changed: false, error: e };
+    } finally {
+      if (_hydrateAcademicInFlight === run) {
+        _hydrateAcademicInFlight = null;
+      }
+    }
+  })();
+
+  if (!force) {
+    _hydrateAcademicInFlight = run;
+  }
+  return run;
 }
 
 // Global delegated click handler for Student Assignment Status buttons with instant 0ms UI toggle
@@ -13751,6 +14016,18 @@ function closeAddDivisionModal() {
   if (modal) modal.classList.add("hidden");
 }
 
+function setSelectHtmlIfChanged(selectEl, html, targetValue) {
+  if (!selectEl) return;
+  const normalizedHtml = String(html || "");
+  if (selectEl.dataset.lastOptionsHtml !== normalizedHtml) {
+    selectEl.innerHTML = normalizedHtml;
+    selectEl.dataset.lastOptionsHtml = normalizedHtml;
+  }
+  if (targetValue !== undefined && selectEl.value !== targetValue) {
+    selectEl.value = targetValue;
+  }
+}
+
 function refreshAllDivisionDropdowns() {
   // 1. Signup division select (modal and pages)
   if (typeof populateSignupDivisionSelect === "function") {
@@ -13767,22 +14044,22 @@ function refreshAllDivisionDropdowns() {
     const yr = $("editProfileCourseYear") ? $("editProfileCourseYear").value : (currentUser.courseYear || "1st Year");
     const curVal = $("editProfileDivision").value || currentUser.division || "";
     const available = getAvailableDivisions(yr);
-    $("editProfileDivision").innerHTML = `<option value="">Select Division</option>` + renderDivisionSelectOptions(curVal, false, "All Divisions", yr);
-    if (available.includes(curVal)) {
-      $("editProfileDivision").value = curVal;
-    }
+    const nextHtml = `<option value="">Select Division</option>` + renderDivisionSelectOptions(curVal, false, "All Divisions", yr);
+    setSelectHtmlIfChanged($("editProfileDivision"), nextHtml, available.includes(curVal) ? curVal : undefined);
   }
 
   // 3. Faculty Profile Assigned Division (read-only display)
   if ($("facultyProfileDivision") && currentUser && currentUser.role === "faculty") {
-    $("facultyProfileDivision").value = currentUser.division || "Both Divisions";
+    const nextVal = currentUser.division || "Both Divisions";
+    if ($("facultyProfileDivision").value !== nextVal) {
+      $("facultyProfileDivision").value = nextVal;
+    }
   }
 
   // 4. Admin Edit Faculty modal
   if ($("adminEditFacultyDivision")) {
     const curVal = $("adminEditFacultyDivision").value || "Both Divisions";
-    $("adminEditFacultyDivision").innerHTML = renderFacultyDivisionSelectOptions(curVal);
-    $("adminEditFacultyDivision").value = curVal;
+    setSelectHtmlIfChanged($("adminEditFacultyDivision"), renderFacultyDivisionSelectOptions(curVal), curVal);
   }
 
   // 5. Timetable division select
@@ -13790,10 +14067,8 @@ function refreshAllDivisionDropdowns() {
     const sem = activeTimetableSemester || (currentUser && currentUser.semester) || "1st Semester";
     const semYr = getCourseYearForSemester(sem);
     const curVal = $("timetableDivisionSelect").value || activeTimetableDivision || "Div A";
-    $("timetableDivisionSelect").innerHTML = renderDivisionSelectOptions(curVal, false, "All Divisions", semYr);
-    if (getAvailableDivisions(semYr).includes(curVal)) {
-      $("timetableDivisionSelect").value = curVal;
-    }
+    const nextHtml = renderDivisionSelectOptions(curVal, false, "All Divisions", semYr);
+    setSelectHtmlIfChanged($("timetableDivisionSelect"), nextHtml, getAvailableDivisions(semYr).includes(curVal) ? curVal : undefined);
   }
 
   // 6. Attendance division select
@@ -13803,11 +14078,9 @@ function refreshAllDivisionDropdowns() {
     const curVal = attendanceFilterDivision || "";
     const isBoth = !currentUser || !currentUser.division || currentUser.division === "Both Divisions" || currentUser.division === "All Divisions";
     if (isBoth) {
-      $("attDivisionSelect").innerHTML = `<option value="" ${!curVal ? "selected" : ""}>-- Select Division --</option>` +
+      const nextHtml = `<option value="" ${!curVal ? "selected" : ""}>-- Select Division --</option>` +
         available.map(d => `<option value="${escapeHtml(d)}" ${curVal === d ? "selected" : ""}>${escapeHtml(d)}</option>`).join("");
-      if (curVal && available.includes(curVal)) {
-        $("attDivisionSelect").value = curVal;
-      }
+      setSelectHtmlIfChanged($("attDivisionSelect"), nextHtml, (curVal && available.includes(curVal)) ? curVal : undefined);
     }
   }
 
@@ -13815,8 +14088,8 @@ function refreshAllDivisionDropdowns() {
   document.querySelectorAll("[data-populate-divisions]").forEach(el => {
     const yr = el.dataset.divisionYear || null;
     const curVal = el.value || "";
-    el.innerHTML = renderDivisionSelectOptions(curVal, el.hasAttribute("data-include-all"), el.dataset.allLabel || "All Divisions", yr);
-    el.value = curVal;
+    const nextHtml = renderDivisionSelectOptions(curVal, el.hasAttribute("data-include-all"), el.dataset.allLabel || "All Divisions", yr);
+    setSelectHtmlIfChanged(el, nextHtml, curVal);
   });
 }
 
@@ -14475,10 +14748,15 @@ function adminAcademicYears() {
 }
 
 function initAcademicYearsPage() {
+  const prevSig = JSON.stringify(Array.isArray(cachedAcademicYears) ? cachedAcademicYears : []);
   fetchAcademicYearsData().then(() => {
+    const nextSig = JSON.stringify(Array.isArray(cachedAcademicYears) ? cachedAcademicYears : []);
     const content = $("content");
     if (currentPage === "academicYears" && content) {
-      content.innerHTML = pages.academicYears();
+      if (nextSig !== prevSig) {
+        content.classList.add("cs-stable-update");
+        content.innerHTML = pages.academicYears();
+      }
       bindAcademicYearsEvents();
     }
   }).catch(() => bindAcademicYearsEvents());
@@ -14822,21 +15100,43 @@ function switchFacultyActiveSubject(subjectId) {
   }
 }
 
+let _lastFacultySwitcherSig = "";
+
 function updateFacultySubjectSwitcher() {
   const container = $("facultySubjectSwitcherContainer");
   if (!container) return;
 
   const validPages = ["dashboard", "attendance", "marks", "assignments", "notes", "timetable"];
   if (!currentUser || currentUser.role !== "faculty" || !validPages.includes(currentPage)) {
-    container.innerHTML = "";
+    if (_lastFacultySwitcherSig !== "") {
+      container.innerHTML = "";
+      _lastFacultySwitcherSig = "";
+    }
     return;
   }
 
   const eligibleSubjects = getFacultyEligibleSubjects(currentUser);
   if (!eligibleSubjects.length) {
-    container.innerHTML = "";
+    if (_lastFacultySwitcherSig !== "") {
+      container.innerHTML = "";
+      _lastFacultySwitcherSig = "";
+    }
     return;
   }
+
+  const nextSig = JSON.stringify({
+    active: currentUser.subject || "",
+    subjects: eligibleSubjects.map(s => ({
+      id: s.id,
+      short: s.short || s.name,
+      sem: s.semester || getSemesterForSubject(s.id),
+      div: getFacultySubjectDivision(currentUser, s.id)
+    }))
+  });
+  if (nextSig === _lastFacultySwitcherSig && container.querySelector(".topbar-class-switcher")) {
+    return;
+  }
+  _lastFacultySwitcherSig = nextSig;
 
   container.innerHTML = `
     <div class="topbar-class-switcher" style="display: flex; align-items: center; gap: 8px; background: #ffffff; border: 1px solid #cbd5e1; padding: 4px 10px; border-radius: 10px; box-shadow: 0 1px 3px rgba(0,0,0,0.05); margin-left: 8px;">
@@ -14898,7 +15198,7 @@ if (currentUser && getStoredAuthToken()) {
 // ============================================================================
 hydrateUsersFromServer();
 
-if (currentUser && getStoredAuthToken()) {
+if (currentUser && getStoredAuthToken() && $("sidebarNav")) {
   openPortal();
 }
 
@@ -14915,16 +15215,23 @@ window.addEventListener("pageshow", () => {
 // and forms automatically synchronized in real-time across tabs, windows & devices.
 // ============================================================================
 let isUniversalSyncInProgress = false;
+let _lastSyncedDivisionsSig = "";
 
 async function executeUniversalAutoSync(force = false) {
   if (isUniversalSyncInProgress) return;
+  if (!force && typeof document !== "undefined" && document.hidden) return;
   isUniversalSyncInProgress = true;
   try {
+    let academicChanged = false;
+    let divisionsChanged = false;
     if (getStoredAuthToken() && currentUser) {
-      await Promise.allSettled([
-        hydrateAcademicDataFromServer(),
-        hydrateUsersFromServer()
+      const [acadRes] = await Promise.allSettled([
+        hydrateAcademicDataFromServer({ force }),
+        hydrateUsersFromServer({ force })
       ]);
+      if (acadRes.status === "fulfilled" && acadRes.value && acadRes.value.changed) {
+        academicChanged = true;
+      }
     } else {
       // Unauthenticated / public visitor: sync latest public divisions
       try {
@@ -14939,12 +15246,18 @@ async function executeUniversalAutoSync(force = false) {
       } catch (_) {}
     }
 
-    // Refresh all division dropdowns across the portal and signup forms
-    refreshAllDivisionDropdowns();
+    const nextDivSig = JSON.stringify((ACADEMIC && ACADEMIC.divisions) || {});
+    divisionsChanged = nextDivSig !== _lastSyncedDivisionsSig;
+    _lastSyncedDivisionsSig = nextDivSig;
 
-    // If currently viewing admin divisions management, update the view
-    if (typeof currentPage !== "undefined" && currentPage === "divisions" && typeof render === "function") {
-      render();
+    // Refresh division dropdowns only when division structure actually changed
+    if (divisionsChanged || force) {
+      refreshAllDivisionDropdowns();
+    }
+
+    // If currently viewing admin divisions management, update only when changed
+    if ((academicChanged || divisionsChanged || force) && typeof currentPage !== "undefined" && currentPage === "divisions" && typeof render === "function" && !isUserInteractingInsideContent()) {
+      render({ skipBackgroundHydrate: true, preserveMotion: true });
     }
     if (typeof currentPage !== "undefined" && currentPage === "advancement" && currentUser && currentUser.role === "student" && typeof loadStudentAdvancementData === "function") {
       loadStudentAdvancementData({ silent: true }).catch(() => {});
@@ -14995,61 +15308,61 @@ executeUniversalAutoSync();
   if (!home) return;
 
   const loadHomeStatsCount = async (force = false) => {
+    if (typeof window.CampusSphereSyncCounts === "function") {
+      return window.CampusSphereSyncCounts(force);
+    }
     const studentVal = document.getElementById("homeStudentCountVal");
     const facultyVal = document.getElementById("homeFacultyCountVal");
+    const programmeVal = document.getElementById("homeProgrammeDurationVal");
+    const semesterVal = document.getElementById("homeSemesterCountVal");
     const studentCard = document.getElementById("studentStatCard");
     const facultyCard = document.getElementById("facultyStatCard");
-    if (!studentVal && !facultyVal) return;
+    const programmeCard = document.getElementById("programmeStatCard");
+    const curriculumCard = document.getElementById("curriculumStatCard");
+    if (!studentVal && !facultyVal && !programmeVal && !semesterVal) return;
 
-    // Fast-path: immediately apply locally cached counts with 0ms delay if not forcing
-    if (!force) {
-      try {
-        const raw = localStorage.getItem("campussphere_stats_counts");
-        if (raw) {
-          const cached = JSON.parse(raw);
-          if (studentVal && typeof cached.students === "number") {
-            studentVal.textContent = Number(cached.students).toLocaleString();
-            studentVal.classList.remove("is-loading");
-            if (studentCard) studentCard.setAttribute("aria-label", "Registered Students: " + studentVal.textContent);
-          }
-          if (facultyVal && typeof cached.faculty === "number") {
-            facultyVal.textContent = Number(cached.faculty).toLocaleString();
-            facultyVal.classList.remove("is-loading");
-            if (facultyCard) facultyCard.setAttribute("aria-label", "Registered Faculty Members: " + facultyVal.textContent);
-          }
-        }
-      } catch (_) {}
-    }
+    const setField = (el, card, value, label, unavailable) => {
+      if (!el) return;
+      el.textContent = value;
+      el.classList.remove("is-loading");
+      el.classList.toggle("is-unavailable", Boolean(unavailable));
+      if (card) card.setAttribute("aria-label", `${label}: ${value}`);
+    };
 
     try {
       const url = `${API_BASE_URL}/api/stats/counts${force ? "?fresh=1" : ""}`;
       const res = await fetch(url, { cache: "no-store" }).then(r => r.json()).catch(() => null);
       if (res && res.success) {
-        if (studentVal && typeof res.students === "number") {
-          studentVal.textContent = Number(res.students).toLocaleString();
-          studentVal.classList.remove("is-loading");
-          if (studentCard) studentCard.setAttribute("aria-label", "Registered Students: " + studentVal.textContent);
+        if (typeof res.students === "number") {
+          setField(studentVal, studentCard, Number(res.students).toLocaleString(), "Registered Students", false);
+        } else {
+          setField(studentVal, studentCard, "Not available", "Registered Students", true);
         }
-        if (facultyVal && typeof res.faculty === "number") {
-          facultyVal.textContent = Number(res.faculty).toLocaleString();
-          facultyVal.classList.remove("is-loading");
-          if (facultyCard) facultyCard.setAttribute("aria-label", "Registered Faculty Members: " + facultyVal.textContent);
+        if (typeof res.faculty === "number") {
+          setField(facultyVal, facultyCard, Number(res.faculty).toLocaleString(), "Registered Faculty", false);
+        } else {
+          setField(facultyVal, facultyCard, "Not available", "Registered Faculty", true);
         }
-        try {
-          localStorage.setItem("campussphere_stats_counts", JSON.stringify({
-            students: res.students,
-            faculty: res.faculty,
-            time: Date.now()
-          }));
-        } catch (_) {}
+        const durLabel = (typeof res.programmeDurationLabel === "string" && res.programmeDurationLabel.trim())
+          ? res.programmeDurationLabel.trim()
+          : (typeof res.programmeYears === "number" && res.programmeYears > 0 ? `${res.programmeYears}-Year Degree` : null);
+        setField(programmeVal, programmeCard, durLabel || "Not configured", "BCA Programme", !durLabel);
+
+        const semLabel = (typeof res.semesterCountLabel === "string" && res.semesterCountLabel.trim())
+          ? res.semesterCountLabel.trim()
+          : (typeof res.semesterCount === "number" && res.semesterCount > 0 ? `${res.semesterCount} ${res.semesterCount === 1 ? "Semester" : "Semesters"}` : null);
+        setField(semesterVal, curriculumCard, semLabel || "Not configured", "Curriculum Structure", !semLabel);
       } else {
-        // Only set fallback if not already populated with numbers
-        if (studentVal && !studentVal.textContent) { studentVal.textContent = "—"; studentVal.classList.remove("is-loading"); }
-        if (facultyVal && !facultyVal.textContent) { facultyVal.textContent = "—"; facultyVal.classList.remove("is-loading"); }
+        setField(studentVal, studentCard, "Not available", "Registered Students", true);
+        setField(facultyVal, facultyCard, "Not available", "Registered Faculty", true);
+        setField(programmeVal, programmeCard, "Not configured", "BCA Programme", true);
+        setField(semesterVal, curriculumCard, "Not configured", "Curriculum Structure", true);
       }
     } catch (_) {
-      if (studentVal && !studentVal.textContent) { studentVal.textContent = "—"; studentVal.classList.remove("is-loading"); }
-      if (facultyVal && !facultyVal.textContent) { facultyVal.textContent = "—"; facultyVal.classList.remove("is-loading"); }
+      setField(studentVal, studentCard, "Not available", "Registered Students", true);
+      setField(facultyVal, facultyCard, "Not available", "Registered Faculty", true);
+      setField(programmeVal, programmeCard, "Not configured", "BCA Programme", true);
+      setField(semesterVal, curriculumCard, "Not configured", "Curriculum Structure", true);
     }
   };
 
@@ -15631,6 +15944,7 @@ executeUniversalAutoSync();
       loadPublicAcademicSubjects();
     } else {
       closeAllPageFacultyDivisionMenus();
+      if (typeof hideFacultyApprovalPushCard === "function") hideFacultyApprovalPushCard();
       if (typeof refreshSignupAcademicYearInfo === "function") {
         refreshSignupAcademicYearInfo(pageSignupAcademicYearBanner, pageSignupCourseYear ? pageSignupCourseYear.value : "");
       }
@@ -15914,6 +16228,174 @@ executeUniversalAutoSync();
   wirePageLanguagePillEvents();
   setPageSignupLanguageValue("");
 
+  let pendingFacultyPushEnrollmentToken = "";
+  const facultyApprovalPushCard = document.getElementById("facultyApprovalPushCard");
+  const facultyApprovalPushText = document.getElementById("facultyApprovalPushText");
+  const facultyApprovalPushHint = document.getElementById("facultyApprovalPushHint");
+  const btnEnableFacultyApprovalPush = document.getElementById("btnEnableFacultyApprovalPush");
+
+  const isIosNonStandalone = () => {
+    if (typeof navigator === "undefined" || typeof window === "undefined") return false;
+    const ua = navigator.userAgent || "";
+    const isIos = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+    const isStandalone = Boolean(window.matchMedia && window.matchMedia("(display-mode: standalone)").matches) || Boolean(window.navigator.standalone);
+    return isIos && !isStandalone;
+  };
+
+  const hideFacultyApprovalPushCard = () => {
+    pendingFacultyPushEnrollmentToken = "";
+    if (facultyApprovalPushCard) facultyApprovalPushCard.hidden = true;
+    if (facultyApprovalPushHint) {
+      facultyApprovalPushHint.hidden = true;
+      facultyApprovalPushHint.textContent = "";
+      facultyApprovalPushHint.className = "fac-push-enroll-hint";
+    }
+    if (btnEnableFacultyApprovalPush) {
+      btnEnableFacultyApprovalPush.disabled = false;
+      btnEnableFacultyApprovalPush.hidden = false;
+      btnEnableFacultyApprovalPush.textContent = "Enable Approval Alerts";
+    }
+  };
+
+  const showFacultyApprovalPushCard = (enrollmentToken) => {
+    pendingFacultyPushEnrollmentToken = typeof enrollmentToken === "string" ? enrollmentToken : "";
+    if (!facultyApprovalPushCard || !pendingFacultyPushEnrollmentToken) return;
+    facultyApprovalPushCard.hidden = false;
+    if (facultyApprovalPushHint) {
+      facultyApprovalPushHint.hidden = true;
+      facultyApprovalPushHint.textContent = "";
+      facultyApprovalPushHint.className = "fac-push-enroll-hint";
+    }
+
+    if (isIosNonStandalone()) {
+      if (facultyApprovalPushText) {
+        facultyApprovalPushText.textContent = "On iPhone/iPad, Web Push requires adding CampusSphere to your Home Screen first.";
+      }
+      if (btnEnableFacultyApprovalPush) btnEnableFacultyApprovalPush.hidden = true;
+      if (facultyApprovalPushHint) {
+        facultyApprovalPushHint.hidden = false;
+        facultyApprovalPushHint.textContent = "Tap Share → Add to Home Screen, open CampusSphere from your Home Screen, and enable alerts after approval or login.";
+      }
+      return;
+    }
+
+    if (!isWebPushSupported()) {
+      if (facultyApprovalPushText) {
+        facultyApprovalPushText.textContent = "Web Push notifications are not supported by this browser. You can check back and log in once the Admin approves your account.";
+      }
+      if (btnEnableFacultyApprovalPush) btnEnableFacultyApprovalPush.hidden = true;
+      return;
+    }
+
+    const perm = getDesktopNotificationPermission();
+    if (perm === "denied") {
+      if (facultyApprovalPushText) {
+        facultyApprovalPushText.textContent = "Notifications are currently blocked in your browser settings. You can allow them anytime from site settings or enable them after logging in.";
+      }
+      if (btnEnableFacultyApprovalPush) btnEnableFacultyApprovalPush.hidden = true;
+      return;
+    }
+
+    if (facultyApprovalPushText) {
+      facultyApprovalPushText.textContent = "Enable Web Push alerts on this device to receive a notification the moment an Admin approves your faculty account. Permission is requested only when you tap below.";
+    }
+    if (btnEnableFacultyApprovalPush) {
+      btnEnableFacultyApprovalPush.hidden = false;
+      btnEnableFacultyApprovalPush.disabled = false;
+      btnEnableFacultyApprovalPush.textContent = "Enable Approval Alerts";
+    }
+    // Pre-register Service Worker silently (no permission prompt) so activation completes early on mobile connections
+    if (isWebPushSupported()) {
+      registerCampusSphereServiceWorker().catch(() => {});
+    }
+  };
+
+  let isEnrollingFacultyApprovalPush = false;
+  if (btnEnableFacultyApprovalPush) {
+    btnEnableFacultyApprovalPush.addEventListener("click", async () => {
+      if (isEnrollingFacultyApprovalPush) return;
+      const token = pendingFacultyPushEnrollmentToken;
+      if (!token) return;
+      if (!isWebPushSupported()) {
+        showFacultyApprovalPushCard(token);
+        return;
+      }
+
+      isEnrollingFacultyApprovalPush = true;
+      btnEnableFacultyApprovalPush.disabled = true;
+      btnEnableFacultyApprovalPush.textContent = "Enabling...";
+      if (facultyApprovalPushHint) {
+        facultyApprovalPushHint.hidden = true;
+        facultyApprovalPushHint.textContent = "";
+        facultyApprovalPushHint.className = "fac-push-enroll-hint";
+      }
+      try {
+        let perm = Notification.permission;
+        if (perm === "default") {
+          perm = await Notification.requestPermission();
+        }
+        if (perm === "denied") {
+          showFacultyApprovalPushCard(token);
+          return;
+        }
+        if (perm !== "granted") {
+          btnEnableFacultyApprovalPush.disabled = false;
+          btnEnableFacultyApprovalPush.textContent = "Enable Approval Alerts";
+          return;
+        }
+
+        btnEnableFacultyApprovalPush.textContent = "Activating alerts...";
+        const reg = await ensureActiveCampusSphereServiceWorker();
+
+        const keyRes = await apiRequest("/api/push/public-key");
+        if (!keyRes || !keyRes.success || !keyRes.publicKey) {
+          throw new Error((keyRes && keyRes.message) || "Push notifications are not configured on this server.");
+        }
+
+        const appServerKey = urlBase64ToUint8Array(keyRes.publicKey);
+        let sub = await reg.pushManager.getSubscription();
+        if (!sub) {
+          sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: appServerKey
+          });
+        }
+
+        const res = await fetch(`${API_BASE_URL}/api/push/faculty-registration/subscribe`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enrollmentToken: token, subscription: sub.toJSON() })
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data || !data.success) {
+          throw new Error((data && data.message) || "Unable to register this device for approval alerts.");
+        }
+
+        pendingFacultyPushEnrollmentToken = "";
+        btnEnableFacultyApprovalPush.hidden = true;
+        if (facultyApprovalPushText) {
+          facultyApprovalPushText.textContent = "You are all set. We will notify this device as soon as the Admin approves your faculty account.";
+        }
+        if (facultyApprovalPushHint) {
+          facultyApprovalPushHint.hidden = false;
+          facultyApprovalPushHint.className = "fac-push-enroll-hint is-success";
+          facultyApprovalPushHint.textContent = "Approval push alerts are active on this device.";
+        }
+        updateDesktopNotificationUI();
+      } catch (err) {
+        btnEnableFacultyApprovalPush.disabled = false;
+        btnEnableFacultyApprovalPush.textContent = "Enable Approval Alerts";
+        if (facultyApprovalPushHint) {
+          facultyApprovalPushHint.hidden = false;
+          facultyApprovalPushHint.className = "fac-push-enroll-hint is-error";
+          facultyApprovalPushHint.textContent = err.message || "Unable to enable push notifications right now.";
+        }
+      } finally {
+        isEnrollingFacultyApprovalPush = false;
+      }
+    });
+  }
+
   // Signup Page Form Submission (Student instant admission; Faculty self-registration pending Admin approval)
   if (pageSignupForm) {
     pageSignupForm.addEventListener("submit", async e => {
@@ -15993,6 +16475,9 @@ executeUniversalAutoSync();
             if (pageSignupMessage) {
               pageSignupMessage.textContent = result.message || "Faculty registration submitted! Your account is pending administrator approval before you can log in.";
               pageSignupMessage.className = "message success auth-error-summary";
+            }
+            if (result && result.pushEnrollmentToken) {
+              showFacultyApprovalPushCard(result.pushEnrollmentToken);
             }
           } catch (err) {
             console.error("Faculty signup error:", err);
@@ -16212,6 +16697,9 @@ executeUniversalAutoSync();
       if (!isSignupVisible) {
         showSignup("student", false);
       }
+    } else if (h === "#faculty-login" || h === "#facultylogin") {
+      if (typeof setLoginRole === "function") setLoginRole("faculty");
+      showLogin(false);
     } else if (h === "#login" || h === "#signin") {
       showLogin(false);
     } else if (h === "#students" || h === "#student-statistics" || h === "#students-faculty-count") {
@@ -16242,6 +16730,9 @@ executeUniversalAutoSync();
     document.querySelectorAll(".bg-orb").forEach(el => { el.style.display = "none"; });
   } else if (window.location.hash.toLowerCase() === "#signup" || window.location.pathname.toLowerCase().startsWith("/signup")) {
     showSignup("student", false);
+  } else if (window.location.hash.toLowerCase() === "#faculty-login" || window.location.hash.toLowerCase() === "#facultylogin") {
+    if (typeof setLoginRole === "function") setLoginRole("faculty");
+    showLogin(false);
   } else if (window.location.hash.toLowerCase() === "#login" || window.location.hash.toLowerCase() === "#signin" || window.location.pathname.toLowerCase().startsWith("/login")) {
     showLogin(false);
   } else {
@@ -19327,6 +19818,8 @@ let adminFacultyRegState = {
   counts: { pending: 0, approvedSelfRegistered: 0, activeFaculty: 0, rejected: 0, total: 0 }
 };
 
+let _lastFacultyRegSig = "";
+
 async function loadAdminFacultyRegistrations(options = {}) {
   const { silentRender = false } = options || {};
   if (!currentUser || currentUser.role !== "admin") return;
@@ -19349,12 +19842,15 @@ async function loadAdminFacultyRegistrations(options = {}) {
   } finally {
     adminFacultyRegState.loading = false;
   }
-  if (!silentRender && currentPage === "faculty") {
-    const content = $("content");
-    if (content) {
-      content.innerHTML = pages.faculty();
-      initAdminUserManagement("faculty");
-    }
+  const nextRegSig = JSON.stringify({
+    items: adminFacultyRegState.items,
+    counts: adminFacultyRegState.counts,
+    error: adminFacultyRegState.error
+  });
+  const regChanged = nextRegSig !== _lastFacultyRegSig;
+  _lastFacultyRegSig = nextRegSig;
+  if (!silentRender && regChanged && currentPage === "faculty" && !isUserInteractingInsideContent()) {
+    render({ skipBackgroundHydrate: true, preserveMotion: true });
   }
 }
 
@@ -19452,7 +19948,15 @@ function closeFacultyApprovalDecisionModal() {
           }
 
           closeFacultyApprovalDecisionModal();
-          const msg = data.message || `Faculty registration ${action === "approve" ? "approved" : "rejected"}.`;
+          let msg = data.message || `Faculty registration ${action === "approve" ? "approved" : "rejected"}.`;
+          if (action === "approve" && data.pushNotification) {
+            const pn = data.pushNotification;
+            if (pn.sent > 0) {
+              msg += ` Approval notification sent to ${pn.sent} device(s).`;
+            } else if (pn.status === "failed") {
+              msg += " Push notification failed to deliver (account approval is unaffected).";
+            }
+          }
           setAdminNotice(msg, "success");
           showToast(msg, "success");
 

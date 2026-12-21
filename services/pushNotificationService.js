@@ -99,37 +99,122 @@ function isPushConfigured() {
   return Boolean(process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY);
 }
 
+function escapeRegexPush(str) {
+  return String(str || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function makePushError(message, statusCode = 400, code = "INVALID_PUSH_SUBSCRIPTION") {
+  const err = new Error(message);
+  err.statusCode = statusCode;
+  err.code = code;
+  return err;
+}
+
+function isLocalhostHost(hostname) {
+  const h = String(hostname || "").toLowerCase();
+  return h === "localhost" || h === "127.0.0.1" || h === "[::1]";
+}
+
 /**
- * Saves or updates a PushSubscription for an authenticated user.
- * Strictly derives identity from the authenticated user token (req.user).
+ * Validates a Web Push subscription object strictly before persisting.
+ * Enforces HTTPS in production (localhost allowed only in non-production/test),
+ * rejects embedded URL credentials, enforces length caps, and checks key formats.
  */
-async function saveSubscription(user, subscription, userAgent = "") {
-  if (!user || !user.username) {
-    throw new Error("Authentication required to save push subscription.");
-  }
-  if (!subscription || typeof subscription !== "object") {
-    throw new Error("Invalid push subscription object.");
+function validatePushSubscriptionPayload(subscription) {
+  if (!subscription || typeof subscription !== "object" || Array.isArray(subscription)) {
+    throw makePushError("Missing or invalid push subscription payload.", 400, "INVALID_PUSH_SUBSCRIPTION");
   }
   const endpoint = String(subscription.endpoint || "").trim();
   const p256dh = String(subscription.keys?.p256dh || "").trim();
   const auth = String(subscription.keys?.auth || "").trim();
 
-  if (!endpoint || !endpoint.startsWith("http")) {
-    throw new Error("Invalid push subscription endpoint URL.");
+  if (!endpoint || endpoint.length > 2048) {
+    throw makePushError("A valid push subscription endpoint URL is required.", 400, "INVALID_PUSH_ENDPOINT");
   }
-  if (!p256dh || !auth) {
-    throw new Error("Missing cryptographic subscription keys (p256dh, auth).");
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(endpoint);
+  } catch (_) {
+    throw makePushError("Push subscription endpoint must be a valid URL.", 400, "INVALID_PUSH_ENDPOINT");
+  }
+  if (parsedUrl.username || parsedUrl.password) {
+    throw makePushError("Push subscription endpoint must not contain credentials.", 400, "INVALID_PUSH_ENDPOINT");
+  }
+  const isProd = String(process.env.NODE_ENV || "").trim().toLowerCase() === "production";
+  if (parsedUrl.protocol !== "https:") {
+    if (isProd || parsedUrl.protocol !== "http:" || !isLocalhostHost(parsedUrl.hostname)) {
+      throw makePushError(
+        isProd
+          ? "Push subscription endpoint must use HTTPS in production."
+          : "Push subscription endpoint must use HTTPS (or localhost HTTP in development).",
+        400,
+        "INVALID_PUSH_ENDPOINT"
+      );
+    }
+  }
+  const b64UrlPattern = /^[A-Za-z0-9\-_+=]+$/;
+  if (!p256dh || p256dh.length < 16 || p256dh.length > 256 || !b64UrlPattern.test(p256dh)) {
+    throw makePushError("Invalid or missing p256dh subscription key.", 400, "INVALID_PUSH_KEYS");
+  }
+  if (!auth || auth.length < 8 || auth.length > 128 || !b64UrlPattern.test(auth)) {
+    throw makePushError("Invalid or missing auth subscription key.", 400, "INVALID_PUSH_KEYS");
   }
 
+  return {
+    endpoint,
+    keys: { p256dh, auth },
+    endpointHost: parsedUrl.host
+  };
+}
+
+function extractDeviceLabel(userAgent = "") {
+  const ua = String(userAgent || "");
+  let browser = "Browser";
+  if (/Edg\//i.test(ua)) browser = "Edge";
+  else if (/Firefox\//i.test(ua) || /FxiOS\//i.test(ua)) browser = "Firefox";
+  else if (/OPR\//i.test(ua) || /Opera/i.test(ua)) browser = "Opera";
+  else if (/Chrome\//i.test(ua) || /CriOS\//i.test(ua)) browser = "Chrome";
+  else if (/Safari\//i.test(ua)) browser = "Safari";
+
+  let os = "Device";
+  if (/Android/i.test(ua)) os = "Android";
+  else if (/iPhone/i.test(ua)) os = "iPhone";
+  else if (/iPad/i.test(ua)) os = "iPad";
+  else if (/Windows/i.test(ua)) os = "Windows";
+  else if (/Mac OS X|Macintosh/i.test(ua)) os = "macOS";
+  else if (/Linux/i.test(ua)) os = "Linux";
+
+  return `${browser} on ${os}`;
+}
+
+/**
+ * Saves or updates a PushSubscription for an authenticated user or verified pending faculty registration.
+ * Strictly derives identity server-side and blocks cross-account endpoint takeover.
+ */
+async function saveSubscription(user, subscription, userAgent = "") {
+  if (!user || !user.username) {
+    throw makePushError("Authentication required to save push subscription.", 401, "AUTH_REQUIRED");
+  }
+  const cleanSub = validatePushSubscriptionPayload(subscription);
+  const existing = await PushSubscription.findOne({ endpoint: cleanSub.endpoint }).select("username userId role").lean();
+  if (existing && String(existing.username || "").toLowerCase() !== String(user.username || "").toLowerCase()) {
+    throw makePushError(
+      "This push subscription endpoint is already registered to another account.",
+      409,
+      "ENDPOINT_OWNED_BY_OTHER_USER"
+    );
+  }
+
+  const resolvedUserId = user.id || (user._id ? String(user._id) : "") || `user_${user.username}`;
   const doc = await PushSubscription.findOneAndUpdate(
-    { endpoint },
+    { endpoint: cleanSub.endpoint },
     {
       $set: {
-        userId: user.id || `user_${user.username}`,
+        userId: resolvedUserId,
         username: user.username,
         role: user.role || "student",
-        endpoint,
-        keys: { p256dh, auth },
+        endpoint: cleanSub.endpoint,
+        keys: { p256dh: cleanSub.keys.p256dh, auth: cleanSub.keys.auth },
         userAgent: String(userAgent || "").slice(0, 255)
       }
     },
@@ -140,13 +225,62 @@ async function saveSubscription(user, subscription, userAgent = "") {
 }
 
 /**
- * Removes a subscription for the authenticated user and device endpoint.
+ * Lists safe metadata for the authenticated user's own subscribed devices.
+ * Never exposes cryptographic keys (p256dh, auth) or full endpoint tokens.
+ */
+async function listUserSubscriptions(user) {
+  if (!user || !user.username) return [];
+  const exactUser = new RegExp(`^${escapeRegexPush(user.username)}$`, "i");
+  const orConds = [{ username: exactUser }];
+  if (user.id) orConds.push({ userId: String(user.id) });
+  const docs = await PushSubscription.find({ $or: orConds })
+    .select("_id endpoint userAgent createdAt updatedAt")
+    .sort({ updatedAt: -1 })
+    .lean();
+
+  return docs.map(d => {
+    let endpointHost = "";
+    try {
+      endpointHost = new URL(d.endpoint).host;
+    } catch (_) {}
+    return {
+      id: String(d._id),
+      deviceLabel: extractDeviceLabel(d.userAgent),
+      endpointHost,
+      createdAt: d.createdAt || null,
+      updatedAt: d.updatedAt || null
+    };
+  });
+}
+
+/**
+ * Removes a subscription by endpoint strictly owned by the authenticated user.
  */
 async function removeSubscription(user, endpoint) {
   if (!user || !user.username || !endpoint) return false;
+  const exactUser = new RegExp(`^${escapeRegexPush(user.username)}$`, "i");
+  const orConds = [{ username: exactUser }];
+  if (user.id) orConds.push({ userId: String(user.id) });
   const res = await PushSubscription.findOneAndDelete({
     endpoint: String(endpoint).trim(),
-    username: user.username
+    $or: orConds
+  });
+  return Boolean(res);
+}
+
+/**
+ * Removes a subscription by MongoDB _id strictly owned by the authenticated user.
+ */
+async function removeSubscriptionById(user, subscriptionId) {
+  if (!user || !user.username || !subscriptionId || !mongoose.Types.ObjectId.isValid(subscriptionId)) {
+    return false;
+  }
+  const exactUser = new RegExp(`^${escapeRegexPush(user.username)}$`, "i");
+  const orConds = [{ username: exactUser }];
+  if (user.id) orConds.push({ userId: String(user.id) });
+  const res = await PushSubscription.findOneAndDelete({
+    _id: subscriptionId,
+    $or: orConds
   });
   return Boolean(res);
 }
@@ -645,19 +779,181 @@ async function notifyNotice(notice, authorUser) {
   }
 }
 
+/**
+ * FACULTY APPROVAL EVENT:
+ * Sends a real Web Push notification ONLY to the approved faculty member's subscribed devices.
+ * Never throws or rolls back approval; prevents duplicate delivery unless forceRetry is explicit.
+ */
+async function notifyFacultyApproved(facultyUser, options = {}) {
+  const { forceRetry = false } = options || {};
+  const summary = {
+    total: 0,
+    sent: 0,
+    failed: 0,
+    removed: 0,
+    skipped: false,
+    reason: "",
+    status: ""
+  };
+
+  try {
+    if (!facultyUser || facultyUser.role !== "faculty" || !facultyUser.username) {
+      return { ...summary, skipped: true, reason: "invalid_faculty_user", status: "skipped" };
+    }
+    if (User.getEffectiveAccountStatus(facultyUser) !== "active") {
+      return { ...summary, skipped: true, reason: "account_not_active", status: "skipped" };
+    }
+
+    const userKey = facultyUser.id || (facultyUser._id ? String(facultyUser._id) : facultyUser.username);
+    const eventId = `faculty-approval:${userKey}`;
+    const alreadySentPersistently = facultyUser.approvalPush && facultyUser.approvalPush.status === "sent";
+
+    if (!forceRetry && (alreadySentPersistently || isEventAlreadyDispatched(eventId))) {
+      return { ...summary, skipped: true, reason: "already_sent", status: "sent" };
+    }
+
+    const exactUser = new RegExp(`^${escapeRegexPush(facultyUser.username)}$`, "i");
+    const orConds = [{ username: exactUser }];
+    if (facultyUser.id) orConds.push({ userId: String(facultyUser.id) });
+    if (facultyUser._id) orConds.push({ userId: String(facultyUser._id) });
+
+    const subscriptions = await PushSubscription.find({
+      role: "faculty",
+      $or: orConds
+    }).lean();
+
+    const now = new Date();
+    if (!subscriptions.length) {
+      summary.skipped = true;
+      summary.reason = "no_subscriptions";
+      summary.status = "no_subscriptions";
+      await User.updateOne(
+        { _id: facultyUser._id },
+        {
+          $set: {
+            "approvalPush.lastAttemptAt": now,
+            "approvalPush.status": "no_subscriptions",
+            "approvalPush.lastError": "",
+            "approvalPush.sentCount": 0,
+            "approvalPush.failedCount": 0,
+            "approvalPush.removedCount": 0
+          },
+          $inc: { "approvalPush.attempts": 1 }
+        }
+      ).catch(() => {});
+      return summary;
+    }
+
+    if (!isPushConfigured()) {
+      summary.total = subscriptions.length;
+      summary.skipped = true;
+      summary.reason = "push_not_configured";
+      summary.status = "skipped";
+      await User.updateOne(
+        { _id: facultyUser._id },
+        {
+          $set: {
+            "approvalPush.lastAttemptAt": now,
+            "approvalPush.status": "skipped",
+            "approvalPush.lastError": "Web Push VAPID keys are not configured."
+          },
+          $inc: { "approvalPush.attempts": 1 }
+        }
+      ).catch(() => {});
+      return summary;
+    }
+
+    const payload = {
+      type: "faculty_approval",
+      title: "Faculty Registration Approved!",
+      body: "Your faculty account has been approved by the Admin. You can now log in to CampusSphere.",
+      url: "/#faculty-login",
+      tag: `faculty-approved-${String(facultyUser.username).toLowerCase()}`,
+      eventId
+    };
+
+    const result = await sendPushToSubscriptions(subscriptions, payload, {
+      urgency: "high",
+      TTL: 86400
+    });
+
+    summary.total = result.total || 0;
+    summary.sent = result.sent || 0;
+    summary.failed = result.failed || 0;
+    summary.removed = result.removed || 0;
+    summary.skipped = Boolean(result.skipped);
+
+    if (summary.sent > 0 && summary.failed === 0) {
+      summary.status = "sent";
+      recordDispatchedEvent(eventId);
+    } else if (summary.sent > 0 && summary.failed > 0) {
+      summary.status = "partial";
+      recordDispatchedEvent(eventId);
+    } else if (summary.failed > 0) {
+      summary.status = "failed";
+      summary.reason = "delivery_failed";
+    } else {
+      summary.status = "skipped";
+    }
+
+    const setFields = {
+      "approvalPush.lastAttemptAt": now,
+      "approvalPush.status": summary.status,
+      "approvalPush.lastError": summary.failed > 0 && summary.sent === 0 ? "Push delivery failed for subscribed device(s)." : "",
+      "approvalPush.sentCount": summary.sent,
+      "approvalPush.failedCount": summary.failed,
+      "approvalPush.removedCount": summary.removed
+    };
+    if (summary.sent > 0) {
+      setFields["approvalPush.sentAt"] = now;
+    }
+
+    await User.updateOne(
+      { _id: facultyUser._id },
+      {
+        $set: setFields,
+        $inc: { "approvalPush.attempts": 1 }
+      }
+    ).catch(() => {});
+
+    return summary;
+  } catch (err) {
+    console.error("[WebPush] notifyFacultyApproved error:", err.message);
+    if (facultyUser && facultyUser._id) {
+      await User.updateOne(
+        { _id: facultyUser._id },
+        {
+          $set: {
+            "approvalPush.lastAttemptAt": new Date(),
+            "approvalPush.status": "failed",
+            "approvalPush.lastError": String(err.message || "Push delivery error").slice(0, 200)
+          },
+          $inc: { "approvalPush.attempts": 1 }
+        }
+      ).catch(() => {});
+    }
+    return { ...summary, status: "failed", reason: "delivery_error" };
+  }
+}
+
 module.exports = {
   initWebPush,
   getVapidPublicKey,
   getPublicKey: getVapidPublicKey,
   isPushConfigured,
+  validatePushSubscriptionPayload,
+  extractDeviceLabel,
   saveSubscription,
+  listUserSubscriptions,
   removeSubscription,
+  removeSubscriptionById,
   sendPushToSubscriptions,
   notifyAttendance,
   notifyMarks,
   notifyAssignment,
   notifyNote,
   notifyNotice,
+  notifyFacultyApproved,
   isEventAlreadyDispatched,
   recordDispatchedEvent
 };

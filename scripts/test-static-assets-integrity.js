@@ -38,7 +38,7 @@ async function runStaticAssetIntegrityTests() {
     "admin-courses-syllabus.html",
     "script.js",
     "style.css",
-    "animated-background.js",
+    "bgcode.js",
     "service-worker.js",
     "manifest.json"
   ];

@@ -9,10 +9,10 @@
   <title>CampusSphere</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Cookie&family=Ga+Maamli&family=Inter:wght@400;500;600;700;800&family=Playfair+Display:ital,wght@0,500..800;1,500..700&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Aclonica&family=Cookie&family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=Ga+Maamli&family=Inter:wght@400;500;600;700;800&family=Manrope:wght@400;500;600;700;800&family=Passion+One:wght@400;700;900&family=Playfair+Display:ital,wght@0,500..800;1,500..700&display=swap" rel="stylesheet">
   <script src="/js/icons.js?v=20261219_blue"></script>
-  <link rel="stylesheet" href="style.css?v=20261220_facdiv1">
-  <script src="animated-background.js?v=20260916_24"></script>
+  <link rel="stylesheet" href="style.css?v=20261221_io2">
+  <script src="bgcode.js?v=20260916_24"></script>
   <script src="/vendor/chart.umd.min.js"></script>
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" href="CampusSphere-logo.png?v=20261027_opt">
@@ -41,52 +41,36 @@
           <img src="CampusSphere-logo.png?v=20261027_opt" alt="CampusSphere Logo" class="institution-brand-logo" width="46" height="46">
           <span class="institution-copy">
             <strong class="institution-college-name">BHARATESH COLLEGE OF COMPUTER APPLICATIONS</strong>
-            <span class="institution-portal-identity">CampusSphere — Your Academic Portal</span>
+            
           </span>
         </a>
-        <div class="institution-actions">
-          <button type="button" class="home-auth-btn home-login-btn" data-open-login>Login</button>
-          <button type="button" class="home-auth-btn home-signup-btn" data-open-signup>Sign Up</button>
-        </div>
       </div>
     </header>
 
     <nav class="public-nav" aria-label="Primary navigation">
       <div class="public-nav-inner">
-        <a class="public-nav-link active" href="#publicHome">Home</a>
-        <a class="public-nav-link" href="courses.html">Courses</a>
-        <a class="public-nav-link" href="#students-faculty-count">Faculty</a>
-        <a class="public-nav-link" href="#students-faculty-count">Students</a>
-        <a class="public-nav-link" href="#why-campussphere">Why CampusSphere</a>
-        <a class="public-nav-link" href="about.html">About</a>
-        <a class="public-nav-link" href="#campus-contact">Contact</a>
         <button class="public-menu-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false">
           <span></span><span></span><span></span>
         </button>
+        <div class="public-nav-links">
+          <a class="public-nav-link active" href="#publicHome">Home</a>
+          <a class="public-nav-link" href="courses.html">Courses</a>
+          <a class="public-nav-link" href="#students-faculty-count">Faculty</a>
+          <a class="public-nav-link" href="#students-faculty-count">Students</a>
+          <a class="public-nav-link" href="#why-campussphere">Why CampusSphere</a>
+          <a class="public-nav-link" href="about.html">About</a>
+          <a class="public-nav-link" href="#campus-contact">Contact</a>
+        </div>
+        <button type="button" class="nav-login-btn" data-open-login aria-label="Login to CampusSphere">Login</button>
       </div>
     </nav>
 
     <section class="home-hero" aria-labelledby="homeHeroTitle">
       <div class="home-hero-inner">
         <div class="home-hero-copy reveal-item">
-          <span class="home-eyebrow"><span class="eyebrow-dot" aria-hidden="true"></span>BHARATESH BCA • NEXT-GEN ACADEMIC SUITE</span>
           <h1 id="homeHeroTitle" class="hero-title">Campus<span>Sphere</span></h1>
           <p class="home-hero-subtitle">The Digital Academic Campus of Bharatesh BCA</p>
           <p class="home-hero-description">A unified, high-performance platform for students, faculty, and administrators to access verified academic records, real-time attendance, semester marks, notices, and institutional resources.</p>
-          <div class="home-hero-actions">
-            <button type="button" class="hero-primary-btn" data-open-signup aria-label="Get Started with CampusSphere">
-              <span>Get Started</span>
-            </button>
-            <button type="button" class="hero-secondary-btn" data-open-login aria-label="Student and Faculty Portal Login">
-              <span>Student Login</span>
-            </button>
-          </div>
-          <div class="hero-trust-indicators" aria-label="Campus trust metrics">
-            <div class="trust-pill"><span class="trust-icon" aria-hidden="true"><cs-icon name="landmark" size="15"></cs-icon></span><span>NAAC Accredited</span></div>
-            <div class="trust-pill"><span class="trust-icon" aria-hidden="true"><cs-icon name="zap" size="15"></cs-icon></span><span>Real-Time Sync</span></div>
-            <div class="trust-pill"><span class="trust-icon" aria-hidden="true"><cs-icon name="lock" size="15"></cs-icon></span><span>Role-Secured</span></div>
-            <div class="trust-pill"><span class="trust-icon" aria-hidden="true"><cs-icon name="globe" size="15"></cs-icon></span><span>Digital Campus</span></div>
-          </div>
         </div>
 
         <!-- Integrated Academic Metrics & Curriculum Structure Deck -->
@@ -94,13 +78,13 @@
           <h2 id="statsCountTitle" class="hero-stats-heading-sr">Our Students &amp; Faculty Count</h2>
           <div class="hero-stats-panel">
             <div class="hero-deck-header">
-              <span class="deck-eyebrow">Institutional Overview</span>
+              <span class="deck-eyebrow">Overview</span>
             </div>
             <div class="hero-deck-grid">
-              <!-- Student Statistics Card (Live Verified Database Count) -->
-              <article class="hero-stat-card student-stat-card" id="studentStatCard" tabindex="0" role="status" aria-label="Registered Students: 3">
+              <!-- Card 1: Active Enrollment (Live Database Count) -->
+              <article class="hero-stat-card student-stat-card io-accent-blue" id="studentStatCard" tabindex="0" role="status" aria-label="Active Enrollment: Loading registered students count">
                 <div class="student-stat-icon-wrap" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
                     <circle cx="9" cy="7" r="4"></circle>
                     <path d="M22 21v-2a4 4 0 0 0-3-3.87"></path>
@@ -109,49 +93,49 @@
                 </div>
                 <div class="stat-info">
                   <span class="student-stat-tag">Active Enrollment</span>
-                  <div class="student-stat-number" id="homeStudentCountVal">3</div>
+                  <div class="student-stat-number is-loading" id="homeStudentCountVal">--</div>
                   <h3 class="student-stat-label">Registered Students</h3>
                 </div>
               </article>
 
-              <!-- Faculty Statistics Card (Live Verified Database Count) -->
-              <article class="hero-stat-card student-stat-card" id="facultyStatCard" tabindex="0" role="status" aria-label="Registered Faculty Members: 4">
+              <!-- Card 2: Academic Mentors (Live Database Count) -->
+              <article class="hero-stat-card student-stat-card io-accent-blue" id="facultyStatCard" tabindex="0" role="status" aria-label="Academic Mentors: Loading registered faculty count">
                 <div class="student-stat-icon-wrap icon-indigo" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M2 2h15a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H9"></path>
-                    <path d="M10 6.5h6"></path>
-                    <circle cx="4" cy="6.5" r="2"></circle>
-                    <path d="M2 22v-9a2 2 0 0 1 2-2h8"></path>
-                    <path d="M6 11v11"></path>
-                    <path d="M2 17h4"></path>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M2 3h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9"></path>
+                    <path d="M10 7.5h6"></path>
+                    <path d="M10 11h4"></path>
+                    <circle cx="4.5" cy="8.5" r="2"></circle>
+                    <path d="M2 21v-6a2 2 0 0 1 2-2h5"></path>
+                    <path d="M6.5 13v8"></path>
                   </svg>
                 </div>
                 <div class="stat-info">
                   <span class="student-stat-tag tag-indigo">Academic Mentors</span>
-                  <div class="student-stat-number" id="homeFacultyCountVal">4</div>
+                  <div class="student-stat-number is-loading" id="homeFacultyCountVal">--</div>
                   <h3 class="student-stat-label">Registered Faculty</h3>
                 </div>
               </article>
 
-              <!-- Academic Programme Information Card -->
-              <article class="hero-stat-card" tabindex="0" role="region" aria-label="BCA Academic Programme Information">
+              <!-- Card 3: Bharatesh BCA (Dynamic Configured Programme Duration) -->
+              <article class="hero-stat-card io-accent-green" id="programmeStatCard" tabindex="0" role="status" aria-label="Bharatesh BCA: Loading programme duration">
                 <div class="student-stat-icon-wrap icon-cyan" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
                     <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
                   </svg>
                 </div>
                 <div class="stat-info">
-                  <span class="student-stat-tag">Bharatesh BCA</span>
-                  <div class="student-stat-highlight">3-Year Degree</div>
+                  <span class="student-stat-tag tag-green">Bharatesh BCA</span>
+                  <div class="student-stat-highlight is-loading" id="homeProgrammeDurationVal">--</div>
                   <h3 class="student-stat-label">BCA Programme</h3>
                 </div>
               </article>
 
-              <!-- Six BCA Semesters Card -->
-              <article class="hero-stat-card" tabindex="0" role="region" aria-label="Six BCA Semesters Academic Curriculum">
+              <!-- Card 4: Curriculum Structure (Dynamic Configured Semester Count) -->
+              <article class="hero-stat-card io-accent-green" id="curriculumStatCard" tabindex="0" role="status" aria-label="Curriculum Structure: Loading semester count">
                 <div class="student-stat-icon-wrap icon-emerald" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
                     <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
                     <polyline points="2 17 12 22 22 17"></polyline>
                     <polyline points="2 12 12 17 22 12"></polyline>
@@ -159,7 +143,7 @@
                 </div>
                 <div class="stat-info">
                   <span class="student-stat-tag tag-emerald">Curriculum Structure</span>
-                  <div class="student-stat-number stat-sem-count">6 Semesters</div>
+                  <div class="student-stat-number stat-sem-count is-loading" id="homeSemesterCountVal">--</div>
                   <h3 class="student-stat-label">Full BCA Syllabus</h3>
                 </div>
               </article>
@@ -167,7 +151,7 @@
           </div>
         </section>
       </div>
-      <script src="/js/home-stats.js"></script>
+      <script src="/js/home-stats.js?v=20261221_io3"></script>
     </section>
 
     <!-- Premium Quick Access Section -->
@@ -1042,6 +1026,15 @@
 
         <div id="pageSignupMessage" class="message auth-error-summary" role="alert" aria-live="polite"></div>
 
+        <div id="facultyApprovalPushCard" class="fac-push-enroll-card" hidden aria-live="polite">
+          <div class="fac-push-enroll-title">Get notified when approved</div>
+          <p id="facultyApprovalPushText" class="fac-push-enroll-text">Enable Web Push alerts on this device to be notified as soon as the Admin approves your faculty account.</p>
+          <div class="fac-push-enroll-actions">
+            <button type="button" id="btnEnableFacultyApprovalPush" class="primary-btn fac-push-enroll-btn">Enable Approval Alerts</button>
+          </div>
+          <div id="facultyApprovalPushHint" class="fac-push-enroll-hint" hidden></div>
+        </div>
+
         <form id="pageSignupForm" autocomplete="off" novalidate>
           <input type="hidden" id="pageSignupRole" value="student">
 
@@ -1779,9 +1772,9 @@
   <script src="/js/utils.js"></script>
   <script src="/js/api.js"></script>
   <script src="/js/auth.js"></script>
-  <script src="/js/charts.js?v=20261219_blue"></script>
+  <script src="/js/charts.js?v=20261220_stab1"></script>
   <script src="/js/dashboard.js"></script>
-  <script src="/script.js?v=20261220_facdiv1"></script>
+  <script src="/script.js?v=20261221_io1"></script>
 </body>
 
 </html>

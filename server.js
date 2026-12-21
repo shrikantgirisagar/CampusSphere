@@ -40,13 +40,18 @@ const pushService = NO_RUNTIME_SIDE_EFFECTS
   ? {
       initWebPush: () => {},
       getVapidPublicKey: () => "",
+      isPushConfigured: () => false,
+      validatePushSubscriptionPayload: (sub) => sub,
       saveSubscription: async () => null,
+      listUserSubscriptions: async () => [],
       removeSubscription: async () => false,
+      removeSubscriptionById: async () => false,
       notifyAttendance: async () => {},
       notifyMarks: async () => {},
       notifyAssignment: async () => {},
       notifyNote: async () => {},
-      notifyNotice: async () => {}
+      notifyNotice: async () => {},
+      notifyFacultyApproved: async () => ({ total: 0, sent: 0, failed: 0, removed: 0, skipped: true, reason: "skipped_startup", status: "skipped" })
     }
   : require("./services/pushNotificationService");
 const fileSyncService = require("./services/fileSyncService");
@@ -586,9 +591,9 @@ app.get("/script.js", (req, res) => {
   res.set("Cache-Control", "no-cache, no-store, must-revalidate");
   res.sendFile(path.join(PUBLIC_DIR, "script.js"));
 });
-app.get("/animated-background.js", (req, res) => {
+app.get("/bgcode.js", (req, res) => {
   res.set("Cache-Control", "no-cache, no-store, must-revalidate");
-  res.sendFile(path.join(PUBLIC_DIR, "animated-background.js"));
+  res.sendFile(path.join(PUBLIC_DIR, "bgcode.js"));
 });
 
 // Service Worker & PWA Manifest explicit handlers
@@ -648,6 +653,8 @@ function sanitizeUser(user, options = {}) {
   delete doc.authToken;
   delete doc.sessionToken;
   delete doc.resetToken;
+  delete doc.pendingPushTokenHash;
+  delete doc.pendingPushTokenExpiresAt;
   delete doc.__v;
   delete doc._id;
 
@@ -682,6 +689,7 @@ function sanitizeUser(user, options = {}) {
     delete doc.statusChangedBy;
     delete doc.statusChangedAt;
     delete doc.registrationSource;
+    delete doc.approvalPush;
   }
 
   if (doc.role === "student") {
@@ -1671,6 +1679,7 @@ let userCountsCache = {
   data: null,
   expiresAt: 0
 };
+let userCountsInFlight = null;
 
 function invalidateUserCountsCache() {
   userCountsCache.expiresAt = 0;
@@ -1681,40 +1690,183 @@ async function getCachedUserCounts(forceRefresh = false) {
   if (!forceRefresh && userCountsCache.data && userCountsCache.expiresAt > now) {
     return userCountsCache.data;
   }
-  try {
-    const [activeStudents, activeFaculty, activeAdmins, activeTotal, totalStudents, totalFaculty, totalAll] = await Promise.all([
-      User.countDocuments({ role: "student", ...ACTIVE_STATUS_FILTER }),
-      User.countDocuments({ role: "faculty", ...ACTIVE_STATUS_FILTER }),
-      User.countDocuments({ role: "admin", ...ACTIVE_STATUS_FILTER }),
-      User.countDocuments({ ...ACTIVE_STATUS_FILTER }),
-      User.countDocuments({ role: "student" }),
-      User.countDocuments({ role: "faculty" }),
-      User.countDocuments({})
-    ]);
-    userCountsCache.data = {
-      students: activeStudents,
-      faculty: activeFaculty,
-      total: activeTotal,
-      activeStudents,
-      activeFaculty,
-      activeAdmins,
-      activeTotal,
-      totalStudents,
-      totalFaculty,
-      totalAll
-    };
-    userCountsCache.expiresAt = now + 30000; // 30s TTL cache for ultra-fast <1ms responses
-    return userCountsCache.data;
-  } catch (err) {
-    if (userCountsCache.data) return userCountsCache.data;
-    throw err;
+  if (!forceRefresh && userCountsInFlight) {
+    return userCountsInFlight;
   }
+
+  const run = (async () => {
+    try {
+      const [activeStudents, activeFaculty, activeAdmins, activeTotal, totalStudents, totalFaculty, totalAll] = await Promise.all([
+        User.countDocuments({ role: "student", ...ACTIVE_STATUS_FILTER }),
+        User.countDocuments({ role: "faculty", ...ACTIVE_STATUS_FILTER }),
+        User.countDocuments({ role: "admin", ...ACTIVE_STATUS_FILTER }),
+        User.countDocuments({ ...ACTIVE_STATUS_FILTER }),
+        User.countDocuments({ role: "student" }),
+        User.countDocuments({ role: "faculty" }),
+        User.countDocuments({})
+      ]);
+      userCountsCache.data = {
+        students: activeStudents,
+        faculty: activeFaculty,
+        total: activeTotal,
+        activeStudents,
+        activeFaculty,
+        activeAdmins,
+        activeTotal,
+        totalStudents,
+        totalFaculty,
+        totalAll
+      };
+      userCountsCache.expiresAt = Date.now() + 30000; // 30s TTL cache for ultra-fast <1ms responses
+      return userCountsCache.data;
+    } catch (err) {
+      if (userCountsCache.data) return userCountsCache.data;
+      throw err;
+    } finally {
+      if (userCountsInFlight === run) {
+        userCountsInFlight = null;
+      }
+    }
+  })();
+
+  if (!forceRefresh) {
+    userCountsInFlight = run;
+  }
+  return run;
+}
+
+let academicOverviewCache = {
+  data: null,
+  expiresAt: 0
+};
+let academicOverviewInFlight = null;
+
+function invalidateAcademicOverviewCache() {
+  academicOverviewCache.expiresAt = 0;
+}
+
+async function getCachedAcademicOverview(forceRefresh = false) {
+  const now = Date.now();
+  if (!forceRefresh && academicOverviewCache.data && academicOverviewCache.expiresAt > now) {
+    return academicOverviewCache.data;
+  }
+  if (!forceRefresh && academicOverviewInFlight) {
+    return academicOverviewInFlight;
+  }
+
+  const run = (async () => {
+    const semesterKeys = new Map(); // lowercase -> canonical display label
+    const yearKeys = new Map();     // lowercase -> canonical display label
+    let usedStore = false;
+    let usedActiveYear = false;
+
+    const addSemester = (val) => {
+      const clean = String(val || "").trim();
+      if (!clean) return;
+      const lower = clean.toLowerCase();
+      if (!semesterKeys.has(lower)) semesterKeys.set(lower, clean);
+    };
+
+    const addYear = (val) => {
+      const clean = String(val || "").trim();
+      if (!clean) return;
+      const lower = clean.toLowerCase();
+      if (!yearKeys.has(lower)) yearKeys.set(lower, clean);
+    };
+
+    // Query both authoritative sources in parallel:
+    // 1. AcademicStore.subjects / divisions represents the full institutional curriculum catalog
+    //    (not limited to a single operational odd/even cycle).
+    // 2. Active AcademicYear.semesterConfiguration supplements/confirms configured semesters & years
+    //    without allowing a partial operational cycle (e.g., odd-only) to shrink curriculum totals.
+    const [storeResult, activeYearResult] = await Promise.allSettled([
+      AcademicStore.findOne({ storeKey: "default_academic_store" })
+        .select("subjects.semester divisions")
+        .lean(),
+      academicYearService.getActiveAcademicYear()
+    ]);
+
+    if (storeResult.status === "fulfilled" && storeResult.value) {
+      const store = storeResult.value;
+      if (Array.isArray(store.subjects)) {
+        for (const sub of store.subjects) {
+          if (sub && sub.semester) addSemester(sub.semester);
+        }
+        if (semesterKeys.size > 0) usedStore = true;
+      }
+      if (store.divisions && typeof store.divisions === "object" && !Array.isArray(store.divisions)) {
+        for (const key of Object.keys(store.divisions)) {
+          if (String(key || "").trim()) {
+            addYear(key);
+            usedStore = true;
+          }
+        }
+      }
+    }
+
+    if (activeYearResult.status === "fulfilled" && activeYearResult.value) {
+      const semConfig = Array.isArray(activeYearResult.value.semesterConfiguration)
+        ? activeYearResult.value.semesterConfiguration
+        : [];
+      for (const item of semConfig) {
+        if (!item || typeof item !== "object") continue;
+        if (item.semester) {
+          addSemester(item.semester);
+          usedActiveYear = true;
+        }
+        if (item.courseYear) {
+          addYear(item.courseYear);
+          usedActiveYear = true;
+        }
+      }
+    }
+
+    // If semesters are configured in AcademicStore.subjects without divisions keys,
+    // infer programme years strictly from canonical User.BCA_YEAR_TO_SEMESTERS mapping.
+    if (yearKeys.size === 0 && semesterKeys.size > 0 && User.BCA_YEAR_TO_SEMESTERS) {
+      for (const [yr, sems] of Object.entries(User.BCA_YEAR_TO_SEMESTERS)) {
+        if (Array.isArray(sems) && sems.some(s => semesterKeys.has(String(s).trim().toLowerCase()))) {
+          addYear(yr);
+        }
+      }
+    }
+
+    const semesterCount = semesterKeys.size > 0 ? semesterKeys.size : null;
+    const programmeYears = yearKeys.size > 0 ? yearKeys.size : null;
+    const source = (usedStore && usedActiveYear)
+      ? "academic_store_and_active_year"
+      : (usedStore ? "academic_store" : (usedActiveYear ? "active_academic_year" : "unconfigured"));
+
+    const overview = {
+      programmeYears,
+      semesterCount,
+      programmeDurationLabel: programmeYears ? `${programmeYears}-Year Degree` : null,
+      semesterCountLabel: semesterCount ? `${semesterCount} ${semesterCount === 1 ? "Semester" : "Semesters"}` : null,
+      source
+    };
+    academicOverviewCache.data = overview;
+    academicOverviewCache.expiresAt = Date.now() + 30000;
+    return overview;
+  })().finally(() => {
+    if (academicOverviewInFlight === run) {
+      academicOverviewInFlight = null;
+    }
+  });
+
+  if (!forceRefresh) {
+    academicOverviewInFlight = run;
+  }
+  return run;
 }
 
 app.get(["/api/stats/counts", "/api/users/counts"], async (req, res) => {
   res.set("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate");
   try {
-    const counts = await getCachedUserCounts(req.query.fresh === "1");
+    const forceFresh = req.query.fresh === "1";
+    const [counts, overview] = await Promise.all([
+      getCachedUserCounts(forceFresh),
+      getCachedAcademicOverview(forceFresh)
+    ]);
     res.json({
       success: true,
       students: counts.students,
@@ -1726,7 +1878,12 @@ app.get(["/api/stats/counts", "/api/users/counts"], async (req, res) => {
       activeTotal: counts.activeTotal,
       totalStudents: counts.totalStudents,
       totalFaculty: counts.totalFaculty,
-      totalAll: counts.totalAll
+      totalAll: counts.totalAll,
+      programmeYears: overview.programmeYears,
+      semesterCount: overview.semesterCount,
+      programmeDurationLabel: overview.programmeDurationLabel,
+      semesterCountLabel: overview.semesterCountLabel,
+      academicOverviewSource: overview.source
     });
   } catch (error) {
     console.error("Stats count query error:", error);
@@ -4521,11 +4678,16 @@ app.post("/api/auth/register-faculty", rateLimitRegistration, async (req, res) =
     }
 
     const now = new Date();
+    const pendingPushEnrollmentToken = crypto.randomBytes(32).toString("hex");
+    const pendingPushTokenHash = crypto.createHash("sha256").update(pendingPushEnrollmentToken).digest("hex");
+    const pendingPushTokenExpiresAt = new Date(now.getTime() + 48 * 60 * 60 * 1000);
     const createdUser = await User.create({
       id: createId("faculty"),
       role: "faculty", // Strictly server-assigned
       status: "pending", // Mandatory pending approval state
       registrationSource: "self_registration",
+      pendingPushTokenHash,
+      pendingPushTokenExpiresAt,
       statusChangedAt: now,
       statusChangedBy: "system:self_registration",
       statusReason: "Public faculty registration submitted (pending administrator approval).",
@@ -4557,11 +4719,14 @@ app.post("/api/auth/register-faculty", rateLimitRegistration, async (req, res) =
     invalidateUserCountsCache();
     fileSyncService.triggerSync();
 
-    // Never issue a session token for pending faculty registrations
+    // Never issue a session token for pending faculty registrations.
+    // pushEnrollmentToken ONLY permits attaching a Web Push endpoint to this pending registration.
     return res.status(201).json({
       success: true,
       pendingApproval: true,
       message: "Faculty registration submitted successfully. Your account is pending administrator approval before you can log in.",
+      pushEnrollmentToken: pendingPushEnrollmentToken,
+      pushEnrollmentExpiresAt: pendingPushTokenExpiresAt.toISOString(),
       user: sanitizeUser(createdUser)
     });
   } catch (error) {
@@ -4603,7 +4768,7 @@ app.get("/api/admin/faculty-registrations", requireAuth(["admin"]), async (req, 
     }
 
     const [docs, pendingCount, approvedSelfRegCount, rejectedCount, activeFacultyCount] = await Promise.all([
-      User.find(query).select("-passwordHash -__v").sort({ createdAt: -1 }).limit(500).lean(),
+      User.find(query).select("-passwordHash -pendingPushTokenHash -pendingPushTokenExpiresAt -__v").sort({ createdAt: -1 }).limit(500).lean(),
       User.countDocuments({ role: "faculty", status: "pending" }),
       User.countDocuments({ role: "faculty", status: "active", registrationSource: "self_registration" }),
       User.countDocuments({ role: "faculty", status: "rejected" }),
@@ -4705,7 +4870,9 @@ async function handleFacultyRegistrationDecision(req, res, targetDecision) {
           statusChangedAt: now,
           statusChangedBy: req.user.username,
           statusReason: cleanReason,
-          exitAcademicYear: ""
+          exitAcademicYear: "",
+          pendingPushTokenHash: "",
+          pendingPushTokenExpiresAt: null
         },
         $inc: { tokenVersion: 1 },
         $push: {
@@ -4744,12 +4911,26 @@ async function handleFacultyRegistrationDecision(req, res, targetDecision) {
     invalidateUserCountsCache();
     fileSyncService.triggerSync();
 
+    // Send Web Push approval notification independently — delivery failure NEVER rolls back approval
+    let pushNotification = null;
+    if (isApprove) {
+      try {
+        pushNotification = await pushService.notifyFacultyApproved(updatedUser, {
+          initiatedBy: req.user.username
+        });
+      } catch (pushErr) {
+        console.warn("[WebPush] Non-fatal approval notification error:", pushErr.message);
+        pushNotification = { total: 0, sent: 0, failed: 0, removed: 0, skipped: false, reason: "delivery_error", status: "failed" };
+      }
+    }
+
     return res.json({
       success: true,
       message: isApprove
         ? `Faculty account '${updatedUser.username}' approved and activated.`
         : `Faculty registration '${updatedUser.username}' has been rejected.`,
-      user: sanitizeUser(updatedUser)
+      user: sanitizeUser(updatedUser),
+      ...(isApprove ? { pushNotification } : {})
     });
   } catch (error) {
     console.error(`Faculty registration ${targetDecision} error:`, error);
@@ -4766,6 +4947,102 @@ app.post("/api/admin/faculty-registrations/:username/approve", rateLimitExpensiv
 
 app.post("/api/admin/faculty-registrations/:username/reject", rateLimitExpensive, requireAuth(["admin"]), async (req, res) => {
   return handleFacultyRegistrationDecision(req, res, "rejected");
+});
+
+// Retry sending the approval Web Push notification for an already-approved faculty member without re-approving
+app.post("/api/admin/faculty-registrations/:username/retry-approval-push", rateLimitExpensive, requireAuth(["admin"]), async (req, res) => {
+  try {
+    const rawUsername = typeof req.params.username === "string" ? req.params.username.trim() : "";
+    if (!rawUsername || rawUsername.length > 50 || !/^[A-Za-z0-9_.-]+$/.test(rawUsername)) {
+      return res.status(400).json({ success: false, message: "Invalid faculty username." });
+    }
+    const targetUser = await User.findOne({
+      role: "faculty",
+      $or: [
+        { usernameLower: rawUsername.toLowerCase() },
+        { username: new RegExp(`^${escapeRegex(rawUsername)}$`, "i") }
+      ]
+    });
+    if (!targetUser) {
+      return res.status(404).json({ success: false, message: "Faculty account not found." });
+    }
+    if (getEffectiveAccountStatus(targetUser) !== "active") {
+      return res.status(409).json({
+        success: false,
+        code: "NOT_APPROVED",
+        message: "Approval notifications can only be sent for approved active faculty accounts."
+      });
+    }
+    if (targetUser.approvalPush && targetUser.approvalPush.status === "sent") {
+      return res.status(409).json({
+        success: false,
+        code: "ALREADY_SENT",
+        message: "Approval push notification has already been delivered to this faculty account."
+      });
+    }
+
+    const pushNotification = await pushService.notifyFacultyApproved(targetUser, {
+      forceRetry: true,
+      initiatedBy: req.user.username
+    });
+    return res.json({
+      success: true,
+      pushNotification,
+      message: pushNotification.sent > 0
+        ? `Approval notification sent to ${pushNotification.sent} device(s).`
+        : (pushNotification.reason === "no_subscriptions"
+          ? "No push-subscribed devices found for this faculty account."
+          : "Approval notification retry did not complete.")
+    });
+  } catch (error) {
+    console.error("Retry faculty approval push error:", error);
+    return res.status(500).json({ success: false, message: "Unable to retry approval notification." });
+  }
+});
+
+// Pre-approval Web Push enrollment for a freshly submitted pending faculty registration.
+// Strictly authorized by the one-time SHA-256 hashed enrollmentToken (NOT a session token).
+app.post("/api/push/faculty-registration/subscribe", rateLimitRegistration, async (req, res) => {
+  try {
+    const { enrollmentToken, subscription } = req.body || {};
+    const rawToken = typeof enrollmentToken === "string" ? enrollmentToken.trim() : "";
+    if (!rawToken || !/^[a-f0-9]{64}$/i.test(rawToken)) {
+      return res.status(401).json({
+        success: false,
+        code: "INVALID_ENROLLMENT_TOKEN",
+        message: "Valid faculty push enrollment token is required."
+      });
+    }
+    const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
+    const pendingFaculty = await User.findOne({
+      role: "faculty",
+      status: "pending",
+      pendingPushTokenHash: tokenHash,
+      pendingPushTokenExpiresAt: { $gt: new Date() }
+    }).select("+pendingPushTokenHash +pendingPushTokenExpiresAt");
+
+    if (!pendingFaculty) {
+      return res.status(401).json({
+        success: false,
+        code: "INVALID_ENROLLMENT_TOKEN",
+        message: "Push enrollment token is invalid, expired, or already used."
+      });
+    }
+
+    await pushService.saveSubscription(pendingFaculty, subscription, req.headers["user-agent"]);
+    return res.json({
+      success: true,
+      message: "Device subscribed for your faculty approval notification."
+    });
+  } catch (err) {
+    const code = err.statusCode && err.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 500;
+    if (code >= 500) console.error("Pending faculty push subscribe error:", err.message);
+    return res.status(code).json({
+      success: false,
+      code: err.code || "PUSH_SUBSCRIBE_ERROR",
+      message: err.message || "Failed to register push subscription."
+    });
+  }
 });
 
 // ============================================================================
@@ -4789,14 +5066,6 @@ app.post("/api/push/subscribe", rateLimitExpensive, requireAuth(), async (req, r
     if (!subscription || typeof subscription !== "object") {
       return res.status(400).json({ success: false, message: "Missing or invalid subscription payload." });
     }
-    const endpoint = String(subscription.endpoint || "").trim();
-    if (!endpoint || !endpoint.startsWith("http")) {
-      return res.status(400).json({ success: false, message: "A valid push subscription endpoint URL is required." });
-    }
-    if (!subscription.keys?.p256dh || !subscription.keys?.auth) {
-      return res.status(400).json({ success: false, message: "Cryptographic subscription keys (p256dh, auth) are required." });
-    }
-
     const saved = await pushService.saveSubscription(req.user, subscription, req.headers["user-agent"]);
     res.json({
       success: true,
@@ -4804,8 +5073,40 @@ app.post("/api/push/subscribe", rateLimitExpensive, requireAuth(), async (req, r
       endpoint: saved.endpoint
     });
   } catch (err) {
-    console.error("Push subscribe error:", err.message);
-    res.status(500).json({ success: false, message: err.message || "Failed to register push subscription." });
+    const code = err.statusCode && err.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 500;
+    if (code >= 500) console.error("Push subscribe error:", err.message);
+    res.status(code).json({
+      success: false,
+      code: err.code || "PUSH_SUBSCRIBE_ERROR",
+      message: err.message || "Failed to register push subscription."
+    });
+  }
+});
+
+app.get("/api/push/subscriptions", requireAuth(), async (req, res) => {
+  try {
+    const subscriptions = await pushService.listUserSubscriptions(req.user);
+    return res.json({ success: true, subscriptions, count: subscriptions.length });
+  } catch (err) {
+    console.error("List push subscriptions error:", err.message);
+    return res.status(500).json({ success: false, message: "Unable to load push subscriptions." });
+  }
+});
+
+app.delete("/api/push/subscriptions/:id", rateLimitExpensive, requireAuth(), async (req, res) => {
+  try {
+    const subId = String(req.params.id || "").trim();
+    if (!mongoose.Types.ObjectId.isValid(subId)) {
+      return res.status(400).json({ success: false, message: "Invalid subscription identifier." });
+    }
+    const removed = await pushService.removeSubscriptionById(req.user, subId);
+    if (!removed) {
+      return res.status(404).json({ success: false, message: "Subscription not found." });
+    }
+    return res.json({ success: true, message: "Device push subscription removed successfully." });
+  } catch (err) {
+    console.error("Delete push subscription by id error:", err.message);
+    return res.status(500).json({ success: false, message: "Unable to remove push subscription." });
   }
 });
 
@@ -4922,6 +5223,7 @@ app.post("/api/academic-years", rateLimitExpensive, requireAuth(["admin"]), asyn
       return res.status(400).json({ success: false, message: "MongoDB operators are not permitted." });
     }
     const created = await academicYearService.createAcademicYear(req.body, req.user?.username || "admin");
+    invalidateAcademicOverviewCache();
     fileSyncService.triggerSync();
     res.status(201).json({ success: true, message: "Academic year created successfully.", academicYear: created });
   } catch (error) {
@@ -4937,6 +5239,7 @@ app.patch("/api/academic-years/:id", rateLimitExpensive, requireAuth(["admin"]),
       return res.status(400).json({ success: false, message: "MongoDB operators are not permitted." });
     }
     const updated = await academicYearService.updateAcademicYear(req.params.id, req.body, req.user?.username || "admin");
+    invalidateAcademicOverviewCache();
     fileSyncService.triggerSync();
     res.json({ success: true, message: "Academic year updated successfully.", academicYear: updated });
   } catch (error) {
@@ -4953,6 +5256,7 @@ app.patch("/api/academic-years/:id/semesters", rateLimitExpensive, requireAuth([
     }
     const semesters = req.body.semesterConfiguration || req.body.semesters || req.body;
     const updated = await academicYearService.updateSemesterConfiguration(req.params.id, semesters, req.user?.username || "admin");
+    invalidateAcademicOverviewCache();
     fileSyncService.triggerSync();
     res.json({ success: true, message: "Semester configuration updated successfully.", academicYear: updated });
   } catch (error) {
@@ -4986,6 +5290,7 @@ app.patch("/api/academic-years/:id/activate", rateLimitExpensive, requireAuth(["
     }
 
     const result = await academicYearService.activateAcademicYear(req.params.id, req.user?.username || "admin", activateOptions);
+    invalidateAcademicOverviewCache();
     fileSyncService.triggerSync();
     res.json({
       success: true,
@@ -5013,6 +5318,7 @@ app.patch("/api/academic-years/:id/complete", rateLimitExpensive, requireAuth(["
       intentionalDeactivation: Boolean(req.body.intentionalDeactivation || req.body.allowZeroActive)
     };
     const completed = await academicYearService.completeAcademicYear(req.params.id, req.user?.username || "admin", options);
+    invalidateAcademicOverviewCache();
     fileSyncService.triggerSync();
     res.json({ success: true, message: `Academic year transition completed successfully.`, academicYear: completed });
   } catch (error) {
@@ -5030,6 +5336,7 @@ app.patch("/api/academic-years/:id/complete", rateLimitExpensive, requireAuth(["
 app.patch("/api/academic-years/:id/archive", rateLimitExpensive, requireAuth(["admin"]), async (req, res) => {
   try {
     const archived = await academicYearService.archiveAcademicYear(req.params.id, req.user?.username || "admin");
+    invalidateAcademicOverviewCache();
     fileSyncService.triggerSync();
     res.json({ success: true, message: `Academic year "${archived.yearCode}" archived.`, academicYear: archived });
   } catch (error) {
@@ -10944,6 +11251,7 @@ app.post("/api/academic/sync", rateLimitExpensive, requireAuth(["faculty", "admi
       }
     }
 
+    invalidateAcademicOverviewCache();
     fileSyncService.triggerSync();
     res.json({ success: true, message: "Academic data permanently saved to MongoDB!" });
   } catch (error) {
@@ -13311,6 +13619,7 @@ app.post("/api/academic/divisions/cascade", rateLimitExpensive, requireAuth(["ad
       return res.status(outcome.earlyResponse.status).json(outcome.earlyResponse.body);
     }
 
+    invalidateAcademicOverviewCache();
     fileSyncService.triggerSync();
     return res.status(outcome.status || 200).json(outcome.body);
   } catch (err) {

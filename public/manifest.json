@@ -9,12 +9,12 @@
   "theme_color": "#1459d9",
   "icons": [
     {
-      "src": "/icon-192x192.png",
+      "src": "/CampusSpheree.png",
       "sizes": "192x192",
       "type": "image/png"
     },
     {
-      "src": "/icon-512x512.png",
+      "src": "/CampusSphere.png",
       "sizes": "512x512",
       "type": "image/png"
     }

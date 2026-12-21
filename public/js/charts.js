@@ -17,6 +17,7 @@
   }
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   const chartInstances = new Map();
+  const chartDataSignatures = new Map();
 
   const PALETTE = {
     navy: "#102A56",
@@ -37,11 +38,33 @@
     dangerSoft: "rgba(220, 38, 38, 0.85)"
   };
 
-  function getAnimationConfig() {
+  function getAnimationConfig(disableAnimation = false) {
+    if (disableAnimation) return false;
+    if (typeof document !== "undefined") {
+      const contentEl = document.getElementById("content");
+      if (contentEl && contentEl.classList.contains("cs-stable-update")) {
+        return false;
+      }
+    }
     if (typeof window !== "undefined" && window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
       return false;
     }
     return { duration: 650, easing: "easeOutQuart" };
+  }
+
+  function prepareChartRender(canvasId, rows) {
+    const canvas = document.getElementById(canvasId);
+    if (!canvas) return { canvas: null, skip: true, skipAnim: false };
+    const sig = JSON.stringify(rows);
+    const prevSig = chartDataSignatures.get(canvasId);
+    const existing = chartInstances.get(canvasId);
+    if (prevSig === sig && existing && existing.canvas === canvas) {
+      return { canvas, skip: true, skipAnim: true };
+    }
+    const skipAnim = prevSig === sig;
+    destroyChartInstance(canvasId);
+    chartDataSignatures.set(canvasId, sig);
+    return { canvas, skip: false, skipAnim };
   }
 
   function getTooltipConfig(labelCallback) {
@@ -82,12 +105,10 @@
       return null;
     }
 
-    const canvas = document.getElementById(canvasId);
-    if (!canvas) return null;
-
-    destroyChartInstance(canvasId);
-
     const rows = Array.isArray(subjectData) ? subjectData : [];
+    const prep = prepareChartRender(canvasId, rows);
+    if (prep.skip) return chartInstances.get(canvasId) || null;
+    const canvas = prep.canvas;
     const labels = rows.map(s => s.short || s.name || "Subject");
     const values = rows.map(s => Number(s.pct ?? s.attPct ?? 0));
     const colors = values.map(val => val >= 75 ? PALETTE.royal : (val >= 60 ? PALETTE.warningSoft : PALETTE.dangerSoft));
@@ -111,7 +132,7 @@
         options: {
           responsive: true,
           maintainAspectRatio: false,
-          animation: getAnimationConfig(),
+          animation: getAnimationConfig(prep.skipAnim),
           plugins: {
             legend: { display: false },
             tooltip: getTooltipConfig(ctx => {
@@ -160,12 +181,10 @@
       return null;
     }
 
-    const canvas = document.getElementById(canvasId);
-    if (!canvas) return null;
-
-    destroyChartInstance(canvasId);
-
     const rows = Array.isArray(marksData) ? marksData : [];
+    const prep = prepareChartRender(canvasId, rows);
+    if (prep.skip) return chartInstances.get(canvasId) || null;
+    const canvas = prep.canvas;
     const labels = rows.map(m => m.short || m.name || "Subject");
     const values = rows.map(m => Number(m.pct ?? m.tot ?? m.total ?? 0));
     const usesPct = rows.some(m => typeof m.pct === "number");
@@ -196,7 +215,7 @@
         options: {
           responsive: true,
           maintainAspectRatio: false,
-          animation: getAnimationConfig(),
+          animation: getAnimationConfig(prep.skipAnim),
           plugins: {
             legend: { display: false },
             tooltip: getTooltipConfig(ctxItem => {
@@ -239,11 +258,10 @@
 
   function renderFacultyEnrollmentChart(canvasId, classRows) {
     if (typeof Chart === "undefined") return null;
-    const canvas = document.getElementById(canvasId);
-    if (!canvas) return null;
-    destroyChartInstance(canvasId);
-
     const rows = Array.isArray(classRows) ? classRows : [];
+    const prep = prepareChartRender(canvasId, rows);
+    if (prep.skip) return chartInstances.get(canvasId) || null;
+    const canvas = prep.canvas;
     const labels = rows.map(r => r.label || "Class");
     const values = rows.map(r => Number(r.students || 0));
 
@@ -269,7 +287,7 @@
         options: {
           responsive: true,
           maintainAspectRatio: false,
-          animation: getAnimationConfig(),
+          animation: getAnimationConfig(prep.skipAnim),
           plugins: {
             legend: { display: false },
             tooltip: getTooltipConfig(c => `Enrolled Students: ${c.raw}`)
@@ -299,11 +317,10 @@
 
   function renderFacultyResourcesChart(canvasId, classRows) {
     if (typeof Chart === "undefined") return null;
-    const canvas = document.getElementById(canvasId);
-    if (!canvas) return null;
-    destroyChartInstance(canvasId);
-
     const rows = Array.isArray(classRows) ? classRows : [];
+    const prep = prepareChartRender(canvasId, rows);
+    if (prep.skip) return chartInstances.get(canvasId) || null;
+    const canvas = prep.canvas;
     const labels = rows.map(r => r.label || "Class");
 
     try {
@@ -331,7 +348,7 @@
         options: {
           responsive: true,
           maintainAspectRatio: false,
-          animation: getAnimationConfig(),
+          animation: getAnimationConfig(prep.skipAnim),
           plugins: {
             legend: {
               position: "top",
@@ -371,11 +388,10 @@
 
   function renderAdminStudentsChart(canvasId, semStudentRows) {
     if (typeof Chart === "undefined") return null;
-    const canvas = document.getElementById(canvasId);
-    if (!canvas) return null;
-    destroyChartInstance(canvasId);
-
     const rows = Array.isArray(semStudentRows) ? semStudentRows : [];
+    const prep = prepareChartRender(canvasId, rows);
+    if (prep.skip) return chartInstances.get(canvasId) || null;
+    const canvas = prep.canvas;
     try {
       const ctx = canvas.getContext("2d");
       const gradient = ctx ? ctx.createLinearGradient(0, 0, 0, 220) : PALETTE.royal;
@@ -398,7 +414,7 @@
         options: {
           responsive: true,
           maintainAspectRatio: false,
-          animation: getAnimationConfig(),
+          animation: getAnimationConfig(prep.skipAnim),
           plugins: {
             legend: { display: false },
             tooltip: getTooltipConfig(c => `Registered Students: ${c.raw}`)
@@ -428,11 +444,10 @@
 
   function renderAdminSubjectsChart(canvasId, semSubjectRows) {
     if (typeof Chart === "undefined") return null;
-    const canvas = document.getElementById(canvasId);
-    if (!canvas) return null;
-    destroyChartInstance(canvasId);
-
     const rows = Array.isArray(semSubjectRows) ? semSubjectRows : [];
+    const prep = prepareChartRender(canvasId, rows);
+    if (prep.skip) return chartInstances.get(canvasId) || null;
+    const canvas = prep.canvas;
     try {
       const chart = new Chart(canvas, {
         type: "bar",
@@ -458,7 +473,7 @@
         options: {
           responsive: true,
           maintainAspectRatio: false,
-          animation: getAnimationConfig(),
+          animation: getAnimationConfig(prep.skipAnim),
           plugins: {
             legend: {
               position: "top",
@@ -498,11 +513,10 @@
 
   function renderAdminDivisionChart(canvasId, divisionRows) {
     if (typeof Chart === "undefined") return null;
-    const canvas = document.getElementById(canvasId);
-    if (!canvas) return null;
-    destroyChartInstance(canvasId);
-
     const rows = Array.isArray(divisionRows) ? divisionRows : [];
+    const prep = prepareChartRender(canvasId, rows);
+    if (prep.skip) return chartInstances.get(canvasId) || null;
+    const canvas = prep.canvas;
     const swatches = [PALETTE.navy, PALETTE.royal, PALETTE.bright, PALETTE.sky, "#0284C7", "#93C5FD"];
 
     try {
@@ -522,7 +536,7 @@
           responsive: true,
           maintainAspectRatio: false,
           cutout: "62%",
-          animation: getAnimationConfig(),
+          animation: getAnimationConfig(prep.skipAnim),
           plugins: {
             legend: {
               position: "bottom",
