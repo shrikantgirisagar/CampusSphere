@@ -7,6 +7,7 @@ const { AsyncLocalStorage } = require("async_hooks");
 const mongoose = require("mongoose");
 const AcademicYear = require("../models/AcademicYear");
 const AcademicStore = require("../models/AcademicStore");
+const { normalizeAcademicYear, areAcademicYearsEqual, getAcademicYearQueryVariants } = require("../public/js/utils");
 
 const DEFAULT_SEMESTER_CONFIG = [
   { semester: "1st Semester", cycle: "odd", courseYear: "1st Year", isOperational: true, status: "active" },
@@ -172,7 +173,10 @@ class AcademicYearService {
       const byId = await byIdQuery.exec();
       if (byId) return byId;
     }
-    const byCodeQuery = AcademicYear.findOne({ yearCode: trimmed });
+    const variants = getAcademicYearQueryVariants(trimmed);
+    const byCodeQuery = AcademicYear.findOne(
+      variants.length > 0 ? { yearCode: { $in: variants } } : { yearCode: trimmed }
+    );
     if (session) byCodeQuery.session(session);
     return byCodeQuery.exec();
   }
@@ -187,8 +191,13 @@ class AcademicYearService {
       throw new Error("Academic year code is required (e.g. 2028–29).");
     }
 
-    const cleanCode = String(yearCode).trim();
-    const existing = await AcademicYear.findOne({ yearCode: cleanCode }).exec();
+    const rawCode = String(yearCode).trim();
+    const cleanCode = normalizeAcademicYear(rawCode);
+    if (!cleanCode) {
+      throw new Error(`Invalid academic year code "${rawCode}". Expected consecutive format such as "2026-27" or "2026-2027".`);
+    }
+    const variants = getAcademicYearQueryVariants(cleanCode);
+    const existing = await AcademicYear.findOne({ yearCode: { $in: variants } }).exec();
     if (existing) {
       throw new Error(`Academic year with code "${cleanCode}" already exists.`);
     }
@@ -390,7 +399,7 @@ class AcademicYearService {
             }
 
             if (expectedActiveYearCode) {
-              if (!currentActive || String(currentActive.yearCode) !== String(expectedActiveYearCode)) {
+              if (!currentActive || !areAcademicYearsEqual(currentActive.yearCode, expectedActiveYearCode)) {
                 const conflictErr = new Error(
                   `Concurrent lifecycle transition detected: expected active year '${expectedActiveYearCode}', found '${currentActive ? currentActive.yearCode : "none"}'.`
                 );
@@ -494,7 +503,7 @@ class AcademicYearService {
       }
 
       if (expectedActiveYearCode) {
-        if (!currentActive || String(currentActive.yearCode) !== String(expectedActiveYearCode)) {
+        if (!currentActive || !areAcademicYearsEqual(currentActive.yearCode, expectedActiveYearCode)) {
           const conflictErr = new Error(
             `Concurrent lifecycle transition detected: expected active year '${expectedActiveYearCode}', found '${currentActive ? currentActive.yearCode : "none"}'.`
           );

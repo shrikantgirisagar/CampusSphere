@@ -291,7 +291,7 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
     });
 
     const port = 3991;
-    await new Promise(resolve => server.listen(port, resolve));
+    await new Promise(resolve => server.listen(port, '127.0.0.1', resolve));
 
     const tmpDataDir = path.join(os.tmpdir(), 'cs_cdp_p26_' + Date.now());
     const browserProc = spawn(chromePath, [
@@ -301,7 +301,7 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
       '--disable-gpu',
       '--disable-software-rasterizer',
       `--user-data-dir=${tmpDataDir}`,
-      `http://localhost:${port}/`
+      'about:blank'
     ]);
 
     let versionOk = false;
@@ -322,10 +322,12 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
       server.close();
       try { fs.rmSync(tmpDataDir, { recursive: true, force: true }); } catch (_) {}
     } else {
+      let ws = null;
+      try {
       const listRes = await fetch('http://127.0.0.1:9447/json/list');
       const targets = await listRes.json();
       const pageTarget = targets.find(t => t.type === 'page');
-      const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
+      ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
       await new Promise(resolve => ws.onopen = resolve);
 
       let msgId = 1;
@@ -335,6 +337,19 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
         if (data.id && pending.has(data.id)) {
           pending.get(data.id)(data);
           pending.delete(data.id);
+        }
+        if (data.method === 'Fetch.requestPaused') {
+          const isCss = data.params.resourceType === 'Stylesheet';
+          ws.send(JSON.stringify({
+            id: msgId++,
+            method: 'Fetch.fulfillRequest',
+            params: {
+              requestId: data.params.requestId,
+              responseCode: 200,
+              responseHeaders: [{ name: 'Content-Type', value: isCss ? 'text/css' : 'font/woff2' }],
+              body: ''
+            }
+          }));
         }
       };
 
@@ -346,8 +361,16 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
         });
       }
 
+      await sendCommand('Runtime.enable');
       await sendCommand('Page.enable');
       await sendCommand('DOM.enable');
+      await sendCommand('Fetch.enable', {
+        patterns: [
+          { urlPattern: '*fonts.googleapis.com*' },
+          { urlPattern: '*fonts.gstatic.com*' }
+        ]
+      });
+      await sendCommand('Page.navigate', { url: `http://127.0.0.1:${port}/` });
 
       async function evalInPage(expr) {
         const res = await sendCommand('Runtime.evaluate', {
@@ -358,23 +381,51 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
         return res.result?.result?.value;
       }
 
-      // Wait for script.js to fully load and initialize
-      for (let i = 0; i < 30; i++) {
-        const ready = await evalInPage(`typeof window.__prompt26 === "object"`);
-        if (ready) break;
+      // Wait for document, script.js helper, and required accessibility test elements
+      let readiness = null;
+      let pageReady = false;
+      for (let i = 0; i < 120; i++) {
+        readiness = await evalInPage(`(() => ({
+          readyState: document.readyState,
+          hasBody: Boolean(document.body),
+          hasHelper: typeof window.__prompt26 === "object",
+          hasLoginBtn: Boolean(document.querySelector('[data-open-login]')),
+          hasModal: Boolean(document.getElementById('aiAnalysisModal')),
+          hasMenuToggle: Boolean(document.querySelector('.public-menu-toggle')),
+          hasNavLoginBtn: Boolean(document.querySelector('.nav-login-btn'))
+        }))()`);
+        if (
+          readiness &&
+          readiness.hasBody &&
+          readiness.hasHelper &&
+          readiness.hasLoginBtn &&
+          readiness.hasModal &&
+          readiness.hasMenuToggle &&
+          readiness.hasNavLoginBtn
+        ) {
+          pageReady = true;
+          break;
+        }
         await new Promise(r => setTimeout(r, 150));
       }
 
       // 1. Check prompt26 helper is initialized
       const prompt26HelperReady = await evalInPage(`typeof window.__prompt26 === "object"`);
       logTest('CDP: window.__prompt26 accessibility helper is initialized in browser', prompt26HelperReady);
+      if (!pageReady) {
+        throw new Error(`Timed out waiting for accessibility test readiness in Chrome CDP: ${JSON.stringify(readiness)}`);
+      }
 
       // 2. Check Login page arrow key navigation
       await evalInPage(`
         const loginBtn = document.querySelector('[data-open-login]');
         if (loginBtn) loginBtn.click();
       `);
-      await new Promise(r => setTimeout(r, 200));
+      for (let i = 0; i < 30; i++) {
+        const tabsReady = await evalInPage(`Boolean(document.querySelector('#loginPage .role-tab[data-role="student"]'))`);
+        if (tabsReady) break;
+        await new Promise(r => setTimeout(r, 100));
+      }
 
       const loginArrowNavResult = await evalInPage(`
         (() => {
@@ -474,10 +525,14 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
         logTest(`CDP: Viewport ${vp.name} zero horizontal document overflow (<= window.innerWidth)`, overflowCheck);
       }
 
-      // Cleanup CDP
-      ws.close();
-      browserProc.kill();
-      server.close();
+      } finally {
+        if (ws) {
+          try { ws.close(); } catch (_) {}
+        }
+        try { browserProc.kill(); } catch (_) {}
+        try { server.close(); } catch (_) {}
+        try { fs.rmSync(tmpDataDir, { recursive: true, force: true }); } catch (_) {}
+      }
     }
   }
 

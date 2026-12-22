@@ -3,6 +3,7 @@ const mongoose = require("mongoose");
 const PushSubscription = require("../models/PushSubscription");
 const User = require("../models/User");
 const placementService = require("./placementService");
+const { areAcademicYearsEqual } = require("../public/js/utils");
 
 // Operational in-memory idempotency cache (expires after 24 hours, strictly operational, no inbox)
 const recentDispatchedEvents = new Map();
@@ -406,7 +407,7 @@ async function notifyAttendance({ subject, division, semester, academicYear, dat
       if (!stuDoc || User.getEffectiveAccountStatus(stuDoc) !== "active") continue;
       const stuScope = placementService.resolveAuthoritativeStudentScope(stuDoc);
       if (!stuScope.isVerifiedOfficial) continue;
-      if (attYear && stuScope.academicYear !== attYear) continue;
+      if (attYear && !areAcademicYearsEqual(stuScope.academicYear, attYear)) continue;
       if (attSem && normSemPush(stuScope.semester) !== normSemPush(attSem)) continue;
       if (attDiv && !isUniversalDivPush(attDiv) && !doesNormalizedDivisionMatch(attDiv, stuScope.division)) continue;
 
@@ -555,7 +556,7 @@ async function notifyAssignment(assignment) {
     for (const s of students) {
       const stuScope = placementService.resolveAuthoritativeStudentScope(s);
       if (!stuScope.isVerifiedOfficial) continue;
-      if (assignment.academicYear && stuScope.academicYear !== String(assignment.academicYear).trim()) continue;
+      if (assignment.academicYear && !areAcademicYearsEqual(stuScope.academicYear, assignment.academicYear)) continue;
       // Semester filter if specified
       if (semester && normSemPush(stuScope.semester) !== normSemPush(semester)) continue;
 
@@ -621,7 +622,7 @@ async function notifyNote(note) {
     for (const s of students) {
       const stuScope = placementService.resolveAuthoritativeStudentScope(s);
       if (!stuScope.isVerifiedOfficial) continue;
-      if (note.academicYear && stuScope.academicYear !== String(note.academicYear).trim()) continue;
+      if (note.academicYear && !areAcademicYearsEqual(stuScope.academicYear, note.academicYear)) continue;
       if (semester && normSemPush(stuScope.semester) !== normSemPush(semester)) continue;
 
       if (division && !isUniversalDivPush(division)) {
@@ -720,7 +721,7 @@ async function notifyNotice(notice, authorUser) {
       const stuScope = placementService.resolveAuthoritativeStudentScope(u);
       if (!stuScope.isVerifiedOfficial) return false;
 
-      if (notice.academicYear && stuScope.academicYear !== String(notice.academicYear).trim()) {
+      if (notice.academicYear && !areAcademicYearsEqual(stuScope.academicYear, notice.academicYear)) {
         return false;
       }
 

@@ -276,7 +276,7 @@ async function safeWriteJson(filePath, data) {
  */
 async function syncFromMongoToFiles() {
   const hasIsolatedTestDir = Boolean(process.env.CAMPUSSPHERE_TEST_DATA_DIR);
-  if (process.env.NODE_ENV === "test" && !hasIsolatedTestDir) {
+  if ((process.env.NODE_ENV === "test" || process.env.CAMPUSSPHERE_SKIP_STARTUP === "1") && !hasIsolatedTestDir) {
     return;
   }
   const mongoose = require("mongoose");
@@ -386,6 +386,10 @@ async function syncFromMongoToFiles() {
  * Debounced trigger for file synchronization to avoid disk thrashing during rapid batch requests
  */
 function triggerSync(delayMs = 25) {
+  const hasIsolatedTestDir = Boolean(process.env.CAMPUSSPHERE_TEST_DATA_DIR);
+  if ((process.env.NODE_ENV === "test" || process.env.CAMPUSSPHERE_SKIP_STARTUP === "1") && !hasIsolatedTestDir) {
+    return;
+  }
   if (syncDebounceTimer) {
     clearTimeout(syncDebounceTimer);
   }

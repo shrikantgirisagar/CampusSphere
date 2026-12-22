@@ -702,7 +702,7 @@ async function runSuite() {
       const stuIsoRes = await dispatchGet("/api/attendance?isoDate=2026-08-15", aliceToken);
       assert.strictEqual(stuIsoRes.status, 200);
       assert.ok(Array.isArray(capturedStuQuery.$and), "Student primary query preserves $and with date filter");
-      assert.strictEqual(capturedStuQuery.academicYear, "2026–27");
+      assert.deepStrictEqual(capturedStuQuery.academicYear, { $in: ["2026-27", "2026\u201327"] });
       assert.deepStrictEqual(stuIsoRes.body.attendance.map(r => r.id), ["att_2026_oid_match"]);
 
       const stuDispDateRes = await dispatchGet("/api/attendance?date=14-08-26", aliceToken);
@@ -786,7 +786,7 @@ async function runSuite() {
 
       const res1 = await dispatchGet("/api/attendance?studentUsername=STU_ALICE&isoDate=2026-08-14&division=Div%20A&semester=3rd%20Semester", adminToken);
       assert.strictEqual(res1.status, 200);
-      assert.strictEqual(capturedAdminQuery.academicYear, "2026–27");
+      assert.deepStrictEqual(capturedAdminQuery.academicYear, { $in: ["2026-27", "2026\u201327"] });
       assert.ok(Array.isArray(capturedAdminQuery.$and) && capturedAdminQuery.$and.length === 2, "Combined admin filters must use $and without overwriting $or");
       assert.deepStrictEqual(res1.body.attendance.map(r => r.id), ["att_2026_dbms_valid"]);
 

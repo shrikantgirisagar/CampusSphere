@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Aclonica&family=Cookie&family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=Ga+Maamli&family=Inter:wght@400;500;600;700;800&family=Manrope:wght@400;500;600;700;800&family=Passion+One:wght@400;700;900&family=Playfair+Display:ital,wght@0,500..800;1,500..700&display=swap" rel="stylesheet">
   <script src="/js/icons.js?v=20261219_blue"></script>
-  <link rel="stylesheet" href="style.css?v=20261221_io2">
+  <link rel="stylesheet" href="style.css?v=20261221_cp1">
   <script src="bgcode.js?v=20260916_24"></script>
   <script src="/vendor/chart.umd.min.js"></script>
   <link rel="icon" href="/favicon.ico" sizes="any">
@@ -77,9 +77,6 @@
         <section id="students-faculty-count" class="hero-stats-panel-wrap reveal-item" aria-labelledby="statsCountTitle">
           <h2 id="statsCountTitle" class="hero-stats-heading-sr">Our Students &amp; Faculty Count</h2>
           <div class="hero-stats-panel">
-            <div class="hero-deck-header">
-              <span class="deck-eyebrow">Overview</span>
-            </div>
             <div class="hero-deck-grid">
               <!-- Card 1: Active Enrollment (Live Database Count) -->
               <article class="hero-stat-card student-stat-card io-accent-blue" id="studentStatCard" tabindex="0" role="status" aria-label="Active Enrollment: Loading registered students count">
@@ -92,7 +89,6 @@
                   </svg>
                 </div>
                 <div class="stat-info">
-                  <span class="student-stat-tag">Active Enrollment</span>
                   <div class="student-stat-number is-loading" id="homeStudentCountVal">--</div>
                   <h3 class="student-stat-label">Registered Students</h3>
                 </div>
@@ -111,7 +107,6 @@
                   </svg>
                 </div>
                 <div class="stat-info">
-                  <span class="student-stat-tag tag-indigo">Academic Mentors</span>
                   <div class="student-stat-number is-loading" id="homeFacultyCountVal">--</div>
                   <h3 class="student-stat-label">Registered Faculty</h3>
                 </div>
@@ -126,7 +121,6 @@
                   </svg>
                 </div>
                 <div class="stat-info">
-                  <span class="student-stat-tag tag-green">Bharatesh BCA</span>
                   <div class="student-stat-highlight is-loading" id="homeProgrammeDurationVal">--</div>
                   <h3 class="student-stat-label">BCA Programme</h3>
                 </div>
@@ -142,7 +136,6 @@
                   </svg>
                 </div>
                 <div class="stat-info">
-                  <span class="student-stat-tag tag-emerald">Curriculum Structure</span>
                   <div class="student-stat-number stat-sem-count is-loading" id="homeSemesterCountVal">--</div>
                   <h3 class="student-stat-label">Full BCA Syllabus</h3>
                 </div>
@@ -166,7 +159,6 @@
         <!-- Card 1: Access Resources -->
         <a href="courses.html" class="quick-access-card card-resources reveal-item" aria-label="Access Resources: Course materials, syllabus and laboratory guides">
           <div class="quick-access-top">
-            <span class="quick-access-pill pill-blue">SYLLABUS &amp; LABS</span>
             <div class="academic-illust-pod pod-blue" aria-hidden="true">
               <cs-illustration name="resources" size="48"></cs-illustration>
             </div>
@@ -184,7 +176,6 @@
         <!-- Card 2: Stay Updated -->
         <a href="#login" data-open-login class="quick-access-card card-updates reveal-item" aria-label="Stay Updated: Log in to view live circulars, announcements, and notices">
           <div class="quick-access-top">
-            <span class="quick-access-pill pill-cyan">REAL-TIME PORTAL</span>
             <div class="academic-illust-pod pod-cyan" aria-hidden="true">
               <cs-illustration name="notices" size="48"></cs-illustration>
             </div>
@@ -202,7 +193,6 @@
         <!-- Card 3: Be Connected -->
         <a href="#student-community" class="quick-access-card card-community reveal-item" aria-label="Be Connected: Department faculty mentors, student community, and college helpline">
           <div class="quick-access-top">
-            <span class="quick-access-pill pill-indigo">CAMPUS COMMUNITY</span>
             <div class="academic-illust-pod pod-indigo" aria-hidden="true">
               <cs-illustration name="admin" size="48"></cs-illustration>
             </div>
@@ -220,7 +210,6 @@
         <!-- Card 4: Explore Courses -->
         <a href="courses.html" class="quick-access-card card-courses reveal-item" aria-label="Explore Courses: Complete BCA degree structure across 6 semesters">
           <div class="quick-access-top">
-            <span class="quick-access-pill pill-emerald">BCA PROGRAMME</span>
             <div class="academic-illust-pod pod-emerald" aria-hidden="true">
               <cs-illustration name="calendar" size="48"></cs-illustration>
             </div>
@@ -251,7 +240,6 @@
             <div class="feature-icon" aria-hidden="true">
               <div class="icon-3d-pod pod-blue"><cs-icon name="graduation-cap" size="26"></cs-icon></div>
             </div>
-            <span class="feature-badge-pill pill-blue">RECORDS &amp; MARKS</span>
           </div>
           <div class="feature-body">
             <h3>Academic Management</h3>
@@ -270,7 +258,6 @@
             <div class="feature-icon" aria-hidden="true">
               <div class="icon-3d-pod pod-cyan"><cs-icon name="users" size="26"></cs-icon></div>
             </div>
-            <span class="feature-badge-pill pill-cyan">MENTOR ADVISORY</span>
           </div>
           <div class="feature-body">
             <h3>Student Support</h3>
@@ -289,7 +276,6 @@
             <div class="feature-icon" aria-hidden="true">
               <div class="icon-3d-pod pod-indigo"><cs-icon name="book-open" size="26"></cs-icon></div>
             </div>
-            <span class="feature-badge-pill pill-indigo">CURRICULUM SYNC</span>
           </div>
           <div class="feature-body">
             <h3>Digital Resources</h3>
@@ -308,7 +294,6 @@
             <div class="feature-icon" aria-hidden="true">
               <div class="icon-3d-pod pod-emerald"><cs-icon name="shield" size="26"></cs-icon></div>
             </div>
-            <span class="feature-badge-pill pill-emerald">ROLE SECURITY</span>
           </div>
           <div class="feature-body">
             <h3>Secure Platform</h3>
@@ -335,7 +320,6 @@
         <!-- Notice 1 -->
         <article class="announcement-card reveal-item">
           <div class="announcement-card-header">
-            <span class="announcement-pill pill-blue">ACADEMIC SCHEDULE</span>
             <span class="announcement-date">Current Term • 2026</span>
           </div>
           <div class="announcement-card-content">
@@ -354,7 +338,6 @@
         <!-- Notice 2 -->
         <article class="announcement-card reveal-item">
           <div class="announcement-card-header">
-            <span class="announcement-pill pill-cyan">CURRICULUM SYNC</span>
             <span class="announcement-date">RCUB NEP Structure</span>
           </div>
           <div class="announcement-card-content">
@@ -373,7 +356,6 @@
         <!-- Notice 3 -->
         <article class="announcement-card reveal-item">
           <div class="announcement-card-header">
-            <span class="announcement-pill pill-emerald">EXAMINATIONS &amp; MARKS</span>
             <span class="announcement-date">Continuous Evaluation</span>
           </div>
           <div class="announcement-card-content">
@@ -418,7 +400,6 @@
         <article class="resource-card reveal-item">
           <div class="resource-card-top">
             <div class="resource-pod pod-blue" aria-hidden="true"><cs-icon name="book" size="26"></cs-icon></div>
-            <span class="resource-pill pill-blue">SEMESTER I &amp; II</span>
           </div>
           <div class="resource-card-body">
             <h3 class="resource-title">First Year BCA Curriculum</h3>
@@ -437,7 +418,6 @@
         <article class="resource-card reveal-item">
           <div class="resource-card-top">
             <div class="resource-pod pod-cyan" aria-hidden="true"><cs-icon name="laptop" size="26"></cs-icon></div>
-            <span class="resource-pill pill-cyan">SEMESTER III &amp; IV</span>
           </div>
           <div class="resource-card-body">
             <h3 class="resource-title">Second Year BCA Curriculum</h3>
@@ -456,7 +436,6 @@
         <article class="resource-card reveal-item">
           <div class="resource-card-top">
             <div class="resource-pod pod-indigo" aria-hidden="true"><cs-icon name="rocket" size="26"></cs-icon></div>
-            <span class="resource-pill pill-indigo">SEMESTER V &amp; VI</span>
           </div>
           <div class="resource-card-body">
             <h3 class="resource-title">Third Year BCA Curriculum</h3>
@@ -475,7 +454,6 @@
         <article class="resource-card reveal-item">
           <div class="resource-card-top">
             <div class="resource-pod pod-emerald" aria-hidden="true"><cs-icon name="flask-conical" size="26"></cs-icon></div>
-            <span class="resource-pill pill-emerald">LABS &amp; REPOSITORIES</span>
           </div>
           <div class="resource-card-body">
             <h3 class="resource-title">Lab Manuals &amp; Question Papers</h3>
@@ -503,7 +481,6 @@
       <!-- Lead Narrative Banner -->
       <div class="about-lead-card reveal-item">
         <div class="about-lead-copy">
-          <span class="about-lead-kicker">OUR PURPOSE</span>
           <h3 class="about-lead-title">Bridging Academic Governance &amp; Modern Technology</h3>
           <p class="about-lead-text">Traditional academic record tracking relies on scattered paper registers, manual calculations, and physical notice boards. <strong>CampusSphere</strong> transforms this experience into a seamless, modern, and transparent digital ecosystem connecting students, faculty, and administrators on a single unified platform.</p>
         </div>
@@ -523,7 +500,6 @@
             <div class="about-role-pod pod-blue" aria-hidden="true"><cs-icon name="graduation-cap" size="26"></cs-icon></div>
             <div class="about-role-title-wrap">
               <h3 class="about-role-title">Student Module</h3>
-              <span class="about-role-tag">Academic Self-Service</span>
             </div>
           </div>
           <p class="about-role-desc">Empowers BCA scholars to check real-time attendance percentages, verify internal marks, view semester timetables, and download unit lecture notes.</p>
@@ -540,7 +516,6 @@
             <div class="about-role-pod pod-cyan" aria-hidden="true"><cs-icon name="presentation" size="26"></cs-icon></div>
             <div class="about-role-title-wrap">
               <h3 class="about-role-title">Faculty Module</h3>
-              <span class="about-role-tag">Instructional Suite</span>
             </div>
           </div>
           <p class="about-role-desc">Enables educators to record daily student attendance rapidly, publish syllabus assignments, upload study materials, and manage internal assessments.</p>
@@ -557,7 +532,6 @@
             <div class="about-role-pod pod-emerald" aria-hidden="true"><cs-icon name="shield" size="26"></cs-icon></div>
             <div class="about-role-title-wrap">
               <h3 class="about-role-title">Admin Module</h3>
-              <span class="about-role-tag">Academic Governance</span>
             </div>
           </div>
           <p class="about-role-desc">Provides administrative leaders with complete institutional control: division structures, semester subject setups, account governance, and campus-wide circulars.</p>
@@ -629,7 +603,6 @@
         <article class="contact-card reveal-item">
           <div class="contact-card-top">
             <div class="contact-pod pod-blue" aria-hidden="true"><cs-icon name="map-pin" size="26"></cs-icon></div>
-            <span class="contact-card-pill pill-blue">CAMPUS LOCATION</span>
           </div>
           <div class="contact-card-body">
             <h3 class="contact-card-title">College Address</h3>
@@ -647,7 +620,6 @@
         <article class="contact-card reveal-item">
           <div class="contact-card-top">
             <div class="contact-pod pod-cyan" aria-hidden="true"><cs-icon name="phone" size="26"></cs-icon></div>
-            <span class="contact-card-pill pill-cyan">DIRECT TELEPHONES</span>
           </div>
           <div class="contact-card-body">
             <h3 class="contact-card-title">Direct Phone Lines</h3>
@@ -672,7 +644,6 @@
         <article class="contact-card reveal-item">
           <div class="contact-card-top">
             <div class="contact-pod pod-indigo" aria-hidden="true"><cs-icon name="clock" size="26"></cs-icon></div>
-            <span class="contact-card-pill pill-indigo">OFFICE HOURS</span>
           </div>
           <div class="contact-card-body">
             <h3 class="contact-card-title">Administrative Hours</h3>
@@ -700,7 +671,6 @@
         <article class="contact-card reveal-item">
           <div class="contact-card-top">
             <div class="contact-pod pod-emerald" aria-hidden="true"><cs-icon name="globe" size="26"></cs-icon></div>
-            <span class="contact-card-pill pill-emerald">CAMPUS CHANNELS</span>
           </div>
           <div class="contact-card-body">
             <h3 class="contact-card-title">Stay Connected</h3>
@@ -1769,12 +1739,12 @@
       </form>
     </div>
   </div>
-  <script src="/js/utils.js"></script>
+  <script src="/js/utils.js?v=20261222_ay1"></script>
   <script src="/js/api.js"></script>
   <script src="/js/auth.js"></script>
   <script src="/js/charts.js?v=20261220_stab1"></script>
   <script src="/js/dashboard.js"></script>
-  <script src="/script.js?v=20261221_io1"></script>
+  <script src="/script.js?v=20261221_cp1"></script>
 </body>
 
 </html>

@@ -152,7 +152,7 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
     });
 
     const port = 3995;
-    await new Promise(resolve => server.listen(port, resolve));
+    await new Promise(resolve => server.listen(port, '127.0.0.1', resolve));
 
     const tmpDataDir = path.join(os.tmpdir(), 'cs_cdp_p27_' + Date.now());
     const browserProc = spawn(chromePath, [
@@ -162,7 +162,7 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
       '--disable-gpu',
       '--disable-software-rasterizer',
       `--user-data-dir=${tmpDataDir}`,
-      `http://localhost:${port}/`
+      'about:blank'
     ]);
 
     let versionOk = false;
@@ -186,7 +186,7 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
       const listRes = await fetch('http://127.0.0.1:9451/json/list');
       const targets = await listRes.json();
       console.log('  [CDP TARGETS]:', JSON.stringify(targets.map(t => ({ type: t.type, url: t.url }))));
-      const pageTarget = targets.find(t => t.type === 'page' && t.url && t.url.includes('localhost')) || targets.find(t => t.type === 'page');
+      const pageTarget = targets.find(t => t.type === 'page');
       const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
       await new Promise(resolve => ws.onopen = resolve);
 
@@ -197,6 +197,19 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
         if (data.id && pending.has(data.id)) {
           pending.get(data.id)(data);
           pending.delete(data.id);
+        }
+        if (data.method === 'Fetch.requestPaused') {
+          const isCss = data.params.resourceType === 'Stylesheet';
+          ws.send(JSON.stringify({
+            id: msgId++,
+            method: 'Fetch.fulfillRequest',
+            params: {
+              requestId: data.params.requestId,
+              responseCode: 200,
+              responseHeaders: [{ name: 'Content-Type', value: isCss ? 'text/css' : 'font/woff2' }],
+              body: ''
+            }
+          }));
         }
       };
 
@@ -211,6 +224,13 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
       await sendCommand('Runtime.enable');
       await sendCommand('Page.enable');
       await sendCommand('DOM.enable');
+      await sendCommand('Fetch.enable', {
+        patterns: [
+          { urlPattern: '*fonts.googleapis.com*' },
+          { urlPattern: '*fonts.gstatic.com*' }
+        ]
+      });
+      await sendCommand('Page.navigate', { url: `http://127.0.0.1:${port}/` });
 
       async function evalInPage(expr) {
         const res = await sendCommand('Runtime.evaluate', {
@@ -224,15 +244,21 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
         return res?.result?.result?.value;
       }
 
-      // Wait for script.js to fully initialize
-      for (let i = 0; i < 40; i++) {
-        const ready = await evalInPage(`typeof window.__prompt27 === "object"`);
-        if (ready) break;
+      // Wait for document.body and script.js to fully initialize
+      let isPrompt27Ready = false;
+      for (let i = 0; i < 120; i++) {
+        const ready = await evalInPage(`Boolean(document.body && document.documentElement && typeof window.__prompt27 === "object")`);
+        if (ready) {
+          isPrompt27Ready = true;
+          break;
+        }
         await new Promise(r => setTimeout(r, 150));
       }
 
-      const isPrompt27Ready = await evalInPage(`typeof window.__prompt27 === "object"`);
       logTest('CDP: window.__prompt27 helper initialized in browser', isPrompt27Ready);
+      if (!isPrompt27Ready) {
+        throw new Error('Timed out waiting for document.body and window.__prompt27 initialization in Chrome CDP.');
+      }
 
       // Function to sample key computed styles in page
       async function sampleComputedStyles() {

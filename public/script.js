@@ -1791,7 +1791,7 @@ async function syncSubjectAttendanceFromServer(subjectId, filters = {}) {
       const idx = ACADEMIC.dailyAttendance.findIndex(d =>
         d &&
         ((sDoc.attendanceId && (d.attendanceId === sDoc.attendanceId || d.id === sDoc.attendanceId)) ||
-         (d.subject === sDoc.subject && d.division === sDoc.division && d.semester === sDoc.semester && d.isoDate === sDoc.isoDate && (!sDoc.academicYear || !d.academicYear || d.academicYear === sDoc.academicYear)))
+         (d.subject === sDoc.subject && d.division === sDoc.division && d.semester === sDoc.semester && d.isoDate === sDoc.isoDate && (!sDoc.academicYear || !d.academicYear || (typeof areAcademicYearsEqual === "function" ? areAcademicYearsEqual(d.academicYear, sDoc.academicYear) : d.academicYear === sDoc.academicYear))))
       );
       if (idx >= 0) {
         ACADEMIC.dailyAttendance[idx] = sDoc;
@@ -1811,14 +1811,14 @@ function updateStudentOverallAttendance(subjectId, options = {}) {
   const dailyLogs = ACADEMIC.dailyAttendance || [];
   const subjectLogs = dailyLogs.filter(log => {
     if (!log || log.subject !== subjectId) return false;
-    if (activeYear && log.academicYear && String(log.academicYear).trim() !== activeYear) return false;
+    if (activeYear && log.academicYear && !(typeof areAcademicYearsEqual === "function" ? areAcademicYearsEqual(log.academicYear, activeYear) : String(log.academicYear).trim() === activeYear)) return false;
     return true;
   });
 
   USERS.student.forEach(student => {
     if (!student) return;
     const stuYear = String(student.academicYear || "").trim();
-    if (activeYear && stuYear && stuYear !== activeYear) return;
+    if (activeYear && stuYear && !(typeof areAcademicYearsEqual === "function" ? areAcademicYearsEqual(stuYear, activeYear) : stuYear === activeYear)) return;
 
     let totalClasses = 0;
     let presentClasses = 0;
@@ -2367,7 +2367,7 @@ signupModal.innerHTML = `
         <input id="signupPassword" type="password" required minlength="10" placeholder="At least 10 chars (letters & numbers)" autocomplete="new-password">
         <button type="button" id="toggleSignupPassword" class="eye-btn" aria-label="Show password" title="Show password" aria-pressed="false">
           <svg class="eye-icon" viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M2.2 12s3.5-6 9.8-6 9.8 6 9.8 6-3.5 6-9.8 6-9.8-6Z"></path>
+            <path d="M2.2 12 C5.7 6 8.5 6 12 6 C15.5 6 18.3 6 21.8 12 C18.3 18 15.5 18 12 18 C8.5 18 5.7 18 2.2 12 Z"></path>
             <circle cx="12" cy="12" r="2.7"></circle>
           </svg>
         </button>
@@ -4298,7 +4298,7 @@ function getRelevantNoticesForUser(user) {
       if (String(user.status || "").trim().toLowerCase() === "graduated") return false;
       if (target !== "student" && target !== "all") return false;
       const nYear = String(n.academicYear || "").trim();
-      if (activeYear && nYear && nYear !== activeYear) return false;
+      if (activeYear && nYear && !(typeof areAcademicYearsEqual === "function" ? areAcademicYearsEqual(nYear, activeYear) : nYear === activeYear)) return false;
 
       const effPlacement = getEffectiveStudentDisplayPlacement(user);
       const userDiv = String(effPlacement.division || "").trim();
@@ -4383,7 +4383,7 @@ function getRelevantNotesForUser(user) {
     const studentDiv = effPlacement.division || "Div A";
     const activeYear = typeof getActiveOperationalAcademicYear === "function" ? getActiveOperationalAcademicYear() : "";
     return ACADEMIC.notes.filter(n => {
-      if (activeYear && n.academicYear && String(n.academicYear).trim() !== activeYear) return false;
+      if (activeYear && n.academicYear && !(typeof areAcademicYearsEqual === "function" ? areAcademicYearsEqual(n.academicYear, activeYear) : String(n.academicYear).trim() === activeYear)) return false;
       const matchSubject = !n.subject || studentSubjects.includes(n.subject) || n.subject === "general";
       const matchDiv = !n.division || n.division === "All Divisions" || n.division === "Both Divisions" || n.division === studentDiv;
       return matchSubject && matchDiv;
@@ -5025,7 +5025,10 @@ function buildNav() {
 function getRouteFromHash() {
   const hash = window.location.hash.replace(/^#\/?/, "").trim().toLowerCase();
   if (hash === "chat") return "dashboard";
-  if (hash && pages[hash]) return hash;
+  if (hash) {
+    const matchedKey = Object.keys(pages).find(k => k.toLowerCase() === hash);
+    if (matchedKey) return matchedKey;
+  }
   return "dashboard";
 }
 
@@ -5251,7 +5254,7 @@ async function syncFacultyDashboardTimetableFromServer(forceReload = false) {
   let activeYear = typeof getActiveOperationalAcademicYear === "function" ? getActiveOperationalAcademicYear() : "";
 
   if (!forceReload && state.loading) return;
-  if (!forceReload && state.loaded && state.academicYear === activeYear) return;
+  if (!forceReload && state.loaded && (typeof areAcademicYearsEqual === "function" ? areAcademicYearsEqual(state.academicYear, activeYear) : state.academicYear === activeYear)) return;
 
   const prevSig = JSON.stringify({
     academicYear: state.academicYear || "",
@@ -5439,7 +5442,7 @@ function initFacultyDashboardCharts() {
     const sDiv = getFacultySubjectDivision(currentUser, s.id);
     const students = getStudentsForSubject(s.id, sDiv).length;
     const assignments = (ACADEMIC && Array.isArray(ACADEMIC.assignments)) ? countDistinctAssignments(ACADEMIC.assignments, [s.id], activeDashYear) : 0;
-    const notes = (ACADEMIC && Array.isArray(ACADEMIC.notes)) ? ACADEMIC.notes.filter(n => n && n.subject === s.id && (!activeDashYear || !n.academicYear || n.academicYear === activeDashYear)).length : 0;
+    const notes = (ACADEMIC && Array.isArray(ACADEMIC.notes)) ? ACADEMIC.notes.filter(n => n && n.subject === s.id && (!activeDashYear || !n.academicYear || (typeof areAcademicYearsEqual === "function" ? areAcademicYearsEqual(n.academicYear, activeDashYear) : n.academicYear === activeDashYear))).length : 0;
     return { label: s.short || s.name, students, assignments, notes };
   });
 
@@ -7210,7 +7213,7 @@ function initAttendancePage() {
           entry.isoDate === isoDate &&
           entry.division === attendanceFilterDivision &&
           entry.semester === attendanceFilterSemester &&
-          (!activeYear || !entry.academicYear || entry.academicYear === activeYear)
+          (!activeYear || !entry.academicYear || (typeof areAcademicYearsEqual === "function" ? areAcademicYearsEqual(entry.academicYear, activeYear) : entry.academicYear === activeYear))
         );
         const existingLog = existingIndex >= 0 ? ACADEMIC.dailyAttendance[existingIndex] : null;
         const existingAttId = existingLog ? (existingLog.attendanceId || existingLog.id || "") : "";
@@ -7330,7 +7333,7 @@ function initAttendancePage() {
         entry.division === dDiv &&
         entry.semester === dSem &&
         (!dYear || dYear === "undefined" || !entry.courseYear || entry.courseYear === dYear) &&
-        (!activeOpsYear || !entry.academicYear || entry.academicYear === activeOpsYear)
+        (!activeOpsYear || !entry.academicYear || (typeof areAcademicYearsEqual === "function" ? areAcademicYearsEqual(entry.academicYear, activeOpsYear) : entry.academicYear === activeOpsYear))
       );
 
       await withActionLock(btn, async () => {
@@ -9464,7 +9467,6 @@ const pages = {
               <h4>Attendance Overview</h4>
               <p>Subject-wise percentage vs 75% mandatory threshold</p>
             </div>
-            <span class="analytics-chart-pill">Attendance</span>
           </div>
           ${hasStudentAttData ? `
             <div class="analytics-canvas-wrap">
@@ -9484,7 +9486,6 @@ const pages = {
               <h4>CIE Internal Performance</h4>
               <p>Continuous internal evaluation scores posted by faculty</p>
             </div>
-            <span class="analytics-chart-pill">CIE Marks</span>
           </div>
           ${hasStudentMarksData ? `
             <div class="analytics-canvas-wrap">
@@ -9506,14 +9507,10 @@ const pages = {
           <h3>Academic Services &amp; Portal Modules</h3>
           <span class="panel-subtitle">Direct access to attendance, internal evaluations, curriculum, and notices</span>
         </div>
-        <span class="badge">Student Services</span>
       </div>
       <div class="academic-services-grid">
         <div class="service-card service-card-emerald" data-navigate="attendance" role="button" tabindex="0" aria-label="Attendance Ledger: Monitor lecture logs and 75% margin">
           <div class="service-card-body">
-            <div class="service-card-top">
-              <span class="service-pill">ATTENDANCE • 75% MARGIN</span>
-            </div>
             <h4 class="service-card-title">Attendance Ledger</h4>
             <p class="service-card-desc">Real-time attendance logs, subject tracking, and consecutive class calculations.</p>
             <div class="service-card-action">
@@ -9528,9 +9525,6 @@ const pages = {
 
         <div class="service-card service-card-violet" data-navigate="marks" role="button" tabindex="0" aria-label="Internal Evaluation: View continuous assessment and IA tests">
           <div class="service-card-body">
-            <div class="service-card-top">
-              <span class="service-pill">CIE • INTERNAL MARKS</span>
-            </div>
             <h4 class="service-card-title">Continuous Evaluation</h4>
             <p class="service-card-desc">Review 1st Internal, 2nd Internal, and Assignment assessment scores.</p>
             <div class="service-card-action">
@@ -9545,9 +9539,6 @@ const pages = {
 
         <div class="service-card service-card-rose" data-navigate="timetable" role="button" tabindex="0" aria-label="Weekly Timetable: Class schedule and daily lecture slots">
           <div class="service-card-body">
-            <div class="service-card-top">
-              <span class="service-pill">SCHEDULE • TIMETABLE</span>
-            </div>
             <h4 class="service-card-title">Class Schedule</h4>
             <p class="service-card-desc">Weekly lecture timetable, lab sessions, and classroom timings.</p>
             <div class="service-card-action">
@@ -9562,9 +9553,6 @@ const pages = {
 
         <div class="service-card service-card-teal" data-navigate="notes" role="button" tabindex="0" aria-label="Study Notes: Verified syllabus materials and PDFs">
           <div class="service-card-body">
-            <div class="service-card-top">
-              <span class="service-pill">MATERIALS • PDFS</span>
-            </div>
             <h4 class="service-card-title">Study Materials &amp; Notes</h4>
             <p class="service-card-desc">Subject study materials, lab manuals, and faculty notes repository.</p>
             <div class="service-card-action">
@@ -9579,9 +9567,6 @@ const pages = {
 
         <div class="service-card service-card-blue" data-navigate="subjects" role="button" tabindex="0" aria-label="Curriculum & Syllabus: 55 BCA subjects catalog and credits">
           <div class="service-card-body">
-            <div class="service-card-top">
-              <span class="service-pill">CURRICULUM • NEP 2020</span>
-            </div>
             <h4 class="service-card-title">Course Curriculum</h4>
             <p class="service-card-desc">Institutional syllabus outlines, subject credit allocations, and course units.</p>
             <div class="service-card-action">
@@ -9596,9 +9581,6 @@ const pages = {
 
         <div class="service-card service-card-cyan" data-navigate="notices" role="button" tabindex="0" aria-label="Notices: Institutional announcements and circulars">
           <div class="service-card-body">
-            <div class="service-card-top">
-              <span class="service-pill">CIRCULARS • NOTICES</span>
-            </div>
             <h4 class="service-card-title">College Notices</h4>
             <p class="service-card-desc">Official departmental announcements, university updates, and circulars.</p>
             <div class="service-card-action">
@@ -9618,7 +9600,6 @@ const pages = {
           <h3>Subject Overview</h3>
           <span class="panel-subtitle">Continuous internal evaluation &amp; verified course list</span>
         </div>
-        <span class="badge">BCA • NEP Curriculum</span>
       </div>
       <div class="subject-grid">${visibleSubjects.map(s => {
       const cie = computeCieMarkSummary(record.marks[s.id], s.id);
@@ -9744,7 +9725,6 @@ const pages = {
             <h3 style="display: flex; align-items: center; gap: 8px;">
               <span>${renderIcon("key-round", 18)}</span> Change Username, Password & Profile Info
             </h3>
-            <span class="badge" style="background: #EFF6FF; color: #102A56;">Credentials Manager</span>
           </div>
           <button type="button" id="closeStudentCredentialsBtn" class="secondary-btn" style="width: auto !important; margin: 0; padding: 6px 14px; font-size: 13px;">
             <span>✕ Close</span>
@@ -9926,7 +9906,6 @@ const pages = {
             <h3 style="display: flex; align-items: center; gap: 8px;">
               <span>${renderIcon("key-round", 18)}</span> Change Username, Password & Profile Info
             </h3>
-            <span class="badge" style="background: #EFF6FF; color: #102A56;">Credentials Manager</span>
           </div>
           <button type="button" id="closeFacultyCredentialsBtn" class="secondary-btn" style="width: auto !important; margin: 0; padding: 6px 14px; font-size: 13px;">
             <span>✕ Close</span>
@@ -10147,7 +10126,6 @@ const pages = {
           <h3 style="display: flex; align-items: center; gap: 8px;">
             <span>${renderIcon("key-round", 18)}</span> Change Username, Password & Profile Info
           </h3>
-          <span class="badge" style="background: #EFF6FF; color: #102A56;">Credentials Manager</span>
         </div>
         <button type="button" id="closeAdminCredentialsBtn" class="secondary-btn" style="width: auto !important; margin: 0; padding: 6px 14px; font-size: 13px;">
           <span>✕ Close</span>
@@ -10324,7 +10302,7 @@ const pages = {
         entry.division === attendanceFilterDivision &&
         entry.semester === attendanceFilterSemester &&
         (!entry.courseYear || entry.courseYear === attendanceFilterCourseYear) &&
-        (!activeOpsYear || !entry.academicYear || entry.academicYear === activeOpsYear)
+        (!activeOpsYear || !entry.academicYear || (typeof areAcademicYearsEqual === "function" ? areAcademicYearsEqual(entry.academicYear, activeOpsYear) : entry.academicYear === activeOpsYear))
       );
 
       // Sync activeAttendanceMap (defaults to unselected "")
@@ -10348,7 +10326,7 @@ const pages = {
       const subjectLogs = (ACADEMIC.dailyAttendance || [])
         .filter(entry => {
           if (!entry || entry.subject !== currentUser.subject) return false;
-          if (activeOpsYear && entry.academicYear && entry.academicYear !== activeOpsYear) return false;
+          if (activeOpsYear && entry.academicYear && !(typeof areAcademicYearsEqual === "function" ? areAcademicYearsEqual(entry.academicYear, activeOpsYear) : entry.academicYear === activeOpsYear)) return false;
           if (!isBothDivisions && entry.division && entry.division !== activeClassDivision) return false;
           if (facultySem && entry.semester && entry.semester !== facultySem) return false;
           return true;
@@ -10441,7 +10419,7 @@ const pages = {
               </div>
             </div>
 
-            <div style="grid-column: 1 / -1; display: flex; gap: 12px; align-items: center; margin-top: 6px;">
+            <div style="grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: 6px;">
               <button type="button" id="submitAttDetailsBtn" class="primary-btn" style="padding: 10px 22px; font-size: 14px;">
                 <span>${renderIcon("search", 16)} Fetch Attendance</span>
               </button>
@@ -10558,7 +10536,6 @@ const pages = {
           <div class="panel-head">
             <h3>Stored Daily Attendance Records (${escapeHtml(subjectObj ? subjectObj.name : "")})</h3>
             <div style="display:flex; gap:8px; align-items:center;">
-              <span class="badge">Subject Logs</span>
               ${historyRows ? `
                 <button type="button" id="deleteAllLogsBtn" class="badge badge-clear-all">
                   ${renderIcon("trash-2", 18)} Clear All
@@ -10604,7 +10581,7 @@ const pages = {
     (ACADEMIC.dailyAttendance || []).forEach(log => {
       if (!log || !log.records || typeof log.records !== "object") return;
       const logYear = String(log.academicYear || "").trim();
-      if (targetAttYear && logYear && logYear !== targetAttYear) return;
+      if (targetAttYear && logYear && !(typeof areAcademicYearsEqual === "function" ? areAcademicYearsEqual(logYear, targetAttYear) : logYear === targetAttYear)) return;
       if (targetAttSemNorm && log.semester && String(log.semester).trim().toLowerCase().replace(/[\s_-]+/g, "") !== targetAttSemNorm) return;
       const recKey = Object.keys(log.records).find(k => String(k).toLowerCase() === String(studentUser.username || "").toLowerCase());
       if (recKey && log.records[recKey] !== undefined) {
@@ -10693,7 +10670,6 @@ const pages = {
             <button type="button" class="ai-analysis-btn ai-analysis-btn-sm" data-action="open-ai-analysis" data-username="${encodeURIComponent(currentUser.username)}" data-analysis-type="attendance">
               <span>${renderIcon("bar-chart-3", 18)} AI Attendance Analysis</span>
             </button>
-            <span class="badge">Overall Progress</span>
           </div>
         </div>
 
@@ -10782,7 +10758,6 @@ const pages = {
       <section class="panel" style="margin-top:24px;">
         <div class="panel-head">
           <h3>My Daily Attendance Log</h3>
-          <span class="badge">Class History</span>
         </div>
         ${myLogRows ? `
           <div class="table-wrap">
@@ -10960,7 +10935,6 @@ const pages = {
               ` : `
                 <span class="badge" style="background:#e0f2fe; color:#0369a1; font-weight:700;">Division: ${escapeHtml(activeClassDivision)}</span>
               `}
-              <span class="badge">Faculty Table Entry</span>
             </div>
           </div>
 
@@ -11071,9 +11045,9 @@ const pages = {
         </div>
 
         <div class="marks-info-banner" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; padding:12px 18px; margin-bottom:18px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
-          <p style="margin:0; font-size:12.5px; color:#475569; display:flex; align-items:center; gap:6px;">
-            <span>${renderIcon("info", 16)}</span>
-            <strong>Continuous Internal Evaluation (CIE):</strong> Reflects verified classroom assessments and assignments. Semester-end university examinations are conducted separately as per Rani Channamma University schedules.
+          <p style="margin:0; font-size:12.5px; color:#475569; display:flex; align-items:flex-start; gap:8px;">
+            <span style="flex-shrink:0; margin-top:2px;">${renderIcon("info", 16)}</span>
+            <span><strong>Continuous Internal Evaluation (CIE):</strong> Reflects verified classroom assessments and assignments. Semester-end university examinations are conducted separately as per Rani Channamma University schedules.</span>
           </p>
           <span class="badge" style="background:#e0e7ff; color:#3730a3; font-weight:700;">Internal Assessment Only</span>
         </div>
@@ -11314,7 +11288,7 @@ const pages = {
       const activeNotesYear = getActiveOperationalAcademicYear();
       const facultyNotes = (ACADEMIC.notes || []).filter(n => {
         if (!n) return false;
-        if (activeNotesYear && n.academicYear && n.academicYear !== activeNotesYear) return false;
+        if (activeNotesYear && n.academicYear && !(typeof areAcademicYearsEqual === "function" ? areAcademicYearsEqual(n.academicYear, activeNotesYear) : n.academicYear === activeNotesYear)) return false;
         return n.uploadedBy === currentUser.username ||
           allFacultySubIds.includes(n.subject) ||
           n.subject === currentUser.subject;
@@ -11622,7 +11596,6 @@ const pages = {
         <div style="display:flex; align-items:center; gap:8px; min-width:0; max-width:100%;">
           <h3 style="margin:0; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
             Daily Timetable
-            <span class="badge" style="background:#eaf2ff; color:#1459d9; font-size:11px;">Dynamic Grid</span>
           </h3>
         </div>
         <div class="timetable-panel-header-controls" style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; white-space:nowrap;">
@@ -12352,7 +12325,7 @@ function facultyDashboard() {
   const notesCount = (ACADEMIC && Array.isArray(ACADEMIC.notes))
     ? ACADEMIC.notes.filter(n => {
         if (!n) return false;
-        if (activeDashYear && n.academicYear && n.academicYear !== activeDashYear) return false;
+        if (activeDashYear && n.academicYear && !(typeof areAcademicYearsEqual === "function" ? areAcademicYearsEqual(n.academicYear, activeDashYear) : n.academicYear === activeDashYear)) return false;
         return allFacultySubjects.some(s => s.id === n.subject) || n.uploadedBy === currentUser.username;
       }).length
     : 0;
@@ -12420,7 +12393,6 @@ function facultyDashboard() {
               <h4>Class Enrollment</h4>
               <p>Active students per assigned subject</p>
             </div>
-            <span class="analytics-chart-pill">Students</span>
           </div>
           <div class="analytics-canvas-wrap">
             <canvas id="facultyDashboardEnrollChart" aria-label="Faculty class enrollment bar chart" role="img"></canvas>
@@ -12432,7 +12404,6 @@ function facultyDashboard() {
               <h4>Assignments &amp; Study Notes</h4>
               <p>Published course materials per class</p>
             </div>
-            <span class="analytics-chart-pill">Content</span>
           </div>
           <div class="analytics-canvas-wrap">
             <canvas id="facultyDashboardResourcesChart" aria-label="Faculty assignments and notes bar chart" role="img"></canvas>
@@ -12540,7 +12511,7 @@ function facultyDashboard() {
         const isActive = s.id === activeSubjectId;
         const sEnrolled = getStudentsForSubject(s.id, sDiv);
         const sAssigns = (ACADEMIC && Array.isArray(ACADEMIC.assignments)) ? countDistinctAssignments(ACADEMIC.assignments, [s.id], activeDashYear) : 0;
-        const sNotes = (ACADEMIC && Array.isArray(ACADEMIC.notes)) ? ACADEMIC.notes.filter(n => n && n.subject === s.id && (!activeDashYear || !n.academicYear || n.academicYear === activeDashYear)).length : 0;
+        const sNotes = (ACADEMIC && Array.isArray(ACADEMIC.notes)) ? ACADEMIC.notes.filter(n => n && n.subject === s.id && (!activeDashYear || !n.academicYear || (typeof areAcademicYearsEqual === "function" ? areAcademicYearsEqual(n.academicYear, activeDashYear) : n.academicYear === activeDashYear))).length : 0;
         return `
           <div class="class-card-item ${isActive ? 'active-class active-class-card' : ''}" style="background:${isActive ? '#f0fdf4' : '#ffffff'}; border:2px solid ${isActive ? '#22c55e' : '#e2e8f0'}; border-radius:16px; padding:16px; box-shadow:0 2px 5px rgba(0,0,0,0.04); display:flex; flex-direction:column; justify-content:space-between; position:relative;">
             ${isActive ? `<span style="position:absolute; top:12px; right:12px; background:#22c55e; color:white; font-size:10px; font-weight:800; padding:2px 8px; border-radius:12px; text-transform:uppercase; letter-spacing:0.3px;">Active Now</span>` : ''}
@@ -12664,7 +12635,6 @@ function facultyDashboard() {
     <div class="panel-head">
       <div>
         <h3>${renderIcon("user", 17)} Faculty Information</h3>
-        <span class="badge">Faculty Account</span>
       </div>
       <button type="button" id="openFacultyEditProfileBtn" data-action="open-faculty-edit-profile" class="primary-btn profile-edit-btn" style="width: auto !important; margin: 0; padding: 6px 14px; cursor:pointer;">
         <span>${renderIcon("pen-square", 18)} Edit Details</span>
@@ -12753,7 +12723,6 @@ function adminDashboard() {
         <h3>${renderIcon("zap", 18)} Quick Operations</h3>
         <span class="panel-subtitle">Administrative Command Console &amp; Direct Shortcuts</span>
       </div>
-      <span class="badge">System Actions</span>
     </div>
     <div class="admin-quick-actions-bar">
       <button type="button" class="admin-quick-btn admin-quick-blue" data-navigate="divisions">
@@ -12838,7 +12807,6 @@ function adminDashboard() {
             <h4>Students by Semester</h4>
             <p>Active &amp; registered accounts</p>
           </div>
-          <span class="analytics-chart-pill">Enrollment</span>
         </div>
         ${USERS.student.length > 0 ? `
           <div class="analytics-canvas-wrap">
@@ -12858,7 +12826,6 @@ function adminDashboard() {
             <h4>Subjects by Semester</h4>
             <p>Theory vs laboratory split</p>
           </div>
-          <span class="analytics-chart-pill">Curriculum</span>
         </div>
         <div class="analytics-canvas-wrap">
           <canvas id="adminDashboardSubjectsChart" aria-label="Subjects by semester theory vs lab chart" role="img"></canvas>
@@ -12870,7 +12837,6 @@ function adminDashboard() {
             <h4>Division Distribution</h4>
             <p>Students across configured divisions</p>
           </div>
-          <span class="analytics-chart-pill">Divisions</span>
         </div>
         ${USERS.student.length > 0 ? `
           <div class="analytics-canvas-wrap">
@@ -13026,7 +12992,6 @@ function adminSubjects() {
     <div class="subjects-page-container">
       <div class="subjects-header-banner">
         <div class="banner-content">
-          <span class="banner-eyebrow">ADMINISTRATION CONTROL</span>
           <h2>Semester-wise Subjects Management</h2>
           <p>Configure curriculum, core courses, language electives, and practical laboratory subjects across all 6 semesters.</p>
         </div>
@@ -13630,7 +13595,7 @@ document.addEventListener("click", e => {
           if (!a) return false;
           const matchSub = facSub && String(a.subject || "").trim().toLowerCase() === facSub;
           if (!matchSub) return true;
-          if (activeYear && a.academicYear && String(a.academicYear).trim() !== activeYear) return true;
+          if (activeYear && a.academicYear && !(typeof areAcademicYearsEqual === "function" ? areAcademicYearsEqual(a.academicYear, activeYear) : String(a.academicYear).trim() === activeYear)) return true;
           const owner = String(a.facultyUsername || a.authorUsername || a.createdBy || "").trim().toLowerCase();
           if (owner && owner !== facUsernameLower) return true;
           if (assignmentFilterDivision && assignmentFilterDivision !== "All Divisions") {
@@ -14633,7 +14598,7 @@ function adminAcademicYears() {
       <section class="panel" style="margin-top: 20px; border-left: 4px solid #10b981; background: linear-gradient(180deg, #f0fdf4 0%, #ffffff 60%);">
         <div class="panel-head" style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; margin-bottom: 14px;">
           <div>
-            <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 4px;">
+            <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 4px;">
               <h3 style="font-size: 18px; font-weight: 800; color: #065f46; margin: 0;">${escapeHtml(activeYear.title || `Academic Year ${activeYear.yearCode}`)}</h3>
               <span class="badge" style="background:#dcfce7; color:#15803d; font-weight:700; border:1px solid #86efac;">
                 <span style="display:inline-block; width:7px; height:7px; border-radius:50%; background:#16a34a; margin-right:5px; box-shadow:0 0 0 2px rgba(22,163,74,0.3);"></span>CURRENT OPERATING YEAR
@@ -14671,7 +14636,7 @@ function adminAcademicYears() {
       <section class="panel" style="margin-top: 20px; border-left: 4px solid #f59e0b; background: linear-gradient(180deg, #fffbeb 0%, #ffffff 60%);">
         <div class="panel-head" style="display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px;">
           <div>
-            <div style="display: flex; align-items: center; gap: 10px; margin-bottom: 4px;">
+            <div style="display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 4px;">
               <h3 style="font-size: 18px; font-weight: 800; color: #92400e; margin: 0;">No Active Academic Cycle</h3>
               <span class="badge" style="background:#fef3c7; color:#b45309; font-weight:700; border:1px solid #fde68a;">AWAITING ACTIVATION</span>
             </div>
@@ -14691,7 +14656,6 @@ function adminAcademicYears() {
       <div class="panel-head" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 16px;">
         <div>
           <h3>All Institutional Academic Cycles</h3>
-          <span class="badge" style="background:#eff6ff; color:#1e40af; border:1px solid #bfdbfe;">NEP Curriculum Catalog</span>
         </div>
         <div style="font-size: 13px; color: #64748b;">
           Total Years: <strong>${years.length}</strong>

@@ -77,10 +77,16 @@ async function runTestSuite() {
   } catch (e) { fail("3. ensureBaselineYears safe no-op verification", e); }
 
   try {
-    // 4. Verify AcademicYear.syncIndexes() remains intact in initDatabase()
+    // 4. Verify initDatabase() uses non-destructive CRITICAL_INDEX_MODELS + verifyDatabaseIndexesReadOnly() (no syncIndexes)
     const initDbMatch = serverCode.match(/async function initDatabase\(\)[\s\S]*?\n\}/);
-    assert(initDbMatch[0].includes("AcademicYear.syncIndexes()"), "AcademicYear.syncIndexes() must be preserved");
-    pass("4. server.js preserves AcademicYear.syncIndexes() for index integrity without seeding records");
+    assert(initDbMatch, "initDatabase function must exist in server.js");
+    const initSrc = initDbMatch[0];
+    assert(!initSrc.includes(".syncIndexes("), "initDatabase() must NOT call destructive syncIndexes()");
+    assert(!initSrc.includes(".dropIndex("), "initDatabase() must NOT drop indexes during initialization");
+    assert(initSrc.includes("CRITICAL_INDEX_MODELS"), "initDatabase() must reference CRITICAL_INDEX_MODELS");
+    assert(initSrc.includes("verifyDatabaseIndexesReadOnly()"), "initDatabase() must call verifyDatabaseIndexesReadOnly()");
+    assert(initSrc.includes("if (!disableAutoIndex") && initSrc.includes("target.model.init()"), "initDatabase() must run non-destructive model.init() only when autoIndex is enabled");
+    pass("4. server.js uses non-destructive CRITICAL_INDEX_MODELS + verifyDatabaseIndexesReadOnly() without syncIndexes() or seeding");
   } catch (e) { fail("4. AcademicYear index sync preservation", e); }
 
   // =========================================================================
@@ -337,14 +343,17 @@ async function runTestSuite() {
   } catch (e) { fail("18. AcademicYear non-duplicate status index verification", e); }
 
   try {
-    // 19. Verify initDatabase() syncs critical model indexes, public status routes redact internals, and admin diagnostics exposes telemetry
+    // 19. Verify initDatabase() uses non-destructive index architecture, public status routes redact internals, and admin diagnostics exposes telemetry
     const initDbMatch = serverCode.match(/async function initDatabase\(\)[\s\S]*?\n\}/);
     assert(initDbMatch, "initDatabase function must exist");
     const initSrc = initDbMatch[0];
-    assert(initSrc.includes("Attendance.syncIndexes()"), "initDatabase must sync Attendance indexes");
-    assert(initSrc.includes("AcademicYear.syncIndexes()"), "initDatabase must sync AcademicYear indexes");
-    assert(initSrc.includes("Timetable.syncIndexes()"), "initDatabase must sync Timetable indexes");
-    assert(initSrc.includes("Mark.syncIndexes()"), "initDatabase must sync Mark indexes");
+    assert(!initSrc.includes(".syncIndexes("), "initDatabase must NOT call syncIndexes()");
+    assert(!initSrc.includes(".dropIndex("), "initDatabase must NOT call dropIndex()");
+    assert(initSrc.includes("CRITICAL_INDEX_MODELS"), "initDatabase must verify CRITICAL_INDEX_MODELS");
+    assert(initSrc.includes("verifyDatabaseIndexesReadOnly()"), "initDatabase must run read-only index verification");
+    assert(initSrc.includes("const disableAutoIndex = isProdEnv || process.env.CAMPUSSPHERE_DISABLE_AUTO_INDEX === \"1\""), "initDatabase must disable autoIndex in production");
+    assert(initSrc.includes("target.model.init()"), "initDatabase must support non-destructive model.init() in non-production");
+    assert(serverCode.includes("CRITICAL_INDEX_MODELS") && serverCode.includes("Attendance") && serverCode.includes("AcademicYear") && serverCode.includes("Timetable") && serverCode.includes("Mark"), "CRITICAL_INDEX_MODELS must include Attendance, AcademicYear, Timetable, and Mark");
     assert(initSrc.includes('databaseInitStatus = "failed"'), "initDatabase must transition to failed state on errors");
 
     const statusHandlerMatch = serverCode.match(/app\.get\("\/api\/status"[\s\S]*?\n\}\);/);

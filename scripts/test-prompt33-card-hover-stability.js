@@ -146,7 +146,7 @@ async function runTests() {
     });
 
     const port = 3996;
-    await new Promise(resolve => server.listen(port, resolve));
+    await new Promise(resolve => server.listen(port, '127.0.0.1', resolve));
 
     const tmpDataDir = path.join(os.tmpdir(), 'cs_p33_' + Date.now());
     const browserProc = spawn(chromePath, [
@@ -155,7 +155,7 @@ async function runTests() {
       '--no-sandbox',
       '--disable-gpu',
       `--user-data-dir=${tmpDataDir}`,
-      `http://localhost:${port}/`
+      'about:blank'
     ]);
 
     let versionOk = false;
@@ -193,6 +193,20 @@ async function runTests() {
         if (data.method === 'Runtime.consoleAPICalled' && data.params?.type === 'error') {
           consoleErrors.push(data.params.args.map(a => a.value || a.description).join(' '));
         }
+        if (data.method === 'Fetch.requestPaused') {
+          const reqId = data.params.requestId;
+          const isCss = data.params.resourceType === 'Stylesheet';
+          ws.send(JSON.stringify({
+            id: msgId++,
+            method: 'Fetch.fulfillRequest',
+            params: {
+              requestId: reqId,
+              responseCode: 200,
+              responseHeaders: [{ name: 'Content-Type', value: isCss ? 'text/css' : 'font/woff2' }],
+              body: ''
+            }
+          }));
+        }
       };
 
       function send(method, params = {}) {
@@ -206,20 +220,46 @@ async function runTests() {
       await send('Page.enable');
       await send('DOM.enable');
       await send('Runtime.enable');
+      await send('Fetch.enable', {
+        patterns: [
+          { urlPattern: '*fonts.googleapis.com*' },
+          { urlPattern: '*fonts.gstatic.com*' }
+        ]
+      });
       await send('Emulation.setDeviceMetricsOverride', {
         width: 1280,
         height: 900,
         deviceScaleFactor: 1,
         mobile: false
       });
+      await send('Page.navigate', { url: `http://127.0.0.1:${port}/` });
 
-      for (let i = 0; i < 40; i++) {
+      let pageReady = false;
+      let lastReadyState = null;
+      for (let i = 0; i < 120; i++) {
         const readyRes = await send('Runtime.evaluate', {
-          expression: `document.readyState === 'complete' && typeof USERS !== 'undefined' && typeof openPortal === 'function' && typeof navigate === 'function'`,
+          expression: `(() => ({
+            readyState: document.readyState,
+            hasStyle: Array.from(document.querySelectorAll('link[rel="stylesheet"]')).some(l => (l.getAttribute('href') || '').includes('style.css') && Boolean(l.sheet)),
+            hasUsers: typeof USERS !== 'undefined',
+            hasCurrentUser: typeof currentUser !== 'undefined',
+            hasOpenPortal: typeof openPortal === 'function',
+            hasNavigate: typeof navigate === 'function'
+          }))()`,
           returnByValue: true
         });
-        if (readyRes?.result?.result?.value === true) break;
+        const state = readyRes?.result?.result?.value;
+        lastReadyState = state;
+        const globalsReady = Boolean(state && state.hasUsers && state.hasCurrentUser && state.hasOpenPortal && state.hasNavigate);
+        if (globalsReady && (state.readyState === 'complete' || (i >= 40 && state.hasStyle))) {
+          pageReady = true;
+          break;
+        }
         await new Promise(r => setTimeout(r, 150));
+      }
+
+      if (!pageReady) {
+        throw new Error(`Timed out waiting for app initialization in Chrome CDP: ${JSON.stringify(lastReadyState)}`);
       }
 
       // 1. Admin Faculty Management In-Browser Tests
@@ -334,7 +374,7 @@ async function runTests() {
       }
 
       // 2. Student Dashboard Cards In-Browser Tests
-      await send('Runtime.evaluate', {
+      const studentNavRes = await send('Runtime.evaluate', {
         expression: `
           (async () => {
             currentUser = ${JSON.stringify(usersData.find(x => x.role === "student"))};
@@ -346,6 +386,9 @@ async function runTests() {
         `,
         awaitPromise: true
       });
+      if (studentNavRes?.result?.exceptionDetails) {
+        consoleErrors.push(studentNavRes.result.exceptionDetails.exception?.description || studentNavRes.result.exceptionDetails.text);
+      }
       await new Promise(r => setTimeout(r, 400));
 
       const studentCardsRes = await send('Runtime.evaluate', {
@@ -429,6 +472,7 @@ async function runTests() {
         }
         try { browserProc.kill(); } catch (_) {}
         try { server.close(); } catch (_) {}
+        try { fs.rmSync(tmpDataDir, { recursive: true, force: true }); } catch (_) {}
       }
     }
   }

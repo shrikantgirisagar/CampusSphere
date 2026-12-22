@@ -362,6 +362,145 @@ async function runSuite() {
   }
 
   // --------------------------------------------------------------------------
+  // TEST GROUP 6: Production MongoDB URI Validation
+  // --------------------------------------------------------------------------
+  console.log("\n--- Group 6: Production MongoDB URI Validation ---");
+
+  const validateMongoConfig = app.validateMongoConfig;
+  const validateCorsConfig = app.validateCorsConfig;
+  const validateStartupConfig = app.validateStartupConfig;
+  const prodStrongSecret = "prod_super_strong_secret_key_campussphere_2026_secure_random_entropy_998877";
+  const prodValidMongo = "mongodb+srv://placeholder.invalid/CampusSphereProd";
+  const prodValidCors = "https://campussphere.example.invalid";
+
+  try {
+    const r = validateMongoConfig({ NODE_ENV: "production" });
+    assert.strictEqual(r.valid, false);
+    report("Production rejects missing MONGODB_URI without localhost fallback", true);
+  } catch (e) { report("Production rejects missing MONGODB_URI without localhost fallback", false, e); }
+
+  try {
+    const r = validateMongoConfig({ NODE_ENV: "production", MONGODB_URI: "   " });
+    assert.strictEqual(r.valid, false);
+    report("Production rejects blank MONGODB_URI", true);
+  } catch (e) { report("Production rejects blank MONGODB_URI", false, e); }
+
+  try {
+    const r = validateMongoConfig({ NODE_ENV: "production", MONGODB_URI: "mongodb://127.0.0.1:27017/CampusSphere" });
+    assert.strictEqual(r.valid, false);
+    const r2 = validateMongoConfig({ NODE_ENV: "production", MONGODB_URI: "mongodb://localhost:27017/CampusSphere" });
+    assert.strictEqual(r2.valid, false);
+    report("Production rejects localhost/loopback MONGODB_URI", true);
+  } catch (e) { report("Production rejects localhost/loopback MONGODB_URI", false, e); }
+
+  try {
+    const secretUri = "mongodb+srv://dbuser:do_not_leak_pw@cluster.example.invalid/CampusSphereProd";
+    const r = validateMongoConfig({ NODE_ENV: "production", MONGODB_URI: secretUri });
+    assert.strictEqual(r.valid, true);
+    assert(!String(r.host || "").includes("do_not_leak_pw"));
+    assert(!String(r.host || "").includes("dbuser"));
+    const startup = validateStartupConfig({ NODE_ENV: "production", SESSION_SECRET: prodStrongSecret, MONGODB_URI: secretUri, CORS_ORIGINS: prodValidCors }, { silent: true });
+    assert.strictEqual(startup.valid, true);
+    assert(!JSON.stringify(startup.summary).includes("do_not_leak_pw"));
+    report("Production accepts valid MONGODB_URI without exposing URI or credentials", true);
+  } catch (e) { report("Production accepts valid MONGODB_URI without exposing URI or credentials", false, e); }
+
+  try {
+    const r = validateMongoConfig({ NODE_ENV: "development" });
+    assert.strictEqual(r.valid, true);
+    assert.strictEqual(r.isFallback, true);
+    report("Development MONGODB_URI fallback remains compatible", true);
+  } catch (e) { report("Development MONGODB_URI fallback remains compatible", false, e); }
+
+  try {
+    const r = validateMongoConfig({ NODE_ENV: "test", MONGODB_URI: "mongodb://127.0.0.1:27017/Isolated_Unit_test" });
+    assert.strictEqual(r.valid, true);
+    report("Test mode accepts explicit isolated local test MONGODB_URI", true);
+  } catch (e) { report("Test mode accepts explicit isolated local test MONGODB_URI", false, e); }
+
+  // --------------------------------------------------------------------------
+  // TEST GROUP 7: Production CORS Origins Validation
+  // --------------------------------------------------------------------------
+  console.log("\n--- Group 7: Production CORS Origins Validation ---");
+
+  try {
+    assert.strictEqual(validateCorsConfig({ NODE_ENV: "production" }).valid, false);
+    assert.strictEqual(validateCorsConfig({ NODE_ENV: "production", CORS_ORIGINS: "   " }).valid, false);
+    assert.strictEqual(validateCorsConfig({ NODE_ENV: "production", CORS_ORIGINS: " , , " }).valid, false);
+    report("Production rejects missing or blank CORS_ORIGINS without localhost fallback", true);
+  } catch (e) { report("Production rejects missing or blank CORS_ORIGINS without localhost fallback", false, e); }
+
+  try {
+    assert.strictEqual(validateCorsConfig({ NODE_ENV: "production", CORS_ORIGINS: "*" }).valid, false);
+    assert.strictEqual(validateCorsConfig({ NODE_ENV: "production", CORS_ORIGINS: "null" }).valid, false);
+    assert.strictEqual(validateCorsConfig({ NODE_ENV: "production", CORS_ORIGINS: "http://localhost:3000" }).valid, false);
+    assert.strictEqual(validateCorsConfig({ NODE_ENV: "production", CORS_ORIGINS: "not-a-url" }).valid, false);
+    assert.strictEqual(validateCorsConfig({ NODE_ENV: "production", CORS_ORIGINS: "ftp://example.invalid" }).valid, false);
+    report("Production rejects wildcard, null, localhost, and invalid CORS_ORIGINS", true);
+  } catch (e) { report("Production rejects wildcard, null, localhost, and invalid CORS_ORIGINS", false, e); }
+
+  try {
+    const r = validateCorsConfig({ NODE_ENV: "production", CORS_ORIGINS: "https://portal.example.invalid, https://admin.example.invalid" });
+    assert.strictEqual(r.valid, true);
+    assert.deepStrictEqual(r.origins, ["https://portal.example.invalid", "https://admin.example.invalid"]);
+    report("Production accepts valid comma-separated CORS_ORIGINS", true);
+  } catch (e) { report("Production accepts valid comma-separated CORS_ORIGINS", false, e); }
+
+  // --------------------------------------------------------------------------
+  // TEST GROUP 8: Subprocess Prod Startup Rejects Missing Mongo/CORS & Test Sync Guard
+  // --------------------------------------------------------------------------
+  console.log("\n--- Group 8: Startup Rejections & Test Sync Isolation ---");
+
+  try {
+    execSync(`node -e "process.env.NODE_ENV='production'; process.env.CAMPUSSPHERE_SKIP_STARTUP='1'; process.env.SESSION_SECRET='${prodStrongSecret}'; process.env.CORS_ORIGINS='${prodValidCors}'; delete process.env.MONGODB_URI; require('./server.js');"`, {
+      cwd: path.resolve(__dirname, ".."), stdio: "pipe", timeout: 5000
+    });
+    report("Production subprocess without MONGODB_URI exits non-zero", false, new Error("Unexpectedly succeeded"));
+  } catch (err) {
+    const combined = (err.stdout?.toString() || "") + (err.stderr?.toString() || "");
+    assert(err.status !== 0 && combined.includes("[FATAL]") && combined.includes("MONGODB_URI"));
+    report("Production subprocess without MONGODB_URI exits code 1 with [FATAL]", true);
+  }
+
+  try {
+    execSync(`node -e "process.env.NODE_ENV='production'; process.env.CAMPUSSPHERE_SKIP_STARTUP='1'; process.env.SESSION_SECRET='${prodStrongSecret}'; process.env.MONGODB_URI='${prodValidMongo}'; delete process.env.CORS_ORIGINS; require('./server.js');"`, {
+      cwd: path.resolve(__dirname, ".."), stdio: "pipe", timeout: 5000
+    });
+    report("Production subprocess without CORS_ORIGINS exits non-zero", false, new Error("Unexpectedly succeeded"));
+  } catch (err) {
+    const combined = (err.stdout?.toString() || "") + (err.stderr?.toString() || "");
+    assert(err.status !== 0 && combined.includes("[FATAL]") && combined.includes("CORS_ORIGINS"));
+    report("Production subprocess without CORS_ORIGINS exits code 1 with [FATAL]", true);
+  }
+
+  try {
+    const fileSyncService = require("../services/fileSyncService");
+    const origSkip = process.env.CAMPUSSPHERE_SKIP_STARTUP;
+    const origDir = process.env.CAMPUSSPHERE_TEST_DATA_DIR;
+    process.env.CAMPUSSPHERE_SKIP_STARTUP = "1";
+    delete process.env.CAMPUSSPHERE_TEST_DATA_DIR;
+    const beforeMtime = fs.existsSync(path.resolve(__dirname, "../data/sanitized/database.json"))
+      ? fs.statSync(path.resolve(__dirname, "../data/sanitized/database.json")).mtimeMs
+      : 0;
+    await fileSyncService.syncFromMongoToFiles();
+    fileSyncService.triggerSync(0);
+    await new Promise(r => setTimeout(r, 80));
+    const afterMtime = fs.existsSync(path.resolve(__dirname, "../data/sanitized/database.json"))
+      ? fs.statSync(path.resolve(__dirname, "../data/sanitized/database.json")).mtimeMs
+      : 0;
+    if (origSkip === undefined) delete process.env.CAMPUSSPHERE_SKIP_STARTUP; else process.env.CAMPUSSPHERE_SKIP_STARTUP = origSkip;
+    if (origDir !== undefined) process.env.CAMPUSSPHERE_TEST_DATA_DIR = origDir;
+    assert.strictEqual(beforeMtime, afterMtime, "fileSyncService must not touch data/sanitized/database.json in test mode");
+    report("fileSyncService syncFromMongoToFiles & triggerSync no-op in test mode without isolated dir", true);
+  } catch (e) { report("fileSyncService syncFromMongoToFiles & triggerSync no-op in test mode without isolated dir", false, e); }
+
+  try {
+    const serverSrc = fs.readFileSync(path.resolve(__dirname, "../server.js"), "utf8");
+    assert(serverSrc.includes("if (!NO_RUNTIME_SIDE_EFFECTS && !IS_TEST_MODE)"), "server.js must skip dotenv.config() in test/skip-startup mode");
+    report("server.js skips dotenv.config() in test and CAMPUSSPHERE_SKIP_STARTUP modes", true);
+  } catch (e) { report("server.js skips dotenv.config() in test and CAMPUSSPHERE_SKIP_STARTUP modes", false, e); }
+
+  // --------------------------------------------------------------------------
   // Summary
   // --------------------------------------------------------------------------
   console.log("\n======================================================================");

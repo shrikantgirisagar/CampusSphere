@@ -9,7 +9,7 @@ const AcademicYear = require("../models/AcademicYear");
 const AcademicStore = require("../models/AcademicStore");
 const StudentLifecycleLedger = require("../models/StudentLifecycleLedger");
 const academicYearService = require("./academicYearService");
-const { stripHtmlTags } = require("../public/js/utils");
+const { stripHtmlTags, areAcademicYearsEqual, getAcademicYearQueryVariants } = require("../public/js/utils");
 
 const DEFAULT_YEAR_DIVISIONS = Object.freeze({
   "1st Year": ["Div A", "Div B"],
@@ -140,7 +140,10 @@ function compareStudentPlacement(userDoc) {
   const differences = [];
   const fields = ["courseYear", "semester", "division", "academicYear"];
   for (const field of fields) {
-    if (editablePlacement[field] !== officialPlacement[field]) {
+    const isSame = field === "academicYear" && editablePlacement[field] && officialPlacement[field]
+      ? areAcademicYearsEqual(editablePlacement[field], officialPlacement[field])
+      : editablePlacement[field] === officialPlacement[field];
+    if (!isSame) {
       differences.push({
         field,
         editableValue: editablePlacement[field],
@@ -250,7 +253,10 @@ async function validatePlacementCandidate(candidate, session = null) {
       message: "Official placement requires a valid dynamic academic year."
     };
   }
-  const yearQuery = AcademicYear.findOne({ yearCode: clean.academicYear }).lean();
+  const yearVariants = getAcademicYearQueryVariants(clean.academicYear);
+  const yearQuery = AcademicYear.findOne(
+    yearVariants.length > 0 ? { yearCode: { $in: yearVariants } } : { yearCode: clean.academicYear }
+  ).lean();
   if (session) yearQuery.session(session);
   const yearDoc = await yearQuery.exec();
   if (!yearDoc || yearDoc.status === "archived") {

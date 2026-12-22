@@ -14,7 +14,7 @@ const ProgressionBatch = require("../models/ProgressionBatch");
 const StudentLifecycleLedger = require("../models/StudentLifecycleLedger");
 const academicYearService = require("./academicYearService");
 const placementService = require("./placementService");
-const { stripHtmlTags } = require("../public/js/utils");
+const { stripHtmlTags, areAcademicYearsEqual, getAcademicYearQueryVariants } = require("../public/js/utils");
 
 const MAX_BATCH_STORED_ITEMS = 1000;
 
@@ -140,7 +140,10 @@ async function resolveSemesterTransitionForPlacement(officialPlacement, options 
     };
   }
 
-  const sourceYearQuery = AcademicYear.findOne({ yearCode: clean.academicYear }).lean();
+  const sourceVariants = getAcademicYearQueryVariants(clean.academicYear);
+  const sourceYearQuery = AcademicYear.findOne(
+    sourceVariants.length > 0 ? { yearCode: { $in: sourceVariants } } : { yearCode: clean.academicYear }
+  ).lean();
   if (session) sourceYearQuery.session(session);
   const sourceYearDoc = await sourceYearQuery.exec();
   if (!sourceYearDoc || sourceYearDoc.status === "archived") {
@@ -176,7 +179,10 @@ async function resolveSemesterTransitionForPlacement(officialPlacement, options 
   const targetYearDoc = activeYears[0];
 
   if (explicitTargetAcademicYear) {
-    const expQuery = AcademicYear.findOne({ yearCode: explicitTargetAcademicYear }).lean();
+    const expVariants = getAcademicYearQueryVariants(explicitTargetAcademicYear);
+    const expQuery = AcademicYear.findOne(
+      expVariants.length > 0 ? { yearCode: { $in: expVariants } } : { yearCode: explicitTargetAcademicYear }
+    ).lean();
     if (session) expQuery.session(session);
     const expDoc = await expQuery.exec();
     if (!expDoc) {
@@ -187,7 +193,7 @@ async function resolveSemesterTransitionForPlacement(officialPlacement, options 
         message: `Specified target academic year '${explicitTargetAcademicYear}' does not exist.`
       };
     }
-    if (expDoc.status !== "active" || expDoc.yearCode !== targetYearDoc.yearCode) {
+    if (expDoc.status !== "active" || !areAcademicYearsEqual(expDoc.yearCode, targetYearDoc.yearCode)) {
       return {
         valid: false,
         status: 409,
@@ -209,7 +215,7 @@ async function resolveSemesterTransitionForPlacement(officialPlacement, options 
   }
 
   if (transition.isYearPromotion) {
-    if (targetYearDoc.yearCode === sourceYearDoc.yearCode || targetStartMs <= sourceStartMs) {
+    if (areAcademicYearsEqual(targetYearDoc.yearCode, sourceYearDoc.yearCode) || targetStartMs <= sourceStartMs) {
       return {
         valid: false,
         status: 409,
@@ -538,7 +544,7 @@ async function evaluateRequestForBatch(reqDoc, userDoc, explicitTargetAcademicYe
     official.courseYear !== reqDoc.currentCourseYear ||
     official.semester !== reqDoc.currentSemester ||
     official.division !== reqDoc.currentDivision ||
-    official.academicYear !== reqDoc.currentAcademicYear
+    !areAcademicYearsEqual(official.academicYear, reqDoc.currentAcademicYear)
   ) {
     return {
       eligible: false,

@@ -23,6 +23,9 @@
       window.validateStudentBcaPlacement = window.validateStudentBcaPlacement || utils.validateStudentBcaPlacement;
       window.getAcademicYearForSemester = window.getAcademicYearForSemester || utils.getAcademicYearForSemester;
       window.getAcademicYearForCourseYear = window.getAcademicYearForCourseYear || utils.getAcademicYearForCourseYear;
+      window.normalizeAcademicYear = window.normalizeAcademicYear || utils.normalizeAcademicYear;
+      window.areAcademicYearsEqual = window.areAcademicYearsEqual || utils.areAcademicYearsEqual;
+      window.getAcademicYearQueryVariants = window.getAcademicYearQueryVariants || utils.getAcademicYearQueryVariants;
     }
   }
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
@@ -190,6 +193,46 @@
     return null;
   }
 
+  const ACADEMIC_YEAR_UNICODE_DASHES_RE = /[\u2010-\u2015\u2212\uFE58\uFE63\uFF0D]/g;
+  const ACADEMIC_YEAR_STRUCTURE_RE = /^(\d{4})\s*-\s*(\d{2}|\d{4})$/;
+
+  function normalizeAcademicYear(rawYear) {
+    if (typeof rawYear !== "string") return null;
+    const compat = rawYear.normalize("NFKC").trim();
+    if (!compat || /[<>$]/.test(compat)) return null;
+    const asciiDashed = compat.replace(ACADEMIC_YEAR_UNICODE_DASHES_RE, "-");
+    const match = asciiDashed.match(ACADEMIC_YEAR_STRUCTURE_RE);
+    if (!match) return null;
+
+    const startYear = parseInt(match[1], 10);
+    if (startYear < 1900 || startYear > 2200) return null;
+
+    const endPart = match[2];
+    const endYear = endPart.length === 4
+      ? parseInt(endPart, 10)
+      : ((startYear % 100 === 99 && parseInt(endPart, 10) === 0)
+        ? (Math.floor(startYear / 100) + 1) * 100
+        : Math.floor(startYear / 100) * 100 + parseInt(endPart, 10));
+
+    if (endYear !== startYear + 1) return null;
+
+    const endShort = String(endYear % 100).padStart(2, "0");
+    return `${startYear}-${endShort}`;
+  }
+
+  function areAcademicYearsEqual(yearA, yearB) {
+    const normA = normalizeAcademicYear(yearA);
+    const normB = normalizeAcademicYear(yearB);
+    return Boolean(normA && normB && normA === normB);
+  }
+
+  function getAcademicYearQueryVariants(rawYear) {
+    const canonical = normalizeAcademicYear(rawYear);
+    if (!canonical) return [];
+    const enDash = canonical.replace("-", "\u2013");
+    return canonical === enDash ? [canonical] : [canonical, enDash];
+  }
+
   function getAcademicYearForSemester(sem) {
     // A semester number alone does not determine an academic year (Phase 8 Section 3.3.3.3)
     return (typeof window !== "undefined" && window.activeInstitutionalAcademicYear) ? window.activeInstitutionalAcademicYear : null;
@@ -210,6 +253,9 @@
     isValidEmailAddress,
     getCourseYearForSemester,
     validateStudentBcaPlacement,
+    normalizeAcademicYear,
+    areAcademicYearsEqual,
+    getAcademicYearQueryVariants,
     getAcademicYearForSemester,
     getAcademicYearForCourseYear
   };

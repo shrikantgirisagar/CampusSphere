@@ -186,6 +186,117 @@ runTest('Today\'s schedule cards feature direct "Take Attendance" shortcut', () 
   assert(styleContent.includes('.faculty-today-card'), 'Missing .faculty-today-card in style.css');
 });
 
+// --- GROUP 7: Centralized Academic-Year Unicode Normalization & Legacy Auth ---
+console.log('\n--- GROUP 7: Academic-Year Unicode Normalization & Legacy Auth ---');
+
+const {
+  normalizeAcademicYear,
+  areAcademicYearsEqual,
+  getAcademicYearQueryVariants
+} = require('../public/js/utils');
+
+runTest('normalizeAcademicYear handles Unicode dash variants, compatibility chars, whitespace, and YYYY-YYYY', () => {
+  assert.strictEqual(normalizeAcademicYear('2026-27'), '2026-27');
+  assert.strictEqual(normalizeAcademicYear('2026\u201327'), '2026-27'); // en dash
+  assert.strictEqual(normalizeAcademicYear('2026\u201427'), '2026-27'); // em dash
+  assert.strictEqual(normalizeAcademicYear('2026\u201027'), '2026-27'); // hyphen
+  assert.strictEqual(normalizeAcademicYear('2026\u201127'), '2026-27'); // non-breaking hyphen
+  assert.strictEqual(normalizeAcademicYear('2026\u201227'), '2026-27'); // figure dash
+  assert.strictEqual(normalizeAcademicYear('2026\u201527'), '2026-27'); // horizontal bar
+  assert.strictEqual(normalizeAcademicYear('2026\u221227'), '2026-27'); // minus sign
+  assert.strictEqual(normalizeAcademicYear('2026\uFE5827'), '2026-27'); // small em dash
+  assert.strictEqual(normalizeAcademicYear('2026\uFF0D27'), '2026-27'); // fullwidth hyphen-minus
+  assert.strictEqual(normalizeAcademicYear('  2026\u201327  '), '2026-27');
+  assert.strictEqual(normalizeAcademicYear('2026 - 27'), '2026-27');
+  assert.strictEqual(normalizeAcademicYear('2026-2027'), '2026-27');
+  assert.strictEqual(normalizeAcademicYear('2026\u20132027'), '2026-27');
+  assert.strictEqual(normalizeAcademicYear('\uFF12\uFF10\uFF12\uFF16\uFF0D\uFF12\uFF17'), '2026-27'); // NFKC fullwidth
+  assert.strictEqual(normalizeAcademicYear('1999-00'), '1999-00'); // century rollover
+  assert.strictEqual(normalizeAcademicYear('2099-2100'), '2099-00'); // century rollover
+  assert.deepStrictEqual(getAcademicYearQueryVariants('2026\u201327'), ['2026-27', '2026\u201327']);
+});
+
+runTest('normalizeAcademicYear returns null and areAcademicYearsEqual fails closed for invalid/mismatched years', () => {
+  for (const bad of ['', '   ', null, undefined, 2026, '2026', '2026-28', '2026-26', '2026-2028', '2026/27', '1899-90', '2201-02', 'invalid', '2026-27<script>', '2026-$27']) {
+    assert.strictEqual(normalizeAcademicYear(bad), null, `Expected null for ${JSON.stringify(bad)}`);
+    assert.strictEqual(areAcademicYearsEqual(bad, '2026-27'), false, `Expected false for ${JSON.stringify(bad)}`);
+  }
+  assert.strictEqual(areAcademicYearsEqual('2025\u201326', '2026-27'), false);
+  assert.strictEqual(areAcademicYearsEqual('2026\u201327', '2026-27'), true);
+  assert.strictEqual(areAcademicYearsEqual('2026\u201427', '2026-2027'), true);
+  assert.deepStrictEqual(getAcademicYearQueryVariants('2026-28'), []);
+});
+
+runTest('Legacy faculty profile auth reconciles equivalent dashes while blocking mismatches, unverified profiles, and unauthorized scopes', () => {
+  const prevSkip = process.env.CAMPUSSPHERE_SKIP_STARTUP;
+  const prevEnv = process.env.NODE_ENV;
+  const prevUri = process.env.MONGODB_URI;
+  process.env.CAMPUSSPHERE_SKIP_STARTUP = '1';
+  process.env.NODE_ENV = 'test';
+  process.env.MONGODB_URI = 'mongodb://127.0.0.1:27017/FacultyWorkflow_Unit_test';
+  const app = require('../server');
+  if (prevSkip === undefined) delete process.env.CAMPUSSPHERE_SKIP_STARTUP;
+  else process.env.CAMPUSSPHERE_SKIP_STARTUP = prevSkip;
+  if (prevEnv === undefined) delete process.env.NODE_ENV;
+  else process.env.NODE_ENV = prevEnv;
+  if (prevUri === undefined) delete process.env.MONGODB_URI;
+  else process.env.MONGODB_URI = prevUri;
+
+  const { getFacultyAuthorizedScope, validateFacultyAttendanceAuthorization } = app;
+
+  const legacyFacEnDash = {
+    role: 'faculty',
+    username: 'fac_dbms_a',
+    subject: 'dbms',
+    subjects: ['dbms'],
+    division: 'Div A',
+    semester: '1st Semester',
+    academicYear: '2026\u201327'
+  };
+
+  // Equivalent en dash vs ASCII hyphen, em dash, whitespace, and full-year
+  assert.strictEqual(getFacultyAuthorizedScope(legacyFacEnDash, '2026-27').isAuthorized, true);
+  assert.strictEqual(getFacultyAuthorizedScope(legacyFacEnDash, '2026\u201427').isAuthorized, true);
+  assert.strictEqual(getFacultyAuthorizedScope(legacyFacEnDash, ' 2026-2027 ').isAuthorized, true);
+
+  // Different academic year remains strictly blocked
+  const mismatch = getFacultyAuthorizedScope(legacyFacEnDash, '2025-26');
+  assert.strictEqual(mismatch.isAuthorized, false);
+  assert.strictEqual(mismatch.code, 'LEGACY_YEAR_MISMATCH');
+
+  // Invalid / non-consecutive / missing requested year remains strictly blocked
+  assert.strictEqual(getFacultyAuthorizedScope(legacyFacEnDash, '2026-28').isAuthorized, false);
+  assert.strictEqual(getFacultyAuthorizedScope(legacyFacEnDash, '').code, 'ACADEMIC_YEAR_REQUIRED');
+
+  // Unverified legacy profile missing academicYear fails closed
+  const unverifiedFac = { role: 'faculty', username: 'fac_no_year', subject: 'dbms', division: 'Div A', semester: '1st Semester' };
+  const noYearScope = getFacultyAuthorizedScope(unverifiedFac, '2026-27');
+  assert.strictEqual(noYearScope.isAuthorized, false);
+  assert.strictEqual(noYearScope.code, 'FACULTY_YEAR_REQUIRED');
+
+  // Attendance authorization: authorized scope passes; unauthorized division/semester/subject/year stay blocked
+  assert.strictEqual(validateFacultyAttendanceAuthorization(legacyFacEnDash, 'dbms', 'Div A', '1st Semester', '2026-27').authorized, true);
+  assert.strictEqual(validateFacultyAttendanceAuthorization(legacyFacEnDash, 'dbms', 'Div B', '1st Semester', '2026-27').authorized, false);
+  assert.strictEqual(validateFacultyAttendanceAuthorization(legacyFacEnDash, 'dbms', 'Div A', '3rd Semester', '2026-27').authorized, false);
+  assert.strictEqual(validateFacultyAttendanceAuthorization(legacyFacEnDash, 'cprog', 'Div A', '1st Semester', '2026-27').authorized, false);
+  assert.strictEqual(validateFacultyAttendanceAuthorization(legacyFacEnDash, 'dbms', 'Div A', '1st Semester', '2025-26').authorized, false);
+
+  // Versioned allocations also normalize Unicode dashes and still isolate years
+  const versionedFac = {
+    role: 'faculty',
+    username: 'fac_ver',
+    facultyAllocations: [{ academicYear: '2026\u201327', subject: 'dbms', semester: '3rd Semester', division: 'Div A', status: 'active' }]
+  };
+  assert.strictEqual(validateFacultyAttendanceAuthorization(versionedFac, 'dbms', 'Div A', '3rd Semester', '2026-27').authorized, true);
+  assert.strictEqual(validateFacultyAttendanceAuthorization(versionedFac, 'dbms', 'Div A', '3rd Semester', '2025-26').authorized, false);
+  assert.strictEqual(validateFacultyAttendanceAuthorization(versionedFac, 'dbms', 'Div B', '3rd Semester', '2026-27').authorized, false);
+  assert.strictEqual(getFacultyAuthorizedScope(versionedFac, '2026-28').code, 'INVALID_ACADEMIC_YEAR');
+
+  // Non-faculty / student / missing role stay blocked
+  assert.strictEqual(getFacultyAuthorizedScope({ role: 'student', academicYear: '2026\u201327' }, '2026-27').isAuthorized, false);
+  assert.strictEqual(getFacultyAuthorizedScope(null, '2026-27').isAuthorized, false);
+});
+
 console.log('\n======================================================================');
 console.log(`TEST RESULTS: ${passedTests} Passed, ${failedTests} Failed`);
 console.log('======================================================================');

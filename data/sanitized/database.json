@@ -1,7 +1,7 @@
 {
   "system": "CampusSphere",
   "version": "2.0.0",
-  "lastSyncedAt": "2026-12-20T22:17:39.626Z",
+  "lastSyncedAt": "2026-12-22T07:44:41.543Z",
   "counts": {
     "totalUsers": 63,
     "students": 30,
@@ -1325,8 +1325,71 @@
       }
     },
     "customBreakRows": {},
-    "activeAcademicYear": "",
-    "academicYears": [],
+    "activeAcademicYear": "2026-27",
+    "academicYears": [
+      {
+        "_id": "6b2a1b19d857f10e4b0ab775",
+        "yearCode": "2026-27",
+        "title": "Academic Year 2026-27",
+        "startDate": "2026-06-15T00:00:00.000Z",
+        "endDate": "2027-05-15T00:00:00.000Z",
+        "status": "active",
+        "activeCycle": "both",
+        "semesterConfiguration": [
+          {
+            "semester": "1st Semester",
+            "cycle": "odd",
+            "courseYear": "1st Year",
+            "isOperational": true,
+            "status": "active"
+          },
+          {
+            "semester": "2nd Semester",
+            "cycle": "even",
+            "courseYear": "1st Year",
+            "isOperational": false,
+            "status": "upcoming"
+          },
+          {
+            "semester": "3rd Semester",
+            "cycle": "odd",
+            "courseYear": "2nd Year",
+            "isOperational": true,
+            "status": "active"
+          },
+          {
+            "semester": "4th Semester",
+            "cycle": "even",
+            "courseYear": "2nd Year",
+            "isOperational": false,
+            "status": "upcoming"
+          },
+          {
+            "semester": "5th Semester",
+            "cycle": "odd",
+            "courseYear": "3rd Year",
+            "isOperational": true,
+            "status": "active"
+          },
+          {
+            "semester": "6th Semester",
+            "cycle": "even",
+            "courseYear": "3rd Year",
+            "isOperational": false,
+            "status": "upcoming"
+          }
+        ],
+        "notes": "",
+        "createdBy": "admin",
+        "updatedBy": "admin",
+        "activatedAt": "2026-12-22T06:41:23.914Z",
+        "completedAt": null,
+        "archivedAt": null,
+        "mutationEpoch": 1,
+        "createdAt": "2026-12-22T06:39:21.188Z",
+        "updatedAt": "2026-12-22T06:42:11.073Z"
+      }
+    ],
     "notices": [
       {
         "id": "xss_notice_1789755422494",

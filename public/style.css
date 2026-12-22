@@ -3819,25 +3819,8 @@ animated-background,
   padding-right: 14px;
 }
 
-.service-card-top {
-  margin-bottom: 6px;
-}
-
-.service-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 3px 8px;
-  border-radius: var(--radius-sm, 6px);
-  font-family: var(--font-ui);
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
-}
-
 .service-card-title {
-  margin: 6px 0 4px;
+  margin: 0 0 4px;
   font-family: var(--font-heading);
   font-size: 16.5px;
   font-weight: 600;
@@ -5008,6 +4991,7 @@ td small {
     padding: 12px;
   }
   .topbar h2, #pageTitle { font-size: 20px; }
+  .user-chip { padding: 3px; gap: 0; }
   .user-chip div { display: none; }
 }
 
@@ -9747,9 +9731,9 @@ body.courses-page-body {
 .quick-access-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 12px;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
 }
 
 .quick-access-card .academic-illust-pod {
@@ -10031,8 +10015,8 @@ body.courses-page-body {
 .feature-top-meta {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  margin-bottom: 18px;
+  justify-content: flex-start;
+  margin-bottom: 12px;
 }
 
 .feature-top-meta .feature-icon {
@@ -10121,9 +10105,9 @@ body.courses-page-body {
 .announcement-card-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 10px;
-  margin-bottom: 16px;
+  margin-bottom: 10px;
 }
 
 .announcement-pill {
@@ -10295,9 +10279,9 @@ body.courses-page-body {
 .resource-card-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 12px;
-  margin-bottom: 18px;
+  margin-bottom: 14px;
 }
 
 .resource-pod {
@@ -10594,9 +10578,9 @@ body.courses-page-body {
 .contact-card-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-start;
   gap: 12px;
-  margin-bottom: 18px;
+  margin-bottom: 14px;
 }
 
 .contact-pod {
@@ -17064,48 +17048,35 @@ h5 .cs-icon,
      4. ILLUSTRATED ACADEMIC SERVICE CARDS (Student Dashboard)
      ------------------------------------------------------------------------ */
   .service-card {
-    display: grid !important;
-    grid-template-columns: 36px minmax(0, 1fr) !important;
-    align-items: start !important;
-    column-gap: 8px !important;
-    row-gap: 4px !important;
-    min-height: 144px;
-    padding: 11px 10px !important;
+    display: flex !important;
+    flex-direction: column !important;
+    align-items: flex-start !important;
+    justify-content: space-between !important;
+    gap: 6px !important;
+    min-height: 128px;
+    padding: 12px 11px !important;
     border-radius: 15px !important;
     min-width: 0;
     box-sizing: border-box;
   }
 
   .service-card-body {
-    display: contents !important;
-  }
-
-  .service-card-top {
-    grid-column: 2;
-    grid-row: 1;
-    align-self: center;
-    margin-bottom: 0 !important;
-    min-width: 0;
-  }
-
-  .service-pill {
-    font-size: 9px;
-    padding: 2px 5px;
-    letter-spacing: 0.025em;
-    white-space: normal;
-    line-height: 1.2;
+    display: flex !important;
+    flex-direction: column !important;
+    flex: 1 1 auto !important;
+    width: 100% !important;
+    padding-right: 0 !important;
+    gap: 4px !important;
   }
 
   .service-card-title {
-    grid-column: 1 / -1;
     font-size: 13px !important;
     line-height: 1.24 !important;
-    margin: 2px 0 0 !important;
+    margin: 0 !important;
     overflow-wrap: break-word;
   }
 
   .service-card-desc {
-    grid-column: 1 / -1;
     font-size: 11px !important;
     line-height: 1.28 !important;
     margin: 0 !important;
@@ -17113,21 +17084,19 @@ h5 .cs-icon,
   }
 
   .service-card-action {
-    grid-column: 1 / -1;
     font-size: 11.5px !important;
     gap: 4px;
-    margin-top: 4px;
-    align-self: end;
+    margin-top: auto;
+    padding-top: 4px;
   }
 
   .academic-illust-pod {
-    grid-column: 1;
-    grid-row: 1;
-    width: 36px !important;
-    height: 36px !important;
-    min-width: 36px !important;
+    order: -1;
+    width: 38px !important;
+    height: 38px !important;
+    min-width: 38px !important;
     border-radius: 10px !important;
-    align-self: center !important;
+    align-self: flex-start !important;
     padding: 4px;
     box-sizing: border-box;
   }
@@ -17276,7 +17245,7 @@ h5 .cs-icon,
 
   .quick-access-card {
     padding: 11px 10px 10px !important;
-    min-height: 146px;
+    min-height: 128px;
     gap: 6px;
     border-radius: 15px !important;
     min-width: 0;
@@ -17285,21 +17254,12 @@ h5 .cs-icon,
   }
 
   .quick-access-top {
-    flex-direction: row-reverse !important;
+    flex-direction: row !important;
     align-items: center !important;
-    justify-content: flex-end !important;
+    justify-content: flex-start !important;
     gap: 7px !important;
     margin-bottom: 0 !important;
     width: 100%;
-  }
-
-  .quick-access-pill {
-    font-size: 8.5px !important;
-    padding: 2px 5px !important;
-    letter-spacing: 0.025em;
-    white-space: normal !important;
-    line-height: 1.2;
-    max-width: 100%;
   }
 
   .quick-access-card .academic-illust-pod {
@@ -17349,7 +17309,7 @@ h5 .cs-icon,
 
   .resource-card,
   .contact-card {
-    min-height: 142px !important;
+    min-height: 124px !important;
     padding: 11px 10px !important;
     border-radius: 15px !important;
     min-width: 0;
@@ -17451,7 +17411,7 @@ h5 .cs-icon,
   .about-role-header {
     flex-direction: row !important;
     align-items: center !important;
-    justify-content: space-between !important;
+    justify-content: flex-start !important;
     gap: 8px !important;
     margin-bottom: 4px !important;
     flex-wrap: wrap;
@@ -17459,16 +17419,6 @@ h5 .cs-icon,
 
   .about-role-header {
     justify-content: flex-start !important;
-  }
-
-  .resource-pill,
-  .contact-card-pill,
-  .announcement-pill {
-    font-size: 8.5px !important;
-    padding: 2px 5px !important;
-    letter-spacing: 0.025em;
-    white-space: normal;
-    line-height: 1.2;
   }
 
   .resource-title,
@@ -17647,6 +17597,58 @@ h5 .cs-icon,
 
   .footer-grid > :first-child {
     grid-column: 1 / -1;
+  }
+
+  /* Targeted mobile fixes verified during populated-data QA */
+  .cs-r4d-toolbar .admin-search-wrap {
+    width: 100%;
+    flex: 1 1 100%;
+  }
+
+  .table-wrap .chip-sm,
+  .table-wrap .badge-p {
+    white-space: nowrap;
+  }
+
+  .timetable-matrix-table {
+    min-width: 900px;
+  }
+
+  .timetable-matrix-table .matrix-subject-chip {
+    word-break: normal;
+    overflow-wrap: break-word;
+  }
+
+  .secondary-btn .cs-icon,
+  .primary-btn .cs-icon,
+  .btn-sm .cs-icon,
+  .ai-analysis-btn .cs-icon,
+  .btn-download-timetable .cs-icon {
+    display: inline-block;
+    margin: 0 5px 0 0;
+    vertical-align: -0.18em;
+  }
+
+  .assignment-list,
+  .assignment,
+  .assignment-main,
+  .assignment-attachments {
+    min-width: 0;
+    max-width: 100%;
+    box-sizing: border-box;
+  }
+
+  .assignment-main b,
+  .assignment-main small {
+    overflow-wrap: break-word;
+  }
+
+  .btn-doc-download {
+    max-width: 100%;
+    box-sizing: border-box;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    word-break: break-word;
   }
 }
 
