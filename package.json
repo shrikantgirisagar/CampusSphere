@@ -49,6 +49,7 @@
     "cors": "^2.8.5",
     "dotenv": "^16.6.1",
     "express": "^5.1.0",
+    "mongodb": "^8.0.0",
     "mongoose": "^9.9.3",
     "multer": "^2.4.0",
     "web-push": "^3.6.7"

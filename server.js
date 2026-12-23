@@ -337,9 +337,12 @@ app.set("trust proxy", Number(process.env.TRUST_PROXY || 0));
 const PORT = Number(process.env.PORT || 3000);
 const IS_PRODUCTION_ENV = String(process.env.NODE_ENV || "").trim() === "production";
 const DEV_FALLBACK_MONGODB_URI = "mongodb://127.0.0.1:27017/CampusSphere";
-const MONGODB_URI = IS_PRODUCTION_ENV
-  ? String(process.env.MONGODB_URI || "").trim()
-  : (String(process.env.MONGODB_URI || "").trim() || DEV_FALLBACK_MONGODB_URI);
+const MONGODB_URI = String(
+  process.env.MONGODB_URI || ""
+).trim()
+if (!MONGODB_URI){
+  throw new Error("MONGODB_URI is missing from environmental variables");
+}
 const DB_FILE = path.join(__dirname, "data", "database.json");
 
 app.disable("x-powered-by");

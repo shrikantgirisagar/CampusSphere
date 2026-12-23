@@ -11,7 +11,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Aclonica&family=Cookie&family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=Ga+Maamli&family=Inter:wght@400;500;600;700;800&family=Manrope:wght@400;500;600;700;800&family=Passion+One:wght@400;700;900&family=Playfair+Display:ital,wght@0,500..800;1,500..700&display=swap" rel="stylesheet">
   <script src="/js/icons.js?v=20261219_blue"></script>
-  <link rel="stylesheet" href="style.css?v=20261221_cp1">
+  <link rel="stylesheet" href="style.css?v=20261223_hp11">
   <script src="bgcode.js?v=20260916_24"></script>
   <script src="/vendor/chart.umd.min.js"></script>
   <link rel="icon" href="/favicon.ico" sizes="any">
@@ -73,86 +73,300 @@
           <p class="home-hero-description">A unified, high-performance platform for students, faculty, and administrators to access verified academic records, real-time attendance, semester marks, notices, and institutional resources.</p>
         </div>
 
-        <!-- Integrated Academic Metrics & Curriculum Structure Deck -->
-        <section id="students-faculty-count" class="hero-stats-panel-wrap reveal-item" aria-labelledby="statsCountTitle">
-          <h2 id="statsCountTitle" class="hero-stats-heading-sr">Our Students &amp; Faculty Count</h2>
-          <div class="hero-stats-panel">
-            <div class="hero-deck-grid">
-              <!-- Card 1: Active Enrollment (Live Database Count) -->
-              <article class="hero-stat-card student-stat-card io-accent-blue" id="studentStatCard" tabindex="0" role="status" aria-label="Active Enrollment: Loading registered students count">
-                <div class="student-stat-icon-wrap" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
-                    <circle cx="9" cy="7" r="4"></circle>
-                    <path d="M22 21v-2a4 4 0 0 0-3-3.87"></path>
-                    <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
-                  </svg>
+        <div class="hero-visual-col">
+          <div class="hero-visual-stage" role="img" aria-label="Illustrative preview of the CampusSphere academic portal showing attendance tracking, internal assessment, learning materials, and subject-wise assignments">
+            <!-- Realistic HTML/CSS Laptop Mockup (Decorative, scaled as one unit) -->
+            <div class="hero-laptop" aria-hidden="true">
+              <div class="hero-laptop-lid">
+                <div class="hero-laptop-bezel">
+                  <span class="hero-laptop-cam"></span>
+                  <div class="hero-laptop-screen">
+                    <div class="hl-app">
+                      <aside class="hl-sidebar">
+                        <div class="hl-brand">
+                          <span class="hl-brand-mark"></span>
+                          <span class="hl-brand-text">
+                            <strong>CampusSphere</strong>
+                            <small>Bharatesh BCA</small>
+                          </span>
+                        </div>
+                        <div class="hl-nav">
+                          <div class="hl-nav-item is-active">
+                            <cs-icon name="home" size="10" stroke-width="2"></cs-icon>
+                            <span>Dashboard</span>
+                          </div>
+                          <div class="hl-nav-item">
+                            <cs-icon name="bar-chart-3" size="10" stroke-width="2"></cs-icon>
+                            <span>Attendance</span>
+                          </div>
+                          <div class="hl-nav-item">
+                            <cs-icon name="clipboard-check" size="10" stroke-width="2"></cs-icon>
+                            <span>Marks</span>
+                          </div>
+                          <div class="hl-nav-item">
+                            <cs-icon name="file-text" size="10" stroke-width="2"></cs-icon>
+                            <span>Assignments</span>
+                          </div>
+                          <div class="hl-nav-item">
+                            <cs-icon name="book-open" size="10" stroke-width="2"></cs-icon>
+                            <span>Notes</span>
+                          </div>
+                          <div class="hl-nav-item">
+                            <cs-icon name="calendar-days" size="10" stroke-width="2"></cs-icon>
+                            <span>Timetable</span>
+                          </div>
+                          <div class="hl-nav-item">
+                            <cs-icon name="megaphone" size="10" stroke-width="2"></cs-icon>
+                            <span>Notices</span>
+                          </div>
+                        </div>
+                      </aside>
+                      <div class="hl-main">
+                        <div class="hl-topbar">
+                          <span class="hl-topbar-title">Academic Overview</span>
+                          <span class="hl-topbar-tools">
+                            <span class="hl-search-bar"></span>
+                            <span class="hl-avatar-dot"></span>
+                          </span>
+                        </div>
+                        <div class="hl-kpi-row">
+                          <div class="hl-kpi-card">
+                            <span class="hl-kpi-dot hl-dot-blue"></span>
+                            <span class="hl-kpi-val">--</span>
+                            <span class="hl-kpi-lbl">Attendance</span>
+                          </div>
+                          <div class="hl-kpi-card">
+                            <span class="hl-kpi-dot hl-dot-purple"></span>
+                            <span class="hl-kpi-val">--</span>
+                            <span class="hl-kpi-lbl">CIE Marks</span>
+                          </div>
+                          <div class="hl-kpi-card">
+                            <span class="hl-kpi-dot hl-dot-teal"></span>
+                            <span class="hl-kpi-val">--</span>
+                            <span class="hl-kpi-lbl">Assignments</span>
+                          </div>
+                          <div class="hl-kpi-card">
+                            <span class="hl-kpi-dot hl-dot-orange"></span>
+                            <span class="hl-kpi-val">--</span>
+                            <span class="hl-kpi-lbl">Notes</span>
+                          </div>
+                        </div>
+                        <div class="hl-panels">
+                          <div class="hl-panel hl-panel-wide">
+                            <div class="hl-panel-head">Subject Overview</div>
+                            <div class="hl-sk-rows">
+                              <div class="hl-sk-row">
+                                <span class="hl-sk-label hl-w-45"></span>
+                                <span class="hl-sk-track"><span class="hl-sk-fill hl-fill-blue hl-w-72"></span></span>
+                              </div>
+                              <div class="hl-sk-row">
+                                <span class="hl-sk-label hl-w-55"></span>
+                                <span class="hl-sk-track"><span class="hl-sk-fill hl-fill-purple hl-w-58"></span></span>
+                              </div>
+                              <div class="hl-sk-row">
+                                <span class="hl-sk-label hl-w-40"></span>
+                                <span class="hl-sk-track"><span class="hl-sk-fill hl-fill-teal hl-w-82"></span></span>
+                              </div>
+                              <div class="hl-sk-row">
+                                <span class="hl-sk-label hl-w-50"></span>
+                                <span class="hl-sk-track"><span class="hl-sk-fill hl-fill-orange hl-w-48"></span></span>
+                              </div>
+                            </div>
+                          </div>
+                          <div class="hl-panel">
+                            <div class="hl-panel-head">Notices</div>
+                            <div class="hl-notice-rows">
+                              <div class="hl-notice-item">
+                                <span class="hl-notice-bullet"></span>
+                                <span class="hl-notice-lines">
+                                  <span class="hl-sk-line hl-w-90"></span>
+                                  <span class="hl-sk-line hl-sk-line-thin hl-w-60"></span>
+                                </span>
+                              </div>
+                              <div class="hl-notice-item">
+                                <span class="hl-notice-bullet hl-bullet-purple"></span>
+                                <span class="hl-notice-lines">
+                                  <span class="hl-sk-line hl-w-82"></span>
+                                  <span class="hl-sk-line hl-sk-line-thin hl-w-52"></span>
+                                </span>
+                              </div>
+                              <div class="hl-notice-item">
+                                <span class="hl-notice-bullet hl-bullet-teal"></span>
+                                <span class="hl-notice-lines">
+                                  <span class="hl-sk-line hl-w-75"></span>
+                                  <span class="hl-sk-line hl-sk-line-thin hl-w-45"></span>
+                                </span>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
                 </div>
-                <div class="stat-info">
-                  <div class="student-stat-number is-loading" id="homeStudentCountVal">--</div>
-                  <h3 class="student-stat-label">Registered Students</h3>
-                </div>
-              </article>
+              </div>
+              <div class="hero-laptop-base">
+                <span class="hero-laptop-notch"></span>
+              </div>
+              <div class="hero-laptop-shadow"></div>
+            </div>
 
-              <!-- Card 2: Academic Mentors (Live Database Count) -->
-              <article class="hero-stat-card student-stat-card io-accent-blue" id="facultyStatCard" tabindex="0" role="status" aria-label="Academic Mentors: Loading registered faculty count">
-                <div class="student-stat-icon-wrap icon-indigo" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M2 3h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9"></path>
-                    <path d="M10 7.5h6"></path>
-                    <path d="M10 11h4"></path>
-                    <circle cx="4.5" cy="8.5" r="2"></circle>
-                    <path d="M2 21v-6a2 2 0 0 1 2-2h5"></path>
-                    <path d="M6.5 13v8"></path>
-                  </svg>
+            <!-- Four Floating Feature Cards (positioning on wrapper, transform animation on card) -->
+            <div class="hero-cards-layer">
+              <div class="hero-float-wrap hero-float-tl">
+                <div class="hero-floating-card hero-fc-attendance">
+                  <div class="hero-fc-top">
+                    <div class="hero-fc-meta">
+                      <span class="hero-fc-label">ATTENDANCE</span>
+                      <span class="hero-fc-title">Daily Attendance Tracking</span>
+                    </div>
+                    <span class="hero-fc-icon" aria-hidden="true">
+                      <cs-icon name="calendar-days" size="15" stroke-width="2"></cs-icon>
+                    </span>
+                  </div>
+                  <div class="hero-fc-att-body">
+                    <svg class="hero-fc-ring" viewBox="0 0 36 36" width="32" height="32" aria-hidden="true">
+                      <circle class="hero-fc-ring-track" cx="18" cy="18" r="14" fill="none" stroke-width="3.5"></circle>
+                      <circle class="hero-fc-ring-arc" cx="18" cy="18" r="14" fill="none" stroke-width="3.5" stroke-linecap="round" stroke-dasharray="58 88" transform="rotate(-90 18 18)"></circle>
+                    </svg>
+                    <div class="hero-fc-statuses">
+                      <span class="hero-fc-status"><cs-icon name="check-circle-2" size="11" stroke-width="2.2" class="hero-st-p"></cs-icon>Present</span>
+                      <span class="hero-fc-status"><cs-icon name="x-circle" size="11" stroke-width="2.2" class="hero-st-a"></cs-icon>Absent</span>
+                      <span class="hero-fc-status"><cs-icon name="circle" size="11" stroke-width="2.2" class="hero-st-n"></cs-icon>Not Marked</span>
+                    </div>
+                  </div>
                 </div>
-                <div class="stat-info">
-                  <div class="student-stat-number is-loading" id="homeFacultyCountVal">--</div>
-                  <h3 class="student-stat-label">Registered Faculty</h3>
-                </div>
-              </article>
+              </div>
 
-              <!-- Card 3: Bharatesh BCA (Dynamic Configured Programme Duration) -->
-              <article class="hero-stat-card io-accent-green" id="programmeStatCard" tabindex="0" role="status" aria-label="Bharatesh BCA: Loading programme duration">
-                <div class="student-stat-icon-wrap icon-cyan" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
-                    <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
-                  </svg>
+              <div class="hero-float-wrap hero-float-tr">
+                <div class="hero-floating-card hero-fc-evaluation">
+                  <div class="hero-fc-top">
+                    <div class="hero-fc-meta">
+                      <span class="hero-fc-label">EVALUATION</span>
+                      <span class="hero-fc-title">Internal Assessment</span>
+                    </div>
+                    <span class="hero-fc-icon" aria-hidden="true">
+                      <cs-icon name="clipboard-check" size="15" stroke-width="2"></cs-icon>
+                    </span>
+                  </div>
+                  <p class="hero-fc-detail">Subject-wise CIE Records</p>
+                  <span class="hero-fc-pill">Awaiting Marks</span>
                 </div>
-                <div class="stat-info">
-                  <div class="student-stat-highlight is-loading" id="homeProgrammeDurationVal">--</div>
-                  <h3 class="student-stat-label">BCA Programme</h3>
-                </div>
-              </article>
+              </div>
 
-              <!-- Card 4: Curriculum Structure (Dynamic Configured Semester Count) -->
-              <article class="hero-stat-card io-accent-green" id="curriculumStatCard" tabindex="0" role="status" aria-label="Curriculum Structure: Loading semester count">
-                <div class="student-stat-icon-wrap icon-emerald" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
-                    <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
-                    <polyline points="2 17 12 22 22 17"></polyline>
-                    <polyline points="2 12 12 17 22 12"></polyline>
-                  </svg>
+              <div class="hero-float-wrap hero-float-bl">
+                <div class="hero-floating-card hero-fc-resources">
+                  <div class="hero-fc-top">
+                    <div class="hero-fc-meta">
+                      <span class="hero-fc-label">RESOURCES</span>
+                      <span class="hero-fc-title">Learning Materials</span>
+                    </div>
+                    <span class="hero-fc-icon" aria-hidden="true">
+                      <cs-icon name="book-open" size="15" stroke-width="2"></cs-icon>
+                    </span>
+                  </div>
+                  <p class="hero-fc-detail">Notes &middot; Academic Documents</p>
                 </div>
-                <div class="stat-info">
-                  <div class="student-stat-number stat-sem-count is-loading" id="homeSemesterCountVal">--</div>
-                  <h3 class="student-stat-label">Full BCA Syllabus</h3>
+              </div>
+
+              <div class="hero-float-wrap hero-float-br">
+                <div class="hero-floating-card hero-fc-assignments">
+                  <div class="hero-fc-top">
+                    <div class="hero-fc-meta">
+                      <span class="hero-fc-label">ASSIGNMENTS</span>
+                      <span class="hero-fc-title">Coursework Tracking</span>
+                    </div>
+                    <span class="hero-fc-icon" aria-hidden="true">
+                      <cs-icon name="file-text" size="15" stroke-width="2"></cs-icon>
+                    </span>
+                  </div>
+                  <p class="hero-fc-detail">Subject-wise Assignments</p>
                 </div>
-              </article>
+              </div>
             </div>
           </div>
-        </section>
+        </div>
       </div>
-      <script src="/js/home-stats.js?v=20261221_io3"></script>
     </section>
+
+    <!-- Integrated Academic Metrics & Curriculum Structure Deck -->
+    <section id="students-faculty-count" class="hero-stats-panel-wrap reveal-item" aria-labelledby="statsCountTitle">
+      <h2 id="statsCountTitle" class="hero-stats-heading-sr">Our Students &amp; Faculty Count</h2>
+      <div class="hero-stats-panel">
+        <div class="hero-deck-grid">
+          <!-- Card 1: Active Enrollment (Live Database Count) -->
+          <article class="hero-stat-card student-stat-card io-accent-blue" id="studentStatCard" tabindex="0" role="status" aria-label="Active Enrollment: Loading registered students count">
+            <div class="student-stat-icon-wrap" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"></path>
+                <circle cx="9" cy="7" r="4"></circle>
+                <path d="M22 21v-2a4 4 0 0 0-3-3.87"></path>
+                <path d="M16 3.13a4 4 0 0 1 0 7.75"></path>
+              </svg>
+            </div>
+            <div class="stat-info">
+              <div class="student-stat-number is-loading" id="homeStudentCountVal">--</div>
+              <h3 class="student-stat-label">Registered Students</h3>
+            </div>
+          </article>
+
+          <!-- Card 2: Registered Faculty (Live Database Count) -->
+          <article class="hero-stat-card student-stat-card io-accent-blue" id="facultyStatCard" tabindex="0" role="status" aria-label="Registered Faculty: Loading registered faculty count">
+            <div class="student-stat-icon-wrap icon-indigo" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 3h16a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H9"></path>
+                <path d="M10 7.5h6"></path>
+                <path d="M10 11h4"></path>
+                <circle cx="4.5" cy="8.5" r="2"></circle>
+                <path d="M2 21v-6a2 2 0 0 1 2-2h5"></path>
+                <path d="M6.5 13v8"></path>
+              </svg>
+            </div>
+            <div class="stat-info">
+              <div class="student-stat-number is-loading" id="homeFacultyCountVal">--</div>
+              <h3 class="student-stat-label">Registered Faculty</h3>
+            </div>
+          </article>
+
+          <!-- Card 3: Bharatesh BCA (Dynamic Configured Programme Duration) -->
+          <article class="hero-stat-card io-accent-green" id="programmeStatCard" tabindex="0" role="status" aria-label="Bharatesh BCA: Loading programme duration">
+            <div class="student-stat-icon-wrap icon-cyan" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
+                <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
+              </svg>
+            </div>
+            <div class="stat-info">
+              <div class="student-stat-highlight is-loading" id="homeProgrammeDurationVal">--</div>
+              <h3 class="student-stat-label">BCA Programme</h3>
+            </div>
+          </article>
+
+          <!-- Card 4: Curriculum Structure (Dynamic Configured Semester Count) -->
+          <article class="hero-stat-card io-accent-green" id="curriculumStatCard" tabindex="0" role="status" aria-label="Curriculum Structure: Loading semester count">
+            <div class="student-stat-icon-wrap icon-emerald" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+                <polyline points="2 17 12 22 22 17"></polyline>
+                <polyline points="2 12 12 17 22 12"></polyline>
+              </svg>
+            </div>
+            <div class="stat-info">
+              <div class="student-stat-number stat-sem-count is-loading" id="homeSemesterCountVal">--</div>
+              <h3 class="student-stat-label">Full BCA Syllabus</h3>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+    <script src="/js/home-stats.js?v=20261221_io3"></script>
 
     <!-- Premium Quick Access Section -->
     <section id="quick-access" class="home-section quick-access-section" aria-labelledby="quickAccessTitle">
       <div class="home-section-heading reveal-item">
         <span class="section-kicker">DIRECT CAMPUS ACCESS</span>
         <h2 id="quickAccessTitle" style="color: #102A56;">Quick Access Portals</h2>
-        <p>Seamlessly navigate course syllabus, real-time college circulars, faculty advisory, and academic materials.</p>
+        <p>Seamlessly navigate course syllabus, real-time college circulars, academic resources, and official contact details.</p>
       </div>
 
       <div class="quick-access-grid">
@@ -191,7 +405,7 @@
         </a>
 
         <!-- Card 3: Be Connected -->
-        <a href="#student-community" class="quick-access-card card-community reveal-item" aria-label="Be Connected: Department faculty mentors, student community, and college helpline">
+        <a href="#campus-contact" class="quick-access-card card-community reveal-item" aria-label="Be Connected: Official college address, phone lines, office hours, and social channels">
           <div class="quick-access-top">
             <div class="academic-illust-pod pod-indigo" aria-hidden="true">
               <cs-illustration name="admin" size="48"></cs-illustration>
@@ -199,7 +413,7 @@
           </div>
           <div class="quick-access-content">
             <h3 class="quick-access-title">Be Connected</h3>
-            <p class="quick-access-desc">Reach out to BCA department mentors, explore student voices, and access official college contact helplines.</p>
+            <p class="quick-access-desc">Access the official college address, administrative phone lines, office hours, and campus contact details.</p>
           </div>
           <div class="quick-access-footer">
             <span class="quick-action-text">Explore Community</span>
@@ -235,7 +449,7 @@
       </div>
       <div class="feature-grid">
         <!-- Feature Card 1 -->
-        <article class="feature-card reveal-item">
+        <article class="feature-card hp-accent-card hp-accent-blue reveal-item">
           <div class="feature-top-meta">
             <div class="feature-icon" aria-hidden="true">
               <div class="icon-3d-pod pod-blue"><cs-icon name="graduation-cap" size="26"></cs-icon></div>
@@ -253,25 +467,25 @@
         </article>
 
         <!-- Feature Card 2 -->
-        <article class="feature-card reveal-item">
+        <article class="feature-card hp-accent-card hp-accent-purple reveal-item">
           <div class="feature-top-meta">
             <div class="feature-icon" aria-hidden="true">
               <div class="icon-3d-pod pod-cyan"><cs-icon name="users" size="26"></cs-icon></div>
             </div>
           </div>
           <div class="feature-body">
-            <h3>Student Support</h3>
-            <p>Direct communication with faculty mentors, academic guidance, class division coordination, and fast classroom advisory resolution.</p>
+            <h3>Coursework &amp; Divisions</h3>
+            <p>Organize subject-wise assignments, submission status tracking, division-scoped class notices, and scheduled timetables in one place.</p>
           </div>
           <ul class="feature-checklist">
-            <li><span class="feat-check" aria-hidden="true">✓</span> 1-Click Mentor Advisory</li>
-            <li><span class="feat-check" aria-hidden="true">✓</span> Division-Wise Student Sync</li>
-            <li><span class="feat-check" aria-hidden="true">✓</span> Assignment Guidance &amp; Review</li>
+            <li><span class="feat-check" aria-hidden="true">✓</span> Division-Scoped Notices &amp; Alerts</li>
+            <li><span class="feat-check" aria-hidden="true">✓</span> Subject &amp; Division Organization</li>
+            <li><span class="feat-check" aria-hidden="true">✓</span> Assignment Status Tracking</li>
           </ul>
         </article>
 
         <!-- Feature Card 3 -->
-        <article class="feature-card reveal-item">
+        <article class="feature-card hp-accent-card hp-accent-teal reveal-item">
           <div class="feature-top-meta">
             <div class="feature-icon" aria-hidden="true">
               <div class="icon-3d-pod pod-indigo"><cs-icon name="book-open" size="26"></cs-icon></div>
@@ -289,7 +503,7 @@
         </article>
 
         <!-- Feature Card 4 -->
-        <article class="feature-card reveal-item">
+        <article class="feature-card hp-accent-card hp-accent-pink reveal-item">
           <div class="feature-top-meta">
             <div class="feature-icon" aria-hidden="true">
               <div class="icon-3d-pod pod-emerald"><cs-icon name="shield" size="26"></cs-icon></div>
@@ -308,85 +522,6 @@
       </div>
     </section>
 
-    <!-- SECTION 2: LATEST ANNOUNCEMENTS -->
-    <section id="campus-announcements" class="home-section announcements-section" aria-labelledby="announcementsTitle">
-      <div class="home-section-heading reveal-item">
-        <span class="section-kicker">CAMPUS DISPATCHES &amp; CIRCULARS</span>
-        <h2 id="announcementsTitle" style="color: #102A56;">Latest Announcements</h2>
-        <p>Official academic notices, examination circulars, and departmental schedules from Bharatesh College of Computer Applications.</p>
-      </div>
-
-      <div class="announcements-grid">
-        <!-- Notice 1 -->
-        <article class="announcement-card reveal-item">
-          <div class="announcement-card-header">
-            <span class="announcement-date">Current Term • 2026</span>
-          </div>
-          <div class="announcement-card-content">
-            <h3 class="announcement-title">Academic Session &amp; Lecture Schedules Active</h3>
-            <p class="announcement-text">Regular theory lectures, laboratory practicals, and division allocations for all 6 BCA semesters are active according to institutional schedules. Students and faculty can view designated slots in real time.</p>
-          </div>
-          <div class="announcement-card-footer">
-            <span class="announcement-source"><cs-icon name="landmark" size="15"></cs-icon> BCA Academic Cell</span>
-            <a href="#login" data-open-login class="announcement-action-link" aria-label="View Academic Session Schedules in Portal">
-              <span>View in Portal</span>
-              <span class="announcement-arrow" aria-hidden="true">&rarr;</span>
-            </a>
-          </div>
-        </article>
-
-        <!-- Notice 2 -->
-        <article class="announcement-card reveal-item">
-          <div class="announcement-card-header">
-            <span class="announcement-date">RCUB NEP Structure</span>
-          </div>
-          <div class="announcement-card-content">
-            <h3 class="announcement-title">RCU NEP Semester Curriculum Guidelines</h3>
-            <p class="announcement-text">Complete Rani Channamma University NEP course structure, credit distribution, and practical lab outlines across all BCA semesters are available for download and review.</p>
-          </div>
-          <div class="announcement-card-footer">
-            <span class="announcement-source"><cs-icon name="scroll" size="15"></cs-icon> University Board of Studies</span>
-            <a href="courses.html" class="announcement-action-link" aria-label="Download RCU NEP Syllabus Guidelines">
-              <span>Download Syllabus</span>
-              <span class="announcement-arrow" aria-hidden="true">&rarr;</span>
-            </a>
-          </div>
-        </article>
-
-        <!-- Notice 3 -->
-        <article class="announcement-card reveal-item">
-          <div class="announcement-card-header">
-            <span class="announcement-date">Continuous Evaluation</span>
-          </div>
-          <div class="announcement-card-content">
-            <h3 class="announcement-title">Continuous Internal Evaluation &amp; Attendance</h3>
-            <p class="announcement-text">Daily attendance percentages, unit assignment submissions, and internal test marks are synchronized dynamically. Students can inspect their performance records through their personal portal account.</p>
-          </div>
-          <div class="announcement-card-footer">
-            <span class="announcement-source"><cs-icon name="bar-chart-3" size="15"></cs-icon> Examination Committee</span>
-            <a href="#login" data-open-login class="announcement-action-link" aria-label="Log in to verify evaluation marks and attendance">
-              <span>Verify Marks</span>
-              <span class="announcement-arrow" aria-hidden="true">&rarr;</span>
-            </a>
-          </div>
-        </article>
-      </div>
-
-      <!-- Real-time Dispatches Bar -->
-      <div class="announcements-bar reveal-item">
-        <div class="announcements-bar-left">
-          <div class="announcements-bar-icon" aria-hidden="true"><cs-icon name="bell" size="22"></cs-icon></div>
-          <div class="announcements-bar-text">
-            <strong>Need instant division notices or faculty updates?</strong>
-            <p>Sign in to your authorized student or faculty account to view real-time department circulars and notification alerts.</p>
-          </div>
-        </div>
-        <div class="announcements-bar-right">
-          <button type="button" class="home-auth-btn home-login-btn" data-open-login>Access Notices Portal &rarr;</button>
-        </div>
-      </div>
-    </section>
-
     <!-- SECTION 3: ACADEMIC RESOURCES -->
     <section id="academic-resources" class="home-section resources-section" aria-labelledby="resourcesTitle">
       <div class="home-section-heading reveal-item">
@@ -397,13 +532,14 @@
 
       <div class="resources-grid">
         <!-- Resource Card 1 -->
-        <article class="resource-card reveal-item">
-          <div class="resource-card-top">
-            <div class="resource-pod pod-blue" aria-hidden="true"><cs-icon name="book" size="26"></cs-icon></div>
+        <article class="resource-card hp-accent-card hp-accent-cyan reveal-item">
+          <div class="feature-top-meta">
+            <div class="feature-icon" aria-hidden="true">
+              <div class="icon-3d-pod"><cs-icon name="code" size="26"></cs-icon></div>
+            </div>
           </div>
           <div class="resource-card-body">
             <h3 class="resource-title">First Year BCA Curriculum</h3>
-            <span class="resource-subtitle">RCUB NEP Foundation</span>
             <p class="resource-desc">Problem solving using C programming, digital logic design, discrete mathematics, and office automation computing laboratory.</p>
           </div>
           <div class="resource-card-footer">
@@ -415,13 +551,14 @@
         </article>
 
         <!-- Resource Card 2 -->
-        <article class="resource-card reveal-item">
-          <div class="resource-card-top">
-            <div class="resource-pod pod-cyan" aria-hidden="true"><cs-icon name="laptop" size="26"></cs-icon></div>
+        <article class="resource-card hp-accent-card hp-accent-orange reveal-item">
+          <div class="feature-top-meta">
+            <div class="feature-icon" aria-hidden="true">
+              <div class="icon-3d-pod"><cs-icon name="database" size="26"></cs-icon></div>
+            </div>
           </div>
           <div class="resource-card-body">
             <h3 class="resource-title">Second Year BCA Curriculum</h3>
-            <span class="resource-subtitle">Core Computing &amp; Systems</span>
             <p class="resource-desc">Object-Oriented Programming with Java, Data Structures, Database Management Systems (DBMS), and Operating Systems.</p>
           </div>
           <div class="resource-card-footer">
@@ -433,36 +570,19 @@
         </article>
 
         <!-- Resource Card 3 -->
-        <article class="resource-card reveal-item">
-          <div class="resource-card-top">
-            <div class="resource-pod pod-indigo" aria-hidden="true"><cs-icon name="rocket" size="26"></cs-icon></div>
+        <article class="resource-card hp-accent-card hp-accent-rose reveal-item">
+          <div class="feature-top-meta">
+            <div class="feature-icon" aria-hidden="true">
+              <div class="icon-3d-pod"><cs-icon name="rocket" size="26"></cs-icon></div>
+            </div>
           </div>
           <div class="resource-card-body">
             <h3 class="resource-title">Third Year BCA Curriculum</h3>
-            <span class="resource-subtitle">Advanced Applied Tech</span>
             <p class="resource-desc">Full stack web development, Python programming, software engineering principles, cloud architecture, and capstone project.</p>
           </div>
           <div class="resource-card-footer">
             <a href="courses.html" class="resource-link-btn" aria-label="Explore Third Year BCA Syllabus">
               <span>View Curriculum</span>
-              <span class="resource-arrow" aria-hidden="true">&rarr;</span>
-            </a>
-          </div>
-        </article>
-
-        <!-- Resource Card 4 -->
-        <article class="resource-card reveal-item">
-          <div class="resource-card-top">
-            <div class="resource-pod pod-emerald" aria-hidden="true"><cs-icon name="flask-conical" size="26"></cs-icon></div>
-          </div>
-          <div class="resource-card-body">
-            <h3 class="resource-title">Lab Manuals &amp; Question Papers</h3>
-            <span class="resource-subtitle">Department Repository</span>
-            <p class="resource-desc">Curated practical laboratory exercise manuals, algorithm templates, and previous-year university examination papers.</p>
-          </div>
-          <div class="resource-card-footer">
-            <a href="courses.html" class="resource-link-btn" aria-label="Explore Laboratory Manuals and Question Papers">
-              <span>Explore Guides</span>
               <span class="resource-arrow" aria-hidden="true">&rarr;</span>
             </a>
           </div>
@@ -486,7 +606,7 @@
         </div>
         <div class="about-lead-actions">
           <a href="about.html" class="home-auth-btn home-login-btn" aria-label="Read full institutional profile about Bharatesh College of Computer Applications">
-            <span>Read Institutional Profile</span>
+            <span>Read More</span>
             <span aria-hidden="true">&rarr;</span>
           </a>
         </div>
@@ -495,7 +615,7 @@
       <!-- 3 Role Modules -->
       <div class="about-roles-grid">
         <!-- Student Module -->
-        <article class="about-role-card reveal-item">
+        <article class="about-role-card hp-accent-card hp-accent-blue reveal-item">
           <div class="about-role-header">
             <div class="about-role-pod pod-blue" aria-hidden="true"><cs-icon name="graduation-cap" size="26"></cs-icon></div>
             <div class="about-role-title-wrap">
@@ -511,7 +631,7 @@
         </article>
 
         <!-- Faculty Module -->
-        <article class="about-role-card reveal-item">
+        <article class="about-role-card hp-accent-card hp-accent-purple reveal-item">
           <div class="about-role-header">
             <div class="about-role-pod pod-cyan" aria-hidden="true"><cs-icon name="presentation" size="26"></cs-icon></div>
             <div class="about-role-title-wrap">
@@ -527,7 +647,7 @@
         </article>
 
         <!-- Admin Module -->
-        <article class="about-role-card reveal-item">
+        <article class="about-role-card hp-accent-card hp-accent-green reveal-item">
           <div class="about-role-header">
             <div class="about-role-pod pod-emerald" aria-hidden="true"><cs-icon name="shield" size="26"></cs-icon></div>
             <div class="about-role-title-wrap">
@@ -541,52 +661,6 @@
             <li><span class="about-point-check" aria-hidden="true">✓</span> Global institutional notice broadcasts</li>
           </ul>
         </article>
-      </div>
-    </section>
-
-    <!-- CAMPUS VOICES / TESTIMONIALS (Preserves exact #student-community ID for nav and tests) -->
-    <section id="student-community" class="home-section testimonials-section" aria-labelledby="testimonialsTitle">
-      <div class="home-section-heading reveal-item">
-        <span class="section-kicker">CAMPUS VOICES</span>
-        <h2 id="testimonialsTitle" style="color: #102A56;">What Our Students &amp; Faculty Say</h2>
-        <p>Real experiences from our Bharatesh BCA college community.</p>
-      </div>
-      <div id="publicTestimonials" class="testimonial-grid" aria-live="polite">
-        <div class="testimonial-card">
-          <div class="testimonial-stars" aria-label="5 out of 5 stars">★★★★★</div>
-          <p class="testimonial-quote">&ldquo;CampusSphere streamlines our daily attendance, academic notices, and marks tracking with real-time accuracy. Having everything accessible in one light-speed portal makes campus life effortless.&rdquo;</p>
-          <div class="testimonial-author">
-            <div class="author-avatar" aria-hidden="true"><cs-icon name="graduation-cap" size="21"></cs-icon></div>
-            <div>
-              <strong>BCA Department Scholar</strong>
-              <small>Bharatesh College of Computer Applications</small>
-            </div>
-          </div>
-        </div>
-
-        <div class="testimonial-card">
-          <div class="testimonial-stars" aria-label="5 out of 5 stars">★★★★★</div>
-          <p class="testimonial-quote">&ldquo;Marking attendance, managing division assignments, and publishing examination evaluations is completely instantaneous. The platform gives our teaching faculty maximum focus on students.&rdquo;</p>
-          <div class="testimonial-author">
-            <div class="author-avatar" aria-hidden="true"><cs-icon name="graduation-cap" size="21"></cs-icon></div>
-            <div>
-              <strong>Faculty Professor</strong>
-              <small>Dept. of Computer Science &amp; Applications</small>
-            </div>
-          </div>
-        </div>
-
-        <div class="testimonial-card">
-          <div class="testimonial-stars" aria-label="5 out of 5 stars">★★★★★</div>
-          <p class="testimonial-quote">&ldquo;Institutional announcements, syllabus outlines, and student division sync work flawlessly across the campus. It sets a new benchmark for modern collegiate infrastructure.&rdquo;</p>
-          <div class="testimonial-author">
-            <div class="author-avatar" aria-hidden="true"><cs-icon name="landmark" size="21"></cs-icon></div>
-            <div>
-              <strong>Academic Coordinator</strong>
-              <small>Bharatesh BCA, Belagavi</small>
-            </div>
-          </div>
-        </div>
       </div>
     </section>
 
@@ -719,7 +793,6 @@
           <a href="courses.html">Courses &amp; Syllabus</a>
           <a href="#students-faculty-count">Faculty &amp; Students</a>
           <a href="#why-campussphere">Why CampusSphere</a>
-          <a href="#campus-announcements">Announcements</a>
           <a href="#academic-resources">Academic Resources</a>
           <a href="about.html">About CampusSphere</a>
           <a href="#campus-contact">Contact Us</a>
@@ -1744,7 +1817,7 @@
   <script src="/js/auth.js"></script>
   <script src="/js/charts.js?v=20261220_stab1"></script>
   <script src="/js/dashboard.js"></script>
-  <script src="/script.js?v=20261221_cp1"></script>
+  <script src="/script.js?v=20261223_hp1"></script>
 </body>
 
 </html>

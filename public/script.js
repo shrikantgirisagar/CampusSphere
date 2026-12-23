@@ -16629,10 +16629,8 @@ executeUniversalAutoSync();
   const sections = [
     { id: "publicHome", links: ["Home"] },
     { id: "why-campussphere", links: ["Why CampusSphere", "Features"] },
-    { id: "campus-announcements", links: ["Announcements"] },
     { id: "academic-resources", links: ["Resources"] },
     { id: "about-campussphere", links: ["About"] },
-    { id: "student-community", links: ["Community"] },
     { id: "campus-contact", links: ["Contact"] }
   ];
   const navLinks = Array.from(home.querySelectorAll(".public-nav-link"));

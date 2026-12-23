@@ -4,7 +4,7 @@
    - Versioned Safe Static Asset Caching (Never caches /api)
    ============================================================================ */
 
-const CACHE_NAME = "campussphere-static-v18";
+const CACHE_NAME = "campussphere-static-v29";
 const STATIC_ASSETS = [
   "/",
   "/index.html",
