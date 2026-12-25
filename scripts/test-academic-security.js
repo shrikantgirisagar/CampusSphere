@@ -313,7 +313,7 @@ async function run() {
     const hasAllNote = notes.some(n => n.division === 'All Divisions');
 
     const notices = d10.notices || [];
-    const hasFacultyNotice = notices.some(n => n.target === 'faculty');
+    const hasActiveNoticeLeak = notices.length > 0;
 
     const delAsgns = d10.deletedAssignments || [];
     const hasAliceDel = delAsgns.some(k => k.startsWith(`${aliceUser}___`));
@@ -324,11 +324,11 @@ async function run() {
       hasAliceAttendance && !hasBobAttendance &&
       hasAliceAsgn && !hasBobAsgn && hasDivAAsgn && !hasDivBAsgn &&
       hasDivANote && !hasDivBNote && hasAllNote &&
-      !hasFacultyNotice &&
+      !hasActiveNoticeLeak &&
       hasAliceDel && !hasBobDel;
 
-    assertTest(studentIsolationPass, 'Student academic data isolation & redaction strictly enforced',
-      `AliceStu:${hasAliceStudent} BobStu:${hasBobStudent} BobAtt:${hasBobAttendance} BobAsgn:${hasBobAsgn} DivBAsgn:${hasDivBAsgn} DivBNote:${hasDivBNote} FacNot:${hasFacultyNotice} BobDel:${hasBobDel}`);
+    assertTest(studentIsolationPass, 'Student academic data isolation & redaction strictly enforced (notices retired/empty)',
+      `AliceStu:${hasAliceStudent} BobStu:${hasBobStudent} BobAtt:${hasBobAttendance} BobAsgn:${hasBobAsgn} DivBAsgn:${hasDivBAsgn} DivBNote:${hasDivBNote} NoticesLen:${notices.length} BobDel:${hasBobDel}`);
 
     // Test 11: IDOR Attack Prevention: Alice tries to fetch Bob's data via query param
     const t11 = await request('GET', `/api/academic/data?username=${bobUser}&studentId=${bobUser}&role=admin`, { Authorization: `Bearer ${aliceToken}` });
@@ -342,10 +342,9 @@ async function run() {
     const d12 = t12.body?.data || {};
     const facSeesUnassignedMath = Boolean(d12.students?.[aliceUser]?.marks?.math || d12.students?.[bobUser]?.marks?.math);
     const facSeesUnassignedAsgn = (d12.assignments || []).some(a => a.id === `asgn-alice-${timeTag}` || a.id === `asgn-bob-${timeTag}` || a.id === `asgn-broadcast-divb-${timeTag}`);
-    const facSeesStudentOnlyNotice = (d12.notices || []).some(n => n.id === `not-diva-${timeTag}`);
-    const facSeesCampusNotice = (d12.notices || []).some(n => n.id === `not-all-${timeTag}`) && (d12.notices || []).some(n => n.id === `not-fac-${timeTag}`);
-    const facultyPrivacyScoped = t12.status === 200 && !facSeesUnassignedMath && !facSeesUnassignedAsgn && !facSeesStudentOnlyNotice && facSeesCampusNotice;
-    assertTest(facultyPrivacyScoped, 'Faculty GET /api/academic/data redacts unassigned marks, assignments & student-only notices while keeping faculty/all notices');
+    const facNoticesCount = (d12.notices || []).length;
+    const facultyPrivacyScoped = t12.status === 200 && !facSeesUnassignedMath && !facSeesUnassignedAsgn && facNoticesCount === 0;
+    assertTest(facultyPrivacyScoped, 'Faculty GET /api/academic/data redacts unassigned marks & assignments and returns empty retired notices array');
 
     // Test 13: GET /api/academic/data with admin token -> full operational data
     const t13 = await request('GET', '/api/academic/data', { Authorization: `Bearer ${adminToken}` });
@@ -396,13 +395,13 @@ async function run() {
     });
     const t15_admin = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${adminToken}` }, { data: { academicYear: activeYear } });
 
-    // Verify spoofed notice in store was sanitized
+    // Verify incoming retired notices payload in sync is ignored and never written to store
     const verifyStore = await AcademicStore.findOne({ storeKey: 'default_academic_store' });
     const spoofNotice = (verifyStore.notices || []).find(n => n.id === `not-spoof-${timeTag}`);
-    const authorRoleSanitized = spoofNotice ? spoofNotice.authorRole === 'faculty' : true;
+    const retiredNoticeIgnored = !spoofNotice;
 
-    const academicSyncPass = t15_noAuth.status === 401 && t15_student.status === 403 && t15_faculty.status === 200 && t15_admin.status === 200 && authorRoleSanitized;
-    assertTest(academicSyncPass, 'POST /api/academic/sync RBAC & Faculty Notice authorRole spoof prevention', `fac=${t15_faculty.status}:${t15_faculty.body?.code || t15_faculty.body?.message} adm=${t15_admin.status}`);
+    const academicSyncPass = t15_noAuth.status === 401 && t15_student.status === 403 && t15_faculty.status === 200 && t15_admin.status === 200 && retiredNoticeIgnored;
+    assertTest(academicSyncPass, 'POST /api/academic/sync RBAC & retired notices payload ignored', `fac=${t15_faculty.status}:${t15_faculty.body?.code || t15_faculty.body?.message} adm=${t15_admin.status}`);
 
     // =========================================================================
     // FP1 Security Hardening Regression Checks (S-2 through S-7)
@@ -850,34 +849,24 @@ async function run() {
       'FP2 Test 26: Scoped notes enforce division & authorship bounds across create and delete'
     );
 
-    // Test 27 (FP2-B): Scoped notices create/delete isolate ownership and force faculty authorRole
-    const t27_create = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
-      id: `fp2_not_${timeTag}`,
-      title: 'FP2 Faculty Notice',
-      text: 'Scoped notice test',
-      category: 'Academic',
-      target: 'student',
-      targetDivision: 'Div A',
-      targetSemester: '1st Semester',
-      subject: 'sub-bca101',
-      academicYear: activeYear
+    // Test 27 (FP2-B): Retired notices endpoints return 410 Gone (FEATURE_RETIRED) across all HTTP methods
+    const t27_get = await request('GET', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` });
+    const t27_post = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
+      id: `fp2_not_${timeTag}`, title: 'FP2 Faculty Notice', text: 'Retired', academicYear: activeYear
     });
-    const t27_spoofMass = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
-      title: 'Spoof Role',
-      text: 'Test',
-      authorRole: 'admin',
-      academicYear: activeYear
+    const t27_put = await request('PUT', `/api/academic/notices/fp2_not_${timeTag}`, { Authorization: `Bearer ${facDivAToken}` }, {
+      title: 'Retired PUT', academicYear: activeYear
     });
-    const t27_peerDel = await request('DELETE', `/api/academic/notices/fp2_not_${timeTag}?academicYear=${encodeURIComponent(activeYear)}`, {
-      Authorization: `Bearer ${facultyToken}`
+    const t27_patch = await request('PATCH', `/api/academic/notices/fp2_not_${timeTag}`, { Authorization: `Bearer ${facDivAToken}` }, {
+      title: 'Retired PATCH', academicYear: activeYear
     });
-    const t27_ownDel = await request('DELETE', `/api/academic/notices/fp2_not_${timeTag}?academicYear=${encodeURIComponent(activeYear)}`, {
+    const t27_del = await request('DELETE', `/api/academic/notices/fp2_not_${timeTag}?academicYear=${encodeURIComponent(activeYear)}`, {
       Authorization: `Bearer ${facDivAToken}`
     });
+    const isRetired410 = (r) => r.status === 410 && r.body?.success === false && r.body?.code === 'FEATURE_RETIRED';
     assertTest(
-      t27_create.status === 200 && t27_create.body?.notice?.authorRole === 'faculty' &&
-      t27_spoofMass.status === 400 && t27_peerDel.status === 403 && t27_ownDel.status === 200,
-      'FP2 Test 27: Scoped notices enforce canonical authorRole, reject mass assignment (400), and isolate deletion'
+      isRetired410(t27_get) && isRetired410(t27_post) && isRetired410(t27_put) && isRetired410(t27_patch) && isRetired410(t27_del),
+      'FP2 Test 27: Retired /api/academic/notices endpoints return 410 FEATURE_RETIRED for GET/POST/PUT/PATCH/DELETE'
     );
 
     // Test 28 (FP2-C): Attendance GET/POST/PUT/DELETE/SubjectClear deduplicate retries & isolate divisions
@@ -1102,40 +1091,21 @@ async function run() {
     const stuSem3Login = await request('POST', '/api/auth/login', {}, { role: 'student', username: stuSem3User, password: testPassword });
     const stuSem3Token = stuSem3Login.body?.token;
 
-    // FP4 Test 31 (H-3 Notice Targeting): Missing/broadcast/unauthorized division/sem fail closed; Div A Sem 1 isolated to Alice
-    const fp4_notValid = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
+    // FP4 Test 31 (Retired Notices API & Data Redaction): Notice publish attempts return 410 FEATURE_RETIRED and student feeds return empty notices array
+    const fp4_notFac = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
       id: `fp4_not_diva_${timeTag}`,
       title: 'FP4 Div A Sem 1 Notice',
-      text: 'Targeted exclusively to 1st Sem Div A',
-      category: 'Academic',
+      text: 'Retired',
       target: 'student',
       targetDivision: 'Div A',
       targetSemester: '1st Semester',
       subject: 'sub-bca101',
       academicYear: activeYear
     });
-    const fp4_notMissing = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
-      title: 'Missing Targeting', text: 'Should reject', target: 'student', academicYear: activeYear
-    });
-    const fp4_notBroadcast = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
-      title: 'Broadcast Attempt', text: 'Should reject', target: 'all', targetDivision: 'Div A', targetSemester: '1st Semester', academicYear: activeYear
-    });
-    const fp4_notFacTarget = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
-      title: 'Faculty Only Attempt', text: 'Should reject', target: 'faculty', targetDivision: 'Div A', targetSemester: '1st Semester', academicYear: activeYear
-    });
-    const fp4_notWrongDiv = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
-      title: 'Wrong Div Attempt', text: 'Should reject', target: 'student', targetDivision: 'Div B', targetSemester: '1st Semester', academicYear: activeYear
-    });
-    const fp4_notAllDiv = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
-      title: 'All Div Attempt', text: 'Should reject', target: 'student', targetDivision: 'All Divisions', targetSemester: '1st Semester', academicYear: activeYear
-    });
-    const fp4_notWrongSem = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
-      title: 'Wrong Sem Attempt', text: 'Should reject', target: 'student', targetDivision: 'Div A', targetSemester: '3rd Semester', academicYear: activeYear
-    });
     const fp4_notAdminAll = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${adminToken}` }, {
       id: `fp4_adm_all_${timeTag}`,
       title: 'Admin Campus Broadcast',
-      text: 'Admin all students & faculty',
+      text: 'Retired',
       target: 'all',
       academicYear: activeYear
     });
@@ -1147,17 +1117,12 @@ async function run() {
     const s3Notices = sem3Data31.body?.data?.notices || [];
 
     assertTest(
-      fp4_notValid.status === 200 &&
-      fp4_notMissing.status === 400 && fp4_notMissing.body?.code === 'NOTICE_TARGET_REQUIRED' &&
-      fp4_notBroadcast.status === 403 && fp4_notFacTarget.status === 403 &&
-      fp4_notWrongDiv.status === 403 && fp4_notAllDiv.status === 403 && fp4_notWrongSem.status === 403 &&
-      fp4_notAdminAll.status === 200 &&
-      aNotices.some(n => n.id === `fp4_not_diva_${timeTag}`) &&
-      !bNotices.some(n => n.id === `fp4_not_diva_${timeTag}`) &&
-      !s3Notices.some(n => n.id === `fp4_not_diva_${timeTag}`) &&
-      aNotices.some(n => n.id === `fp4_adm_all_${timeTag}`) &&
-      bNotices.some(n => n.id === `fp4_adm_all_${timeTag}`),
-      'FP4 Test 31: Faculty notice enforces server-validated division+semester targeting, rejects missing/broadcast attempts, and preserves admin broadcasts'
+      isRetired410(fp4_notFac) &&
+      isRetired410(fp4_notAdminAll) &&
+      aNotices.length === 0 &&
+      bNotices.length === 0 &&
+      s3Notices.length === 0,
+      'FP4 Test 31: Retired notice publish returns 410 FEATURE_RETIRED for faculty & admin, and GET /api/academic/data returns empty notices for all students'
     );
 
     // FP4 Test 32 (H-3 & M-5 Push Notification Parity): Notice push recipients match division/semester; all-null & repeat marks send zero pushes
@@ -1183,16 +1148,7 @@ async function run() {
     ]);
 
     try {
-      await pushService.notifyNotice({
-        id: `push_fac_${timeTag}`, title: 'Div A Push', authorRole: 'faculty', target: 'student',
-        targetDivision: 'Div A', targetSemester: '1st Semester', academicYear: activeYear
-      }, { role: 'faculty', username: facDivAUser });
-      const facPushRecipients = sentPushTargets.filter(x => x.payload.tag === `notice-push_fac_${timeTag}`).map(x => x.endpoint);
-
-      await pushService.notifyNotice({
-        id: `push_untargeted_${timeTag}`, title: 'Untargeted Legacy', authorRole: 'faculty', target: 'student', academicYear: activeYear
-      }, { role: 'faculty', username: facDivAUser });
-      const untargetedCount = sentPushTargets.filter(x => x.payload.tag === `notice-push_untargeted_${timeTag}`).length;
+      const notifyNoticeRetired = typeof pushService.notifyNotice === 'undefined';
 
       // M-5: All-null marks generate 0 pushes; mixed marks generate 1 push; identical re-save generates 0 duplicates
       const nullMarks = { internal1: null, internal2: null, assignment: null, total: null, academicYear: activeYear };
@@ -1205,11 +1161,10 @@ async function run() {
       const mixedMarkPushes = sentPushTargets.filter(x => x.payload.type === 'marks');
 
       assertTest(
-        facPushRecipients.length === 1 && facPushRecipients[0].endsWith(`/alice_${timeTag}`) &&
-        untargetedCount === 0 &&
+        notifyNoticeRetired &&
         nullMarkPushes === 0 &&
         mixedMarkPushes.length === 1 && mixedMarkPushes[0].endpoint.endsWith(`/alice_${timeTag}`),
-        'FP4 Test 32: Push notifications match faculty notice semester/division scope, block all-null marks alerts, and prevent duplicate marks alerts'
+        'FP4 Test 32: notifyNotice is retired while shared marks push notifications block all-null alerts and prevent duplicate alerts'
       );
     } finally {
       webpush.setVapidDetails = origSetVapid;
@@ -1232,25 +1187,25 @@ async function run() {
       subject: 'sub-bca101', semester: '1st Semester', division: 'Div A', title: 'Txt Note',
       fileName: 'notes.txt', fileData: unsupportedTxtData, academicYear: activeYear
     });
-    const badNoticeAtt = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
-      title: 'Bad Notice File', text: 'Invalid file', target: 'student', targetDivision: 'Div A', targetSemester: '1st Semester',
-      fileName: 'notes.txt', fileData: unsupportedTxtData, academicYear: activeYear
+    const retiredNoticeAtt = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
+      title: 'Retired Notice File', text: 'Retired', target: 'student', targetDivision: 'Div A', targetSemester: '1st Semester',
+      fileName: 'notice.png', fileData: validPngData, academicYear: activeYear
     });
-    const goodNoticeAtt = await request('POST', '/api/academic/notices', { Authorization: `Bearer ${facDivAToken}` }, {
-      id: `fp4_not_att_${timeTag}`, title: 'Div A PNG Notice', text: 'With attachment', target: 'student',
-      targetDivision: 'Div A', targetSemester: '1st Semester', fileName: 'notice.png', fileData: validPngData, academicYear: activeYear
+    const goodNoteAtt = await request('POST', '/api/academic/notes', { Authorization: `Bearer ${facDivAToken}` }, {
+      id: `fp4_note_att_${timeTag}`, subject: 'sub-bca101', semester: '1st Semester', division: 'Div A',
+      title: 'Div A PNG Note', fileName: 'note.png', fileData: validPngData, academicYear: activeYear
     });
-    const noticeAttUrl = goodNoticeAtt.body?.notice?.fileData || '';
-    const aliceAttDl = await request('GET', noticeAttUrl, { Authorization: `Bearer ${aliceToken}` });
-    const bobAttDl = await request('GET', noticeAttUrl, { Authorization: `Bearer ${bobToken}` });
+    const noteAttUrl = goodNoteAtt.body?.note?.fileData || '';
+    const aliceAttDl = await request('GET', noteAttUrl, { Authorization: `Bearer ${aliceToken}` });
+    const bobAttDl = await request('GET', noteAttUrl, { Authorization: `Bearer ${bobToken}` });
 
     assertTest(
       badAsgnAtt.status === 400 && badAsgnAtt.body?.code === 'INVALID_ATTACHMENT' &&
       badNoteAtt.status === 400 && badNoteAtt.body?.code === 'INVALID_ATTACHMENT' &&
-      badNoticeAtt.status === 400 && badNoticeAtt.body?.code === 'INVALID_ATTACHMENT' &&
-      goodNoticeAtt.status === 200 && noticeAttUrl.startsWith('/api/academic/attachments/') &&
+      isRetired410(retiredNoticeAtt) &&
+      goodNoteAtt.status === 200 && noteAttUrl.startsWith('/api/academic/attachments/') &&
       aliceAttDl.status === 200 && bobAttDl.status === 403,
-      'FP4 Test 33: Unsupported/spoofed attachments return 400 INVALID_ATTACHMENT (zero silent loss) and notice attachments enforce disk storage & division access'
+      'FP4 Test 33: Unsupported/spoofed attachments return 400 INVALID_ATTACHMENT, retired notices return 410, and note attachments enforce disk storage & division access'
     );
 
     // FP4 Test 34 (M-4 Assignment/Notes Targeting & Scoped Clear-All): Div C dynamic targeting & clear isolation
@@ -1522,7 +1477,7 @@ async function run() {
     const t30_notice = await requestStandalone('POST', '/api/academic/notices', { Authorization: `Bearer ${sFacToken}` }, {
       id: `s_not_${timeTag}`,
       title: 'Standalone Scoped Notice',
-      text: 'Works without replica set',
+      text: 'Retired endpoint',
       target: 'student',
       targetDivision: 'Div A',
       targetSemester: '1st Semester',
@@ -1530,8 +1485,9 @@ async function run() {
       academicYear: sYear
     });
     assertTest(
-      t30_marks.status === 200 && t30_asgn.status === 200 && t30_note.status === 200 && t30_notice.status === 200,
-      'FP2 Standalone Test 30: Dedicated Marks, Assignments, Notes & Notices succeed on standalone MongoDB alongside historical records'
+      t30_marks.status === 200 && t30_asgn.status === 200 && t30_note.status === 200 &&
+      t30_notice.status === 410 && t30_notice.body?.success === false && t30_notice.body?.code === 'FEATURE_RETIRED',
+      'FP2 Standalone Test 30: Dedicated Marks, Assignments & Notes succeed on standalone MongoDB while retired Notices return 410 FEATURE_RETIRED'
     );
 
     // Test 31 (Standalone Monolithic Sync Distinction): POST /api/academic/sync fails closed with 503 TRANSACTIONS_REQUIRED

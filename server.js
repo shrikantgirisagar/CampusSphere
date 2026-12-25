@@ -56,7 +56,6 @@ const pushService = NO_RUNTIME_SIDE_EFFECTS
       notifyMarks: async () => {},
       notifyAssignment: async () => {},
       notifyNote: async () => {},
-      notifyNotice: async () => {},
       notifyFacultyApproved: async () => ({ total: 0, sent: 0, failed: 0, removed: 0, skipped: true, reason: "skipped_startup", status: "skipped" })
     }
   : require("./services/pushNotificationService");
@@ -7232,115 +7231,6 @@ function isUniversalSemesterValue(semValue) {
   return !s || s === "all" || s === "allsemesters";
 }
 
-function resolveAndValidateNoticeTargeting(user, rawNotice = {}, academicYear, storeDivisions = null) {
-  const rawTarget = rawNotice.target ? stripHtmlTags(String(rawNotice.target)).trim().toLowerCase() : "";
-  const rawDiv = rawNotice.targetDivision ? stripHtmlTags(String(rawNotice.targetDivision)).trim() : "";
-  const rawSem = rawNotice.targetSemester ? stripHtmlTags(String(rawNotice.targetSemester)).trim() : "";
-  const rawSub = rawNotice.subject ? stripHtmlTags(String(rawNotice.subject)).trim() : "";
-
-  if (user.role === "admin") {
-    const target = rawTarget || "all";
-    if (!["all", "student", "faculty"].includes(target)) {
-      return { valid: false, status: 400, code: "INVALID_NOTICE", message: "Invalid notice target." };
-    }
-    return {
-      valid: true,
-      target,
-      targetRole: target,
-      targetDivision: rawDiv || "all",
-      targetSemester: rawSem || "all",
-      subject: rawSub
-    };
-  }
-
-  if (user.role !== "faculty") {
-    return { valid: false, status: 403, code: "ROLE_NOT_AUTHORIZED", message: "Requires faculty or admin role." };
-  }
-
-  if (rawTarget === "all" || rawTarget === "faculty") {
-    return {
-      valid: false,
-      status: 403,
-      code: "UNAUTHORIZED_NOTICE_TARGET",
-      message: "Forbidden: Faculty notices cannot broadcast to all users or other faculty members."
-    };
-  }
-  if (rawTarget && rawTarget !== "student") {
-    return { valid: false, status: 400, code: "INVALID_NOTICE", message: "Invalid notice target for faculty." };
-  }
-
-  if (!rawSem || isUniversalSemesterValue(rawSem) || !rawDiv) {
-    return {
-      valid: false,
-      status: 400,
-      code: "NOTICE_TARGET_REQUIRED",
-      message: "Faculty notices must explicitly specify an authorized targetSemester and targetDivision."
-    };
-  }
-
-  const scope = getFacultyAuthorizedScope(user, academicYear);
-  if (!scope.isAuthorized || !Array.isArray(scope.subjects) || scope.subjects.length === 0) {
-    return {
-      valid: false,
-      status: 403,
-      code: scope.code || "FACULTY_UNAUTHORIZED",
-      message: scope.reason || "Faculty is not authorized for the requested academic year."
-    };
-  }
-
-  let matchedSubject = "";
-  if (rawSub) {
-    const authRes = validateFacultyAttendanceAuthorization(user, rawSub, rawDiv, rawSem, academicYear);
-    if (!authRes.authorized) {
-      return { valid: false, status: 403, code: authRes.code || "FACULTY_UNAUTHORIZED", message: authRes.reason };
-    }
-    matchedSubject = rawSub;
-  } else {
-    const matchingSub = scope.subjects.find(sub =>
-      validateFacultyAttendanceAuthorization(user, sub, rawDiv, rawSem, academicYear).authorized
-    );
-    if (!matchingSub) {
-      return {
-        valid: false,
-        status: 403,
-        code: "UNAUTHORIZED_NOTICE_TARGET",
-        message: `Access forbidden: You are not allocated to '${rawSem}' (${rawDiv}) for academic year '${academicYear}'.`
-      };
-    }
-    matchedSubject = matchingSub;
-  }
-
-  // Validate division token(s) against configured course-year catalog when non-universal
-  if (!isUniversalDivisionValue(rawDiv) && storeDivisions) {
-    const normDivs = normalizeStoreDivisions(storeDivisions);
-    const courseYr = getCourseYearForSemester(rawSem);
-    const configured = Array.isArray(normDivs[courseYr]) ? normDivs[courseYr] : [];
-    const tokens = normalizeDivisionTokens(rawDiv);
-    const facRule = scope.divisionsBySubject[matchedSubject] || scope.defaultDivision || "";
-    const allKnownOrAllocated = tokens.every(tok =>
-      configured.some(c => doesDivisionRuleAllow(c, tok)) ||
-      (!isUniversalDivisionValue(facRule) && doesDivisionRuleAllow(facRule, tok))
-    );
-    if (configured.length > 0 && !allKnownOrAllocated) {
-      return {
-        valid: false,
-        status: 400,
-        code: "INVALID_DIVISION",
-        message: `Invalid target division '${rawDiv}' for ${courseYr}.`
-      };
-    }
-  }
-
-  return {
-    valid: true,
-    target: "student",
-    targetRole: "student",
-    targetDivision: rawDiv,
-    targetSemester: rawSem,
-    subject: matchedSubject
-  };
-}
-
 function recalculateOverallAttendance(dailyAttendance = [], students = {}, targetSubject = null, targetAcademicYear = null) {
   if (!Array.isArray(dailyAttendance) || !students || typeof students !== "object") return;
   const fallbackYear = targetAcademicYear ? String(targetAcademicYear).trim() : "";
@@ -9133,28 +9023,6 @@ app.get("/api/academic/data", requireAuth(), async (req, res) => {
 
       const allowAllStudentBroadcast = !isGraduatedStudent || (hasYearQuery && historicalAllowed && targetStudentYear !== activeYearCode);
 
-      const scopedNotices = (store.notices || []).filter(n => {
-        if (!n || typeof n !== "object") return false;
-        if (isGraduatedStudent && !hasYearQuery) return false;
-        const nYear = String(n.academicYear || "").trim();
-        if (!targetStudentYear || !nYear || !areAcademicYearsEqual(nYear, targetStudentYear) || !historicalAllowed) return false;
-        const tRole = String(n.target || n.targetRole || "all").trim().toLowerCase();
-        if (tRole !== "all" && tRole !== "student") return false;
-        const isFacultyAuthored = String(n.authorRole || "").trim().toLowerCase() === "faculty";
-        const nDiv = String(n.targetDivision || (isFacultyAuthored ? "" : "all")).trim();
-        const nSemRaw = String(n.targetSemester || (isFacultyAuthored ? "" : "all")).trim();
-        const nSemNorm = nSemRaw.toLowerCase().replace(/[\s_-]+/g, "");
-        if (isFacultyAuthored) {
-          if (!nDiv || !nSemRaw || isUniversalSemesterValue(nSemRaw)) return false;
-          if (!studentSem || nSemNorm !== studentSem.replace(/[\s_-]+/g, "")) return false;
-          if (!studentDiv || !doesDivisionRuleAllow(nDiv, studentDiv)) return false;
-          return true;
-        }
-        if (!isUniversalDiv(nDiv) && (!studentDiv || !doesDivisionRuleAllow(nDiv, studentDiv))) return false;
-        if (nSemRaw && !isUniversalSemesterValue(nSemRaw) && (!studentSem || nSemNorm !== studentSem.replace(/[\s_-]+/g, ""))) return false;
-        return true;
-      });
-
       const scopedAssignments = (store.assignments || []).filter(a => {
         if (!a || typeof a !== "object") return false;
         if (a.student && a.student.toLowerCase() === normUsername) {
@@ -9237,7 +9105,7 @@ app.get("/api/academic/data", requireAuth(), async (req, res) => {
         success: true,
         data: {
           students: studentRec,
-          notices: scopedNotices,
+          notices: [],
           timetable: scopedLegacyTimetable,
           timetableHeader: store.timetableHeader || {},
           customBreakRows: store.customBreakRows || {},
@@ -9359,15 +9227,6 @@ app.get("/api/academic/data", requireAuth(), async (req, res) => {
         return validateFacultyAttendanceAuthorization(req.user, note.subject, effDiv, effSem, effYear).authorized;
       });
 
-      const facultyNotices = (store.notices || []).filter(n => {
-        if (!n || typeof n !== "object") return false;
-        if (targetYear && String(n.academicYear || "").trim() !== targetYear) return false;
-        const tgt = String(n.target || "all").trim().toLowerCase();
-        const owner = String(n.authorUsername || n.postedBy || "").trim().toLowerCase();
-        if (owner && owner === facultyUserLower) return true;
-        return tgt === "all" || tgt === "faculty";
-      });
-
       const facultySubjectMarksConfig = {};
       if (scope.isAuthorized && Array.isArray(scope.subjects)) {
         for (const [cfgSub, cfgVal] of Object.entries(store.subjectMarksConfig || {})) {
@@ -9399,7 +9258,7 @@ app.get("/api/academic/data", requireAuth(), async (req, res) => {
         success: true,
         data: {
           students: facultyStudents,
-          notices: facultyNotices,
+          notices: [],
           timetable: facultyTimetable,
           timetableHeader: store.timetableHeader || {},
           customBreakRows: store.customBreakRows || {},
@@ -9422,7 +9281,7 @@ app.get("/api/academic/data", requireAuth(), async (req, res) => {
         success: true,
         data: {
           students: store.students || {},
-          notices: store.notices || [],
+          notices: [],
           timetable: store.timetable || [],
           timetableHeader: store.timetableHeader || {},
           customBreakRows: store.customBreakRows || {},
@@ -9445,13 +9304,6 @@ app.get("/api/academic/data", requireAuth(), async (req, res) => {
     res.status(500).json({ success: false, message: "Failed to fetch academic data." });
   }
 });
-
-function getDeterministicNoticeId(n, idx = 0) {
-  if (n.id) return String(n.id).trim();
-  if (n.noticeId) return String(n.noticeId).trim();
-  const raw = `${n.title || ""}_${n.date || ""}_${n.postedBy || ""}_${idx}`;
-  return "notice-" + crypto.createHash("sha256").update(raw).digest("hex").slice(0, 16);
-}
 
 function getDeterministicAttendanceId(a, idx = 0) {
   if (a.id) return String(a.id).trim();
@@ -9495,7 +9347,6 @@ async function syncCollectionsFromAcademicData(payload = {}, options = {}) {
     session = null,
     ordered = false,
     throwOnError = false,
-    deletedNoticesScoped = null,
     deletedAttendanceScoped = null,
     deletedAssignmentsScoped = null,
     deletedNotesScoped = null
@@ -9506,63 +9357,7 @@ async function syncCollectionsFromAcademicData(payload = {}, options = {}) {
       const bulkOpts = { ordered, ...(session ? { session } : {}) };
       const writeOpts = session ? { session } : {};
 
-      // 1. Sync Notices into MongoDB 'notices' collection via year-scoped bulkWrite upsert
-      if (Array.isArray(payload.notices) && payload.notices.length > 0) {
-        const noticeOps = payload.notices
-          .filter(n => n && typeof n === "object")
-          .map((n, idx) => {
-            const noticeId = getDeterministicNoticeId(n, idx);
-            const nYear = n.academicYear ? String(n.academicYear).trim() : "";
-            const canonicalAuthorUser = stripHtmlTags(n.authorUsername || n.postedBy || "");
-            const canonicalDisplayName = stripHtmlTags(n.postedByName || n.authorName || n.author || "");
-            const canonicalAuthorRole = stripHtmlTags(n.authorRole || "");
-            return {
-              updateOne: {
-                filter: nYear ? { noticeId, academicYear: nYear } : { noticeId },
-                update: {
-                  $set: {
-                    id: n.id ? String(n.id).trim() : noticeId,
-                    noticeId,
-                    title: stripHtmlTags(n.title) || "Untitled Notice",
-                    text: stripHtmlTags(n.text || n.content || ""),
-                    content: stripHtmlTags(n.content || n.text || ""),
-                    date: n.date ? stripHtmlTags(String(n.date)).trim() : "",
-                    target: n.target || "all",
-                    postedBy: canonicalAuthorUser,
-                    postedByName: canonicalDisplayName,
-                    authorRole: canonicalAuthorRole,
-                    authorName: canonicalDisplayName,
-                    authorUsername: canonicalAuthorUser,
-                    academicYear: nYear,
-                    targetRole: n.targetRole || n.target || "all",
-                    targetDivision: n.targetDivision || "all",
-                    targetSemester: n.targetSemester || "all",
-                    fileName: stripHtmlTags(n.fileName || ""),
-                    fileData: n.fileData || "",
-                    isImportant: Boolean(n.isImportant)
-                  }
-                },
-                upsert: true
-              }
-            };
-          });
-        if (noticeOps.length > 0) {
-          await Notice.bulkWrite(noticeOps, bulkOpts);
-        }
-      }
-
-      // Explicit year-scoped notice deletion ONLY (unscoped bare noticeId deletion prohibited)
-      if (Array.isArray(deletedNoticesScoped) && deletedNoticesScoped.length > 0) {
-        const scopedNoticeConditions = deletedNoticesScoped
-          .filter(item => item && typeof item.academicYear === "string" && item.academicYear.trim() && item.noticeId)
-          .map(item => ({
-            academicYear: String(item.academicYear).trim(),
-            $or: [{ noticeId: item.noticeId }, { id: item.noticeId }]
-          }));
-        if (scopedNoticeConditions.length > 0) {
-          await Notice.deleteMany({ $or: scopedNoticeConditions }, writeOpts);
-        }
-      }
+      // Notices feature retired: historical 'notices' collection and records remain preserved untouched.
 
       // 2. Sync Daily Attendance into MongoDB 'attendances' collection via year-scoped bulkWrite upsert
       if (Array.isArray(payload.dailyAttendance) && payload.dailyAttendance.length > 0) {
@@ -9741,6 +9536,7 @@ async function syncCollectionsFromAcademicData(payload = {}, options = {}) {
                     subject: n.subject || "",
                     title: stripHtmlTags(n.title) || "Untitled Note",
                     division: stripHtmlTags(n.division || "All Divisions"),
+                    ...(n.semester ? { semester: stripHtmlTags(String(n.semester)).trim() } : {}),
                     fileName: stripHtmlTags(n.fileName || ""),
                     fileData: n.fileData || "",
                     uploadedBy: n.uploadedBy || "",
@@ -10126,249 +9922,7 @@ async function prepareAndValidateAcademicSync(req, payload, existingStore, sessi
     update.students = mergedStudents;
   }
 
-  // 2. Notices & Notice Deletions: year-scoped immutability, canonical authorship & DB+Store sync
-  let stagedNotices = null;
-  let deletedNoticesScoped = null;
-  if (Array.isArray(payload.notices) || Array.isArray(payload.deletedNotices)) {
-    const incomingNotices = Array.isArray(payload.notices) ? payload.notices : [];
-    const rawDelNotices = Array.isArray(payload.deletedNotices) ? payload.deletedNotices : [];
-    const delNoticeIds = [];
-    for (const rawId of rawDelNotices) {
-      if (typeof rawId !== "string" || !rawId.trim()) {
-        return makeSyncRejection(400, "INVALID_NOTICE_ID", "Notice deletion list contains an empty or invalid notice ID.");
-      }
-      delNoticeIds.push(stripHtmlTags(rawId).trim());
-    }
-
-    const referencedNoticeIds = new Set(delNoticeIds);
-    incomingNotices.forEach((n, idx) => {
-      if (n && typeof n === "object") {
-        if (n.id) referencedNoticeIds.add(String(n.id).trim());
-        if (n.noticeId) referencedNoticeIds.add(String(n.noticeId).trim());
-        referencedNoticeIds.add(getDeterministicNoticeId(n, idx));
-      }
-    });
-
-    const refNoticeArr = Array.from(referencedNoticeIds).filter(Boolean);
-    const dbNotices = refNoticeArr.length > 0
-      ? await Notice.find({
-          $or: [{ noticeId: { $in: refNoticeArr } }, { id: { $in: refNoticeArr } }]
-        }).setOptions(session ? { session } : {}).lean()
-      : [];
-
-    const noticeMap = new Map();
-    const storeNoticeById = new Map();
-    (existingStore?.notices || []).forEach((n, idx) => {
-      if (!n || typeof n !== "object") return;
-      const nYear = n.academicYear && typeof n.academicYear === "string" ? n.academicYear.trim() : "";
-      const primaryKey = String(n.id || n.noticeId || n.title || `__idx_${idx}`).trim();
-      noticeMap.set(`${nYear || "__unversioned__"}::${primaryKey}`, n);
-      for (const k of [n.id, n.noticeId]) {
-        if (!k) continue;
-        const cleanK = String(k).trim();
-        if (!storeNoticeById.has(cleanK)) storeNoticeById.set(cleanK, []);
-        storeNoticeById.get(cleanK).push({ entry: n, mapKey: `${nYear || "__unversioned__"}::${primaryKey}` });
-      }
-    });
-
-    const dbNoticeById = new Map();
-    for (const doc of dbNotices) {
-      for (const k of [doc.noticeId, doc.id]) {
-        if (!k) continue;
-        const cleanK = String(k).trim();
-        if (!dbNoticeById.has(cleanK)) dbNoticeById.set(cleanK, []);
-        if (!dbNoticeById.get(cleanK).includes(doc)) dbNoticeById.get(cleanK).push(doc);
-      }
-    }
-
-    stagedNotices = [];
-    for (let idx = 0; idx < incomingNotices.length; idx++) {
-      const rawNotice = incomingNotices[idx];
-      if (!rawNotice || typeof rawNotice !== "object") continue;
-      if (hasMongoOperators(rawNotice)) {
-        return makeSyncRejection(400, "INVALID_PAYLOAD", "MongoDB operators are not permitted in notices.");
-      }
-
-      if (Object.prototype.hasOwnProperty.call(rawNotice, "academicYear")) {
-        if (typeof rawNotice.academicYear !== "string" || !rawNotice.academicYear.trim()) {
-          return makeSyncRejection(400, "ACADEMIC_YEAR_REQUIRED", "Notice entry contains empty or invalid academicYear.");
-        }
-      }
-
-      const candidateIds = Array.from(new Set([
-        rawNotice.id ? String(rawNotice.id).trim() : "",
-        rawNotice.noticeId ? String(rawNotice.noticeId).trim() : "",
-        getDeterministicNoticeId(rawNotice, idx)
-      ].filter(Boolean)));
-
-      const existingMatches = [];
-      for (const cid of candidateIds) {
-        (storeNoticeById.get(cid) || []).forEach(hit => existingMatches.push(hit.entry));
-        (dbNoticeById.get(cid) || []).forEach(doc => existingMatches.push(doc));
-      }
-
-      let effectiveNoticeYear = "";
-      if (existingMatches.length > 0) {
-        const hasUnversioned = existingMatches.some(ex => !ex.academicYear || typeof ex.academicYear !== "string" || !ex.academicYear.trim());
-        if (hasUnversioned) {
-          return makeSyncRejection(
-            409,
-            "IMMUTABLE_RECORD",
-            "Academic notice sync rejected: Unversioned historical notices are immutable and cannot be modified or backfilled."
-          );
-        }
-        const exYears = new Set(existingMatches.map(ex => String(ex.academicYear).trim()));
-        if (exYears.size > 1) {
-          return makeSyncRejection(
-            409,
-            "AMBIGUOUS_NOTICE_RECORD",
-            "Academic notice sync rejected: Notice ID spans multiple academic years."
-          );
-        }
-        const storedNoticeYear = Array.from(exYears)[0];
-        const explicitNoticeYear = rawNotice.academicYear
-          ? stripHtmlTags(String(rawNotice.academicYear)).trim()
-          : explicitPayloadYear;
-        if (explicitNoticeYear && explicitNoticeYear !== storedNoticeYear) {
-          return makeSyncRejection(
-            409,
-            "IMMUTABLE_RECORD",
-            `Academic notice sync rejected: Existing notice belongs to '${storedNoticeYear}' and cannot be reassigned to '${explicitNoticeYear}'.`
-          );
-        }
-        const yrCheck = await requireOperationalYear(storedNoticeYear, "Academic notice sync");
-        if (!yrCheck.ok) return yrCheck.rejection;
-        effectiveNoticeYear = yrCheck.academicYear;
-
-        if (req.user.role === "faculty") {
-          for (const ex of existingMatches) {
-            const owner = String(ex.authorUsername || ex.postedBy || "").trim().toLowerCase();
-            if (ex.authorRole === "admin" || !owner || owner !== req.user.username.toLowerCase()) {
-              return makeSyncRejection(403, "FACULTY_UNAUTHORIZED", "Forbidden: Faculty cannot overwrite notices authored by other faculty, administrators, or lacking canonical authorship.");
-            }
-          }
-        }
-      } else {
-        const rawNoticeYear = rawNotice.academicYear
-          ? stripHtmlTags(String(rawNotice.academicYear)).trim()
-          : defaultAcademicYear;
-        const nYearCheck = await requireOperationalYear(rawNoticeYear, "Academic notice sync");
-        if (!nYearCheck.ok) return nYearCheck.rejection;
-        effectiveNoticeYear = nYearCheck.academicYear;
-      }
-
-      const resolvedNoticeId = getDeterministicNoticeId(rawNotice, idx);
-      const effectiveAuthorRole = req.user.role === "admin" ? (rawNotice.authorRole || "admin") : "faculty";
-      const noticeTargetCheck = resolveAndValidateNoticeTargeting(req.user, rawNotice, effectiveNoticeYear, existingStore?.divisions);
-      if (!noticeTargetCheck.valid) {
-        return makeSyncRejection(noticeTargetCheck.status, noticeTargetCheck.code, noticeTargetCheck.message);
-      }
-      const noticeAttCheck = validateIncomingAttachmentField(rawNotice.fileData, rawNotice.fileName);
-      if (!noticeAttCheck.valid) {
-        return makeSyncRejection(noticeAttCheck.status, noticeAttCheck.code, noticeAttCheck.message);
-      }
-      if (noticeAttCheck.prepared) {
-        pendingAttachmentWrites.push(noticeAttCheck.prepared);
-      }
-
-      const canonicalAuthorUser = req.user.role === "faculty"
-        ? req.user.username
-        : (stripHtmlTags(rawNotice.authorUsername || rawNotice.postedBy || req.user.username).trim() || req.user.username);
-      const canonicalDisplayName = req.user.role === "faculty"
-        ? req.user.name
-        : (stripHtmlTags(rawNotice.postedByName || rawNotice.authorName || rawNotice.author || req.user.name).trim() || req.user.name);
-
-      const cleanNotice = {
-        ...rawNotice,
-        id: rawNotice.id ? stripHtmlTags(String(rawNotice.id)).trim() : resolvedNoticeId,
-        noticeId: rawNotice.noticeId ? stripHtmlTags(String(rawNotice.noticeId)).trim() : resolvedNoticeId,
-        title: stripHtmlTags(rawNotice.title),
-        text: stripHtmlTags(rawNotice.text),
-        content: stripHtmlTags(rawNotice.content || rawNotice.text),
-        target: noticeTargetCheck.target,
-        targetRole: noticeTargetCheck.targetRole,
-        targetDivision: noticeTargetCheck.targetDivision,
-        targetSemester: noticeTargetCheck.targetSemester,
-        ...(noticeTargetCheck.subject ? { subject: noticeTargetCheck.subject } : {}),
-        fileName: noticeAttCheck.fileName,
-        fileData: noticeAttCheck.fileData,
-        ...(noticeAttCheck.prepared ? { attachmentPath: noticeAttCheck.prepared.filename } : {}),
-        author: canonicalDisplayName,
-        authorName: canonicalDisplayName,
-        postedByName: canonicalDisplayName,
-        postedBy: canonicalAuthorUser,
-        authorUsername: canonicalAuthorUser,
-        authorRole: effectiveAuthorRole,
-        academicYear: effectiveNoticeYear
-      };
-      stagedNotices.push(cleanNotice);
-      const mapKey = String(cleanNotice.id || cleanNotice.noticeId || cleanNotice.title).trim();
-      noticeMap.set(`${effectiveNoticeYear}::${mapKey}`, cleanNotice);
-    }
-
-    if (delNoticeIds.length > 0) {
-      deletedNoticesScoped = [];
-      for (const delKey of delNoticeIds) {
-        const storeHits = storeNoticeById.get(delKey) || [];
-        const dbHits = dbNoticeById.get(delKey) || [];
-        const allMatched = [...storeHits.map(h => h.entry), ...dbHits];
-
-        if (allMatched.length === 0) {
-          return makeSyncRejection(404, "NOTICE_NOT_FOUND", `Academic notice deletion rejected: Notice '${delKey}' was not found.`);
-        }
-
-        const hasUnversioned = allMatched.some(m => !m.academicYear || typeof m.academicYear !== "string" || !m.academicYear.trim());
-        if (hasUnversioned) {
-          return makeSyncRejection(
-            409,
-            "IMMUTABLE_RECORD",
-            `Academic notice deletion rejected: Unversioned historical notice '${delKey}' is immutable.`
-          );
-        }
-
-        const delYears = new Set(allMatched.map(m => String(m.academicYear).trim()));
-        if (delYears.size > 1) {
-          return makeSyncRejection(
-            409,
-            "AMBIGUOUS_NOTICE_RECORD",
-            `Academic notice deletion rejected: Notice '${delKey}' spans multiple academic years.`
-          );
-        }
-
-        const delYear = Array.from(delYears)[0];
-        if (explicitPayloadYear && explicitPayloadYear !== delYear) {
-          return makeSyncRejection(
-            409,
-            "IMMUTABLE_RECORD",
-            `Academic notice deletion rejected: Notice '${delKey}' belongs to '${delYear}', not '${explicitPayloadYear}'.`
-          );
-        }
-
-        const delYearCheck = await requireOperationalYear(delYear, "Academic notice deletion");
-        if (!delYearCheck.ok) return delYearCheck.rejection;
-
-        if (req.user.role === "faculty") {
-          for (const m of allMatched) {
-            const owner = String(m.authorUsername || m.postedBy || "").trim().toLowerCase();
-            if (m.authorRole === "admin" || !owner || owner !== req.user.username.toLowerCase()) {
-              return makeSyncRejection(403, "FACULTY_UNAUTHORIZED", "Forbidden: Faculty cannot delete notices authored by other faculty, administrators, or lacking canonical authorship.");
-            }
-          }
-        }
-
-        storeHits.forEach(hit => noticeMap.delete(hit.mapKey));
-        noticeMap.delete(`${delYearCheck.academicYear}::${delKey}`);
-        deletedNoticesScoped.push({
-          noticeId: dbHits[0]?.noticeId || storeHits[0]?.entry?.noticeId || delKey,
-          academicYear: delYearCheck.academicYear
-        });
-      }
-    }
-
-    if (Array.isArray(payload.notices) || Array.isArray(payload.deletedNotices)) {
-      update.notices = Array.from(noticeMap.values());
-    }
-  }
+  // 2. Notices feature retired: ignore incoming notices/deletedNotices payloads so historical records remain preserved untouched.
 
   // 3. Daily Attendance & Deletions: fail-closed year validation, cross-collection deletion lookup, & ID reuse guard
   let stagedDailyAttendance = null;
@@ -10977,6 +10531,7 @@ async function prepareAndValidateAcademicSync(req, payload, existingStore, sessi
         noteId: raw.noteId ? stripHtmlTags(String(raw.noteId)).trim() : resolvedNoteId,
         title: stripHtmlTags(raw.title),
         division: stripHtmlTags(raw.division),
+        ...(raw.semester !== undefined ? { semester: stripHtmlTags(String(raw.semester || "")).trim() } : {}),
         fileName: stripHtmlTags(raw.fileName),
         uploadedByName: stripHtmlTags(raw.uploadedByName),
         academicYear: noteYearCheck.academicYear
@@ -11124,10 +10679,8 @@ async function prepareAndValidateAcademicSync(req, payload, existingStore, sessi
     pendingAttachmentWrites,
     stagedStudents,
     stagedDailyAttendance,
-    stagedNotices,
     stagedAssignments,
     stagedNotes,
-    deletedNoticesScoped,
     deletedAttendanceScoped,
     deletedAssignmentsScoped,
     deletedNotesScoped
@@ -11265,7 +10818,6 @@ app.post("/api/academic/sync", rateLimitExpensive, requireAuth(["faculty", "admi
               await syncCollectionsFromAcademicData(
                 {
                   ...(validated.stagedStudents ? { students: validated.stagedStudents } : {}),
-                  ...(validated.stagedNotices ? { notices: validated.stagedNotices } : {}),
                   ...(validated.stagedDailyAttendance ? { dailyAttendance: validated.stagedDailyAttendance } : {}),
                   ...(validated.stagedAssignments ? { assignments: validated.stagedAssignments } : {}),
                   ...(validated.stagedNotes ? { notes: validated.stagedNotes } : {})
@@ -11274,7 +10826,6 @@ app.post("/api/academic/sync", rateLimitExpensive, requireAuth(["faculty", "admi
                   session,
                   ordered: true,
                   throwOnError: true,
-                  deletedNoticesScoped: validated.deletedNoticesScoped,
                   deletedAttendanceScoped: validated.deletedAttendanceScoped,
                   deletedAssignmentsScoped: validated.deletedAssignmentsScoped,
                   deletedNotesScoped: validated.deletedNotesScoped
@@ -11385,17 +10936,6 @@ app.post("/api/academic/sync", rateLimitExpensive, requireAuth(["faculty", "admi
       }
     }
 
-    // 5. Notices notifications for newly published notices
-    if (Array.isArray(validated.stagedNotices)) {
-      const prevNoticeIds = new Set((existingStoreSnapshot?.notices || []).map(n => n && (n.id || n.noticeId || n.title)));
-      for (const notice of validated.stagedNotices) {
-        if (notice && (notice.id || notice.noticeId) && !prevNoticeIds.has(notice.id || notice.noticeId)) {
-          pushService.notifyNotice(notice, req.user)
-            .catch(err => console.warn("[WebPush] Notice sync push error:", err.message));
-        }
-      }
-    }
-
     invalidateAcademicOverviewCache();
     fileSyncService.triggerSync();
     res.json({ success: true, message: "Academic data permanently saved to MongoDB!" });
@@ -11435,11 +10975,10 @@ app.get("/api/academic/attachments/:filename", requireAuth(), async (req, res) =
     const user = req.user;
     if (user.role === "student") {
       const attachUrl = `/api/academic/attachments/${filename}`;
-      const [store, dbNotes, dbAssigns, dbNotices] = await Promise.all([
+      const [store, dbNotes, dbAssigns] = await Promise.all([
         AcademicStore.findOne({ storeKey: "default_academic_store" }).lean(),
         Note.find({ fileData: attachUrl }).lean(),
-        Assignment.find({ fileData: attachUrl }).lean(),
-        Notice.find({ fileData: attachUrl }).lean()
+        Assignment.find({ fileData: attachUrl }).lean()
       ]);
 
       const activeYearCode = (await academicYearService.getActiveYearCode()) || "";
@@ -11482,46 +11021,15 @@ app.get("/api/academic/attachments/:filename", requireAuth(), async (req, res) =
 
       const storeNotes = (store?.notes || []).filter(matchesFileRef);
       const storeAssigns = (store?.assignments || []).filter(matchesFileRef);
-      const storeNotices = (store?.notices || []).filter(matchesFileRef);
 
-      const allNotices = [...storeNotices, ...dbNotices];
       const allNotes = [...storeNotes, ...dbNotes];
       const allAssigns = [...storeAssigns, ...dbAssigns];
 
       let authorized = false;
 
       if (targetStudentYear && historicalEntitled) {
-        // 1. Validate associated notices (academicYear, target role, target division, target semester, and ambiguity fail-closed)
-        if (allNotices.length > 0) {
-          const noticeYears = new Set(allNotices.map(n => String(n.academicYear || "").trim()));
-          const isNoticeVisibleToStudent = (n) => {
-            const nYear = String(n.academicYear || "").trim();
-            if (!nYear || nYear !== targetStudentYear) return false;
-            const tRole = String(n.target || n.targetRole || "all").trim().toLowerCase();
-            if (tRole !== "all" && tRole !== "student") return false;
-            const isFacultyAuthored = String(n.authorRole || "").trim().toLowerCase() === "faculty";
-            const nDiv = String(n.targetDivision || (isFacultyAuthored ? "" : "all")).trim();
-            const nSemRaw = String(n.targetSemester || (isFacultyAuthored ? "" : "all")).trim();
-            if (isFacultyAuthored) {
-              if (!nDiv || !nSemRaw || isUniversalSemesterValue(nSemRaw)) return false;
-              if (!userSem || nSemRaw.toLowerCase().replace(/[\s_-]+/g, "") !== userSem.replace(/[\s_-]+/g, "")) return false;
-              if (!userDiv || !doesDivisionRuleAllow(nDiv, userDiv)) return false;
-              return true;
-            }
-            const isUniversalDiv = !nDiv || isUniversalDivisionValue(nDiv);
-            if (!isUniversalDiv && (!userDiv || !doesDivisionRuleAllow(nDiv, userDiv))) return false;
-            if (nSemRaw && !isUniversalSemesterValue(nSemRaw) && (!userSem || nSemRaw.toLowerCase().replace(/[\s_-]+/g, "") !== userSem.replace(/[\s_-]+/g, ""))) return false;
-            return true;
-          };
-
-          // Fail closed if conflicting/unversioned/forbidden notice claims exist
-          if (noticeYears.size === 1 && !noticeYears.has("") && allNotices.every(isNoticeVisibleToStudent)) {
-            authorized = true;
-          }
-        }
-
-        // 2. Validate associated study notes (unversioned fails closed; validate year, division, and optional semester on same entry)
-        if (!authorized && allNotices.length === 0 && allNotes.length > 0) {
+        // 1. Validate associated study notes (unversioned fails closed; validate year, division, and optional semester on same entry)
+        if (allNotes.length > 0) {
           const noteYears = new Set(allNotes.map(n => String(n.academicYear || "").trim()));
           const isNoteVisibleToStudent = (n) => {
             const nYear = String(n.academicYear || "").trim();
@@ -11538,8 +11046,8 @@ app.get("/api/academic/attachments/:filename", requireAuth(), async (req, res) =
           }
         }
 
-        // 3. Validate associated assignments (unversioned fails closed; all target dimensions verified on the same entry)
-        if (!authorized && allNotices.length === 0 && allAssigns.length > 0) {
+        // 2. Validate associated assignments (unversioned fails closed; all target dimensions verified on the same entry)
+        if (!authorized && allAssigns.length > 0) {
           const assignYears = new Set(allAssigns.map(a => String(a.academicYear || "").trim()));
           const isAssignVisibleToStudent = (a) => {
             const aYear = String(a.academicYear || "").trim();
@@ -13019,211 +12527,16 @@ app.delete("/api/academic/notes/:id", rateLimitExpensive, requireAuth(["faculty"
   }
 });
 
-// 7. Scoped Notices Create & Delete (H-3 Server-Authoritative Notice Targeting & Magic-Byte Attachments)
-app.post("/api/academic/notices", rateLimitExpensive, requireAuth(["faculty", "admin"]), async (req, res) => {
-  const writtenAttachmentPaths = [];
-  try {
-    if (hasMongoOperators(req.body)) {
-      return res.status(400).json({ success: false, message: "MongoDB operators are not permitted." });
-    }
-    const allowCheck = rejectUnexpectedKeys(
-      req.body,
-      ["id", "noticeId", "title", "text", "date", "category", "target", "targetDivision", "targetSemester", "subject", "fileName", "fileData", "isImportant", "academicYear"],
-      "notice"
-    );
-    if (!allowCheck.valid) {
-      return res.status(allowCheck.status).json({ success: false, code: allowCheck.code, message: allowCheck.message });
-    }
-
-    const cleanTitle = req.body.title && typeof req.body.title === "string" ? stripHtmlTags(req.body.title).trim() : "";
-    const cleanText = req.body.text && typeof req.body.text === "string" ? stripHtmlTags(req.body.text).trim() : "";
-    if (!cleanTitle || !cleanText) {
-      return res.status(400).json({ success: false, code: "INVALID_NOTICE", message: "Notice title and text are required." });
-    }
-
-    const rawId = req.body.id ? stripHtmlTags(String(req.body.id)).trim() : (req.body.noticeId ? stripHtmlTags(String(req.body.noticeId)).trim() : `notice-${Date.now()}`);
-
-    const outcome = await runScopedYearWrite(async (session) => {
-      const yrRes = await resolveScopedOperationalYear(req, session, "Notice publish");
-      if (!yrRes.valid) return { earlyResponse: { status: yrRes.status, body: { success: false, code: yrRes.code, message: yrRes.message } } };
-      const cleanYear = yrRes.academicYear;
-
-      const [existingDb, existingStore] = await Promise.all([
-        Notice.findOne({ $or: [{ noticeId: rawId }, { id: rawId }] }).setOptions(session ? { session } : {}).lean(),
-        AcademicStore.findOne({ storeKey: "default_academic_store" }).setOptions(session ? { session } : {})
-      ]);
-      const store = getOrCreateDefaultStore(existingStore, cleanYear);
-
-      const targetCheck = resolveAndValidateNoticeTargeting(req.user, req.body, cleanYear, store.divisions);
-      if (!targetCheck.valid) {
-        return { earlyResponse: { status: targetCheck.status, body: { success: false, code: targetCheck.code, message: targetCheck.message } } };
-      }
-
-      const attCheck = validateIncomingAttachmentField(req.body.fileData, req.body.fileName);
-      if (!attCheck.valid) {
-        return { earlyResponse: { status: attCheck.status, body: { success: false, code: attCheck.code, message: attCheck.message } } };
-      }
-
-      const storeNotices = Array.isArray(store.notices) ? [...store.notices] : [];
-      const storeIdx = storeNotices.findIndex(n => n && (n.id === rawId || n.noticeId === rawId));
-      const existingMatches = [existingDb, storeIdx >= 0 ? storeNotices[storeIdx] : null].filter(Boolean);
-
-      for (const ex of existingMatches) {
-        const exYear = String(ex.academicYear || "").trim();
-        if (!exYear || !areAcademicYearsEqual(exYear, cleanYear)) {
-          return { earlyResponse: { status: 409, body: { success: false, code: "IMMUTABLE_RECORD", message: `Notice '${rawId}' cannot overwrite ${exYear || "unversioned"} historical record.` } } };
-        }
-        if (req.user.role === "faculty") {
-          const owner = String(ex.authorUsername || ex.postedBy || "").trim().toLowerCase();
-          if (String(ex.authorRole || "").toLowerCase() === "admin" || !owner || owner !== req.user.username.toLowerCase()) {
-            return { earlyResponse: { status: 403, body: { success: false, code: "FACULTY_UNAUTHORIZED", message: "Forbidden: Faculty cannot modify another author's notice." } } };
-          }
-        }
-      }
-
-      const canonicalAuthorRole = req.user.role === "admin" ? "admin" : "faculty";
-      const cleanNotice = {
-        id: rawId,
-        noticeId: rawId,
-        title: cleanTitle,
-        text: cleanText,
-        date: req.body.date ? stripHtmlTags(String(req.body.date)).trim() : new Date().toISOString().slice(0, 10),
-        category: req.body.category ? stripHtmlTags(String(req.body.category)).trim() : "general",
-        target: targetCheck.target,
-        targetRole: targetCheck.targetRole,
-        targetDivision: targetCheck.targetDivision,
-        targetSemester: targetCheck.targetSemester,
-        ...(targetCheck.subject ? { subject: targetCheck.subject } : {}),
-        authorRole: canonicalAuthorRole,
-        authorUsername: req.user.username,
-        postedBy: req.user.username,
-        authorName: stripHtmlTags(req.user.name || (canonicalAuthorRole === "admin" ? "Admin" : "Faculty")),
-        fileName: attCheck.fileName,
-        fileData: attCheck.fileData,
-        ...(attCheck.prepared ? { attachmentPath: attCheck.prepared.filename } : {}),
-        isImportant: Boolean(req.body.isImportant),
-        academicYear: cleanYear
-      };
-
-      if (attCheck.prepared) {
-        fs.writeFileSync(attCheck.prepared.filePath, attCheck.prepared.buffer);
-        writtenAttachmentPaths.push(attCheck.prepared.filePath);
-      }
-
-      const dbRes = await Notice.findOneAndUpdate(
-        { noticeId: rawId, academicYear: cleanYear },
-        { $set: cleanNotice },
-        { upsert: true, returnDocument: "after", ...(session ? { session } : {}) }
-      );
-
-      if (storeIdx >= 0) {
-        storeNotices[storeIdx] = cleanNotice;
-      } else {
-        storeNotices.push(cleanNotice);
-      }
-      store.notices = storeNotices;
-      store.markModified("notices");
-
-      try {
-        await store.save(session ? { session } : {});
-      } catch (storeErr) {
-        if (!session) {
-          try {
-            if (existingDb) {
-              const clone = { ...existingDb };
-              delete clone._id;
-              await Notice.replaceOne({ _id: existingDb._id }, clone);
-            } else if (dbRes?._id) {
-              await Notice.deleteOne({ _id: dbRes._id });
-            }
-          } catch (_) {}
-        }
-        throw storeErr;
-      }
-
-      return { earlyResponse: null, notice: cleanNotice, isNew: existingMatches.length === 0, academicYear: cleanYear };
-    });
-
-    if (outcome?.earlyResponse) {
-      cleanupAttachmentFiles(writtenAttachmentPaths);
-      return res.status(outcome.earlyResponse.status).json(outcome.earlyResponse.body);
-    }
-    if (outcome.isNew) {
-      pushService.notifyNotice(outcome.notice, req.user).catch(err => console.warn("[WebPush] Notice push error:", err.message));
-    }
-    fileSyncService.triggerSync();
-    return res.json({ success: true, message: "Notice published successfully.", notice: outcome.notice, academicYear: outcome.academicYear });
-  } catch (err) {
-    cleanupAttachmentFiles(writtenAttachmentPaths);
-    console.error("Save notice error:", err);
-    return res.status(500).json({ success: false, message: "Failed to publish notice." });
-  }
-});
-
-app.delete("/api/academic/notices/:id", rateLimitExpensive, requireAuth(["faculty", "admin"]), async (req, res) => {
-  try {
-    if (hasMongoOperators(req.body) || hasMongoOperators(req.query)) {
-      return res.status(400).json({ success: false, message: "MongoDB operators are not permitted." });
-    }
-    const delId = req.params?.id ? stripHtmlTags(decodeURIComponent(String(req.params.id))).trim() : "";
-    if (!delId) return res.status(400).json({ success: false, message: "Notice ID is required." });
-
-    const outcome = await runScopedYearWrite(async (session) => {
-      const yrRes = await resolveScopedOperationalYear(req, session, "Notice deletion");
-      if (!yrRes.valid) return { earlyResponse: { status: yrRes.status, body: { success: false, code: yrRes.code, message: yrRes.message } } };
-      const cleanYear = yrRes.academicYear;
-
-      const [dbHits, store] = await Promise.all([
-        Notice.find({ $or: [{ noticeId: delId }, { id: delId }] }).setOptions(session ? { session } : {}).lean(),
-        AcademicStore.findOne({ storeKey: "default_academic_store" }).setOptions(session ? { session } : {})
-      ]);
-      const storeNotices = Array.isArray(store?.notices) ? store.notices : [];
-      const storeHits = storeNotices.filter(n => n && (n.id === delId || n.noticeId === delId));
-      const allHits = [...dbHits, ...storeHits];
-
-      if (allHits.length === 0) {
-        return { earlyResponse: { status: 404, body: { success: false, code: "NOTICE_NOT_FOUND", message: "Notice not found." } } };
-      }
-      if (allHits.some(m => !m.academicYear || !areAcademicYearsEqual(m.academicYear, cleanYear))) {
-        return { earlyResponse: { status: 409, body: { success: false, code: "IMMUTABLE_RECORD", message: "Notice deletion rejected: Unversioned or cross-year notice is immutable." } } };
-      }
-      if (req.user.role === "faculty") {
-        for (const m of allHits) {
-          const owner = String(m.authorUsername || m.postedBy || "").trim().toLowerCase();
-          if (String(m.authorRole || "").toLowerCase() === "admin" || !owner || owner !== req.user.username.toLowerCase()) {
-            return { earlyResponse: { status: 403, body: { success: false, code: "FACULTY_UNAUTHORIZED", message: "Forbidden: Faculty cannot delete admin or peer faculty notices." } } };
-          }
-        }
-      }
-
-      if (dbHits.length > 0) {
-        await Notice.deleteMany({ academicYear: cleanYear, _id: { $in: dbHits.map(d => d._id) } }, session ? { session } : {});
-      }
-      if (store && storeHits.length > 0) {
-        store.notices = storeNotices.filter(n => !(n && (n.id === delId || n.noticeId === delId)));
-        store.markModified("notices");
-        try {
-          await store.save(session ? { session } : {});
-        } catch (storeErr) {
-          if (!session && dbHits.length > 0) {
-            try { await Notice.insertMany(dbHits, { ordered: false }); } catch (_) {}
-          }
-          throw storeErr;
-        }
-      }
-      return { earlyResponse: null, academicYear: cleanYear };
-    });
-
-    if (outcome?.earlyResponse) {
-      return res.status(outcome.earlyResponse.status).json(outcome.earlyResponse.body);
-    }
-    fileSyncService.triggerSync();
-    return res.json({ success: true, message: "Notice deleted.", academicYear: outcome.academicYear });
-  } catch (err) {
-    console.error("Delete notice error:", err);
-    return res.status(500).json({ success: false, message: "Failed to delete notice." });
-  }
-});
+// 7. Notices Feature Retired — Return 410 Gone for all methods without executing old notice logic
+const retiredNoticesHandler = (req, res) => {
+  return res.status(410).json({
+    success: false,
+    code: "FEATURE_RETIRED",
+    message: "The Notices module has been retired and is no longer available."
+  });
+};
+app.all("/api/academic/notices", retiredNoticesHandler);
+app.all("/api/academic/notices/:id", retiredNoticesHandler);
 
 // --- Administrator Academic Divisions Cascade Synchronization (Year-Scoped & Lifecycle-Fenced) ---
 app.post("/api/academic/divisions/cascade", rateLimitExpensive, requireAuth(["admin"]), async (req, res) => {

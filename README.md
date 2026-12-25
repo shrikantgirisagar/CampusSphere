@@ -45,7 +45,7 @@ CampusSphere/
 │   ├── Attendance.js               # Subject/division attendance logs schema
 │   ├── Mark.js                     # Continuous Internal Evaluation (CIE) marks schema
 │   ├── Note.js                     # Study notes schema
-│   ├── Notice.js                   # Institutional announcements & notices schema
+│   ├── Notice.js                   # Historical notices schema (feature retired; data preserved)
 │   ├── ProgressionBatch.js         # Head Admin bulk progression & graduation batch log
 │   ├── PushSubscription.js         # Web Push subscription records per user/role
 │   ├── StudentAdvancementRequest.js # Student semester advancement requests
@@ -118,8 +118,8 @@ CampusSphere enforces a **light-mode-only Blue SaaS institutional theme** (`colo
   - Database-backed `tokenVersion` revocation on logout, password change, admin reset, or status changes.
   - Dual brute-force throttling: IP-based rate limiting plus per-account exponential backoff (5 failures per IP+username; 15 failures per username across IPs, capped at 15 minutes) with dummy `scrypt` equalization against username enumeration.
 - **Academic Workflows:**
-  - **Student:** Read-only personal attendance tracking, CIE marks ledger, timetable, downloadable study notes/assignments, division-scoped notices, Chart.js analytics, and semester advancement requests.
-  - **Faculty:** Self-registration with admin approval (and push notification upon approval), daily three-state attendance (`Present`, `Absent`, `Not Marked`), CIE marks entry, assignments, study notes, notices, and timetable views scoped to assigned subjects/divisions.
+  - **Student:** Read-only personal attendance tracking, CIE marks ledger, timetable, downloadable study notes/assignments, Chart.js analytics, and semester advancement requests.
+  - **Faculty:** Self-registration with admin approval (and push notification upon approval), daily three-state attendance (`Present`, `Absent`, `Not Marked`), CIE marks entry, assignments, study notes, and timetable views scoped to assigned subjects/divisions.
   - **Admin:** Account provisioning and lifecycle status management, academic year and semester configuration, division cascading, timetable management, syllabus PDF uploads/deletions, faculty registration approvals, and database diagnostics.
   - **Head Admin (`HEAD_ADMIN_USERNAMES`):** Official student placement reconciliation, append-only lifecycle ledger governance, bulk semester-wise progression approvals, automatic post-Semester-6 graduation batches, and graduation corrections (fails closed if unset).
 - **MongoDB & Mongoose 9 Persistence:** Dedicated collections with `AcademicStore` optimistic concurrency (`__v`), transactional mutations where supported, and non-destructive index verification on startup. In non-production/non-test environments, `services/fileSyncService.js` also synchronizes MongoDB snapshots to gitignored `data/*.json` and writes redacted demo exports to `data/sanitized/`.

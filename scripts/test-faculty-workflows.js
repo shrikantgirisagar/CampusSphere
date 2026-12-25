@@ -157,18 +157,23 @@ runTest('server.js canFacultySetSubject enforces division and subject scoping', 
   assert(serverContent.includes('getFacultyAuthorizedScope'), 'server.js must compute authorized scope');
 });
 
-// --- GROUP 5: Faculty Notice Management & Category Support ---
-console.log('\n--- GROUP 5: Faculty Notice Management & Category Support ---');
+// --- GROUP 5: Notices Feature Retirement & Shared Push Preservation ---
+console.log('\n--- GROUP 5: Notices Feature Retirement & Shared Push Preservation ---');
 
-runTest('Faculty notice form includes category selector and recipient scope preview', () => {
-  assert(scriptContent.includes('id="noticeCategory"'), 'Missing #noticeCategory dropdown in notice form');
-  assert(scriptContent.includes('notice-preview-scope'), 'Missing .notice-preview-scope preview banner');
-  assert(styleContent.includes('.notice-preview-scope'), 'Missing .notice-preview-scope in style.css');
+runTest('Active Notices UI, routes, and push trigger are retired', () => {
+  assert(!scriptContent.includes('function initNoticesPage'), 'initNoticesPage must be removed from script.js');
+  assert(!scriptContent.includes('data-page="notices"'), 'Notices sidebar selector must be removed from script.js');
+  assert(!scriptContent.includes('id="noticeForm"'), 'Notice publish form must be removed from script.js');
+  assert(!styleContent.includes('.notice-preview-scope'), '.notice-preview-scope must be removed from style.css');
+  assert(serverContent.includes('FEATURE_RETIRED') && serverContent.includes('app.all("/api/academic/notices"'), 'Retired /api/academic/notices route must return 410 FEATURE_RETIRED');
+  assert(!serverContent.includes('pushService.notifyNotice'), 'notifyNotice calls must be removed from server.js');
 });
 
-runTest('initNoticesPage saves category metadata with published notices', () => {
-  assert(scriptContent.includes('const categoryInput = $("noticeCategory")'), 'Must read noticeCategory in initNoticesPage');
-  assert(scriptContent.includes('category,'), 'Must persist category property in newNotice');
+runTest('Shared push notifications and attachment endpoints remain intact', () => {
+  const pushContent = fs.readFileSync(path.join(__dirname, '..', 'services', 'pushNotificationService.js'), 'utf8');
+  assert(!pushContent.includes('notifyNotice'), 'notifyNotice must be removed from pushNotificationService.js');
+  assert(pushContent.includes('notifyAttendance') && pushContent.includes('notifyMarks') && pushContent.includes('notifyAssignment') && pushContent.includes('notifyNote') && pushContent.includes('notifyFacultyApproved'), 'Unrelated push notification triggers must remain intact');
+  assert(serverContent.includes('app.get("/api/academic/attachments/:filename"'), 'Shared attachment endpoint must remain intact');
 });
 
 // --- GROUP 6: Faculty Dashboard & Today\'s Schedule ---

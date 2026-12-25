@@ -268,16 +268,29 @@ async function main() {
       request("GET", "/api/attendance", null, pendingSignedToken),
       request("GET", "/api/academic/data", null, pendingSignedToken),
       request("GET", "/api/timetable/faculty-view", null, pendingSignedToken),
-      request("POST", "/api/academic/notices", { title: "Blocked", content: "No" }, pendingSignedToken),
+      request("POST", "/api/academic/notes", { title: "Blocked", subject: "java", division: "Div A" }, pendingSignedToken),
+      request("POST", "/api/academic/notices", { title: "Blocked", text: "No" }, pendingSignedToken),
       request("POST", "/api/attendance", { subject: "java", division: "Div A", date: "2026-12-19", records: {} }, pendingSignedToken)
+    ]);
+    const retiredNoticeChecks = await Promise.all([
+      request("GET", "/api/academic/notices", null, null),
+      request("POST", "/api/academic/notices", { title: "Retired", text: "No" }, null),
+      request("PUT", "/api/academic/notices/retired-id", { title: "Retired" }, null),
+      request("PATCH", "/api/academic/notices/retired-id", { title: "Retired" }, null),
+      request("DELETE", "/api/academic/notices/retired-id", null, null)
     ]);
     check(
       pendingLogin.status === 403 &&
       pendingLogin.json?.code === "FACULTY_PENDING_APPROVAL" &&
       !pendingLogin.json?.token &&
       pendingApiChecks.every(r => r.status === 401 && r.json?.code === "FACULTY_PENDING_APPROVAL"),
-      "3. Pending faculty blocked from login (403) and all protected APIs (401)",
+      "3. Pending faculty blocked from login (403) and all protected APIs including retired notices (401)",
       JSON.stringify({ login: pendingLogin.status, apiStatuses: pendingApiChecks.map(r => r.status) })
+    );
+    check(
+      retiredNoticeChecks.every(r => r.status === 410 && r.json?.success === false && r.json?.code === "FEATURE_RETIRED"),
+      "3b. Retired /api/academic/notices endpoints return 410 FEATURE_RETIRED for GET/POST/PUT/PATCH/DELETE without pending-token guard",
+      JSON.stringify({ statuses: retiredNoticeChecks.map(r => ({ s: r.status, c: r.json?.code })) })
     );
 
     // 4. Pending faculty cannot access the faculty dashboard (UI guard + HTML/JS contract)

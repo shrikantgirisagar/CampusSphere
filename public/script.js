@@ -1845,7 +1845,6 @@ function updateStudentOverallAttendance(subjectId, options = {}) {
 
 function saveAcademicData(options = {}) {
   window.dispatchEvent(new CustomEvent("academicDataUpdated"));
-  updateNoticeBadges();
   updateNotesBadges();
   const isFaculty = currentUser && currentUser.role === "faculty";
   if (!options.skipBackendSync && !isFaculty && typeof syncAcademicDataToBackend === "function") {
@@ -4264,114 +4263,6 @@ function roleLabel(role, subject) {
   return "Student";
 }
 
-function canDeleteNotice(notice, user) {
-  if (!user || !notice) return false;
-  if (user.role === "admin") return true;
-  if (user.role === "faculty") {
-    if (String(notice.authorRole || "").trim().toLowerCase() === "admin") return false;
-    const owner = String(notice.authorUsername || notice.postedBy || "").trim().toLowerCase();
-    return Boolean(owner && user.username && owner === String(user.username).trim().toLowerCase());
-  }
-  return false;
-}
-
-function isFacultyNotice(n) {
-  if (!n) return false;
-  return n.authorRole === "faculty" || (!n.authorRole && n.target === "student");
-}
-
-function getRelevantNoticesForUser(user) {
-  if (!user || !ACADEMIC || !Array.isArray(ACADEMIC.notices)) return [];
-  const activeYear = typeof getActiveOperationalAcademicYear === "function" ? getActiveOperationalAcademicYear() : "";
-  return ACADEMIC.notices.filter(n => {
-    if (!n || typeof n !== "object") return false;
-    const target = String(n.target || "all").trim().toLowerCase();
-    if (user.role === "admin") {
-      return true;
-    }
-    if (user.role === "faculty") {
-      const owner = String(n.authorUsername || n.postedBy || "").trim().toLowerCase();
-      if (owner && user.username && owner === String(user.username).trim().toLowerCase()) return true;
-      return target === "all" || target === "faculty";
-    }
-    if (user.role === "student") {
-      if (String(user.status || "").trim().toLowerCase() === "graduated") return false;
-      if (target !== "student" && target !== "all") return false;
-      const nYear = String(n.academicYear || "").trim();
-      if (activeYear && nYear && !(typeof areAcademicYearsEqual === "function" ? areAcademicYearsEqual(nYear, activeYear) : nYear === activeYear)) return false;
-
-      const effPlacement = getEffectiveStudentDisplayPlacement(user);
-      const userDiv = String(effPlacement.division || "").trim();
-      const userSem = String(effPlacement.semester || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
-      const isFacAuth = String(n.authorRole || "").trim().toLowerCase() === "faculty";
-      const nSem = String(n.targetSemester || (isFacAuth ? "" : "all")).trim().toLowerCase().replace(/[\s_-]+/g, "");
-      const nDiv = String(n.targetDivision || (isFacAuth ? "" : "all")).trim();
-
-      if (isFacAuth) {
-        if (!nDiv || !nSem || nSem === "all" || nSem === "allsemesters") return false;
-        if (!userSem || nSem !== userSem) return false;
-        if (isUniversalClientDivision(nDiv)) return Boolean(userDiv);
-        return Boolean(userDiv && userDiv.toLowerCase() === nDiv.toLowerCase());
-      }
-      if (nSem && nSem !== "all" && nSem !== "allsemesters" && (!userSem || nSem !== userSem)) return false;
-      if (nDiv && !isUniversalClientDivision(nDiv) && (!userDiv || nDiv.toLowerCase() !== userDiv.toLowerCase())) return false;
-      return true;
-    }
-    return true;
-  });
-}
-
-function getUnreadNoticeCount() {
-  if (!currentUser) return 0;
-  const relevantNotices = getRelevantNoticesForUser(currentUser);
-  const totalCount = relevantNotices.length;
-  const key = `seenNoticeCount_${currentUser.username}`;
-  const seenCount = parseInt(localStorage.getItem(key) || "0", 10);
-  return Math.max(0, totalCount - seenCount);
-}
-
-function markNoticesAsSeen() {
-  if (!currentUser) return;
-  const relevantNotices = getRelevantNoticesForUser(currentUser);
-  const totalCount = relevantNotices.length;
-  const key = `seenNoticeCount_${currentUser.username}`;
-  localStorage.setItem(key, totalCount.toString());
-  updateNoticeBadges();
-}
-
-function updateNoticeBadges() {
-  const unreadCount = getUnreadNoticeCount();
-  const sidebarNoticeBtn = document.querySelector('.nav-item[data-page="notices"]');
-  if (sidebarNoticeBtn) {
-    let badge = sidebarNoticeBtn.querySelector(".nav-badge");
-    if (unreadCount > 0) {
-      if (!badge) {
-        badge = document.createElement("span");
-        badge.className = "nav-badge notice-badge";
-        sidebarNoticeBtn.appendChild(badge);
-      }
-      badge.textContent = unreadCount;
-    } else if (badge) {
-      badge.remove();
-    }
-  }
-
-  const topbarBadge = $("topbarNoticeBadge");
-  if (topbarBadge) {
-    const nextText = String(unreadCount);
-    if (topbarBadge.textContent !== nextText) topbarBadge.textContent = nextText;
-    const shouldHide = unreadCount === 0;
-    if (topbarBadge.classList.contains("hidden") !== shouldHide) {
-      topbarBadge.classList.toggle("hidden", shouldHide);
-    }
-  }
-
-  const topbarBtn = $("topbarNoticeBtn");
-  if (topbarBtn) {
-    topbarBtn.classList.remove("hidden");
-  }
-}
-
 function getRelevantNotesForUser(user) {
   if (!user || !ACADEMIC || !Array.isArray(ACADEMIC.notes)) return [];
   if (user.role === "admin" || user.role === "faculty") {
@@ -4839,32 +4730,6 @@ function sendDesktopNotification({ title, body, icon, tag, onClick }) {
   }
 }
 
-function handleIncomingNoticeBroadcast(notice) {
-  if (!notice || !currentUser) return;
-
-  if (Array.isArray(ACADEMIC.notices)) {
-    const exists = ACADEMIC.notices.some(n => n.id === notice.id || (n.title === notice.title && n.date === notice.date));
-    if (!exists) {
-      ACADEMIC.notices.unshift(notice);
-    }
-  }
-
-  updateNoticeBadges();
-
-  if (currentPage === "notices") {
-    render();
-  }
-
-  sendDesktopNotification({
-    title: `CampusSphere Notice: ${notice.title}`,
-    body: `${notice.authorName ? notice.authorName + ": " : ""}${notice.text ? notice.text.slice(0, 100) : "New notice posted"}`,
-    tag: `notice-${notice.id || notice.title}`,
-    onClick: () => {
-      navigate("notices");
-    }
-  });
-}
-
 let notifPromptTimer = null;
 
 function clearPendingNotificationPrompt() {
@@ -4909,7 +4774,7 @@ function checkPromptDesktopNotifications() {
           <div class="notif-toast-header">
             <b>Enable Real-Time Notifications?</b>
           </div>
-          <p class="notif-toast-text" style="font-size:12px; margin-top:2px;">Get immediate alerts for attendance, marks, assignments & notices even when closed.</p>
+          <p class="notif-toast-text" style="font-size:12px; margin-top:2px;">Get immediate alerts for attendance, marks &amp; assignments even when closed.</p>
           <div style="margin-top:6px; display:flex; gap:6px;">
             <button type="button" id="enableNotifPromptBtn" class="primary-btn" style="padding:4px 10px; font-size:11px; border-radius:8px;">Enable</button>
             <button type="button" class="notif-toast-close-btn secondary-btn" style="padding:4px 8px; font-size:11px; border-radius:8px;">Not Now</button>
@@ -4942,15 +4807,14 @@ function checkPromptDesktopNotifications() {
 function buildNav() {
   let items;
   if (currentUser && currentUser.role === "student") {
-    items = [["dashboard", "home", "Dashboard"], ["profile", "user", "Profile"], ["advancement", "trending-up", "Advancement"], ["attendance", "bar-chart-3", "Attendance"], ["marks", "trending-up", "Marks"], ["assignments", "file-edit", "Assignments"], ["notes", "book-open", "Notes"], ["timetable", "calendar-days", "Timetable"], ["notices", "megaphone", "Notices"]];
+    items = [["dashboard", "home", "Dashboard"], ["profile", "user", "Profile"], ["advancement", "trending-up", "Advancement"], ["attendance", "bar-chart-3", "Attendance"], ["marks", "trending-up", "Marks"], ["assignments", "file-edit", "Assignments"], ["notes", "book-open", "Notes"], ["timetable", "calendar-days", "Timetable"]];
   } else if (currentUser && currentUser.role === "faculty") {
-    items = [["dashboard", "home", "Dashboard"], ["profile", "user", "Profile"], ["attendance", "bar-chart-3", "Attendance"], ["marks", "trending-up", "Marks"], ["assignments", "file-edit", "Assignments"], ["notes", "book-open", "Notes"], ["timetable", "calendar-days", "Timetable"], ["notices", "megaphone", "Notices"]];
+    items = [["dashboard", "home", "Dashboard"], ["profile", "user", "Profile"], ["attendance", "bar-chart-3", "Attendance"], ["marks", "trending-up", "Marks"], ["assignments", "file-edit", "Assignments"], ["notes", "book-open", "Notes"], ["timetable", "calendar-days", "Timetable"]];
   } else {
     const progLabel = currentUser && currentUser.isHeadAdmin ? "Progression & Graduation" : "Lifecycle & Graduation";
-    items = [["dashboard", "home", "Dashboard"], ["profile", "user", "Admin Profile"], ["divisions", "school", "Divisions"], ["subjects", "book-open", "Semester Subjects"], ["academicYears", "calendar-range", "Academic Years & Cycles"], ["progression", "trending-up", progLabel], ["students", "users", "Students"], ["faculty", "graduation-cap", "Faculty"], ["timetable", "calendar-days", "Timetable"], ["notices", "megaphone", "Notices"], ["syllabus", "book-open", "Courses & Syllabus"]];
+    items = [["dashboard", "home", "Dashboard"], ["profile", "user", "Admin Profile"], ["divisions", "school", "Divisions"], ["subjects", "book-open", "Semester Subjects"], ["academicYears", "calendar-range", "Academic Years & Cycles"], ["progression", "trending-up", progLabel], ["students", "users", "Students"], ["faculty", "graduation-cap", "Faculty"], ["timetable", "calendar-days", "Timetable"], ["syllabus", "book-open", "Courses & Syllabus"]];
   }
 
-  const unreadNoticeCount = getUnreadNoticeCount();
   const unreadNotesCount = getUnreadNotesCount();
 
   const sidebarNav = $("sidebarNav");
@@ -4958,9 +4822,7 @@ function buildNav() {
 
   sidebarNav.innerHTML = items.map(([id, icon, label]) => {
     let badgeMarkup = "";
-    if (id === "notices" && unreadNoticeCount > 0) {
-      badgeMarkup = `<span class="nav-badge notice-badge">${unreadNoticeCount}</span>`;
-    } else if (id === "notes" && unreadNotesCount > 0) {
+    if (id === "notes" && unreadNotesCount > 0) {
       badgeMarkup = `<span class="nav-badge notes-badge">${unreadNotesCount}</span>`;
     }
     return `<button class="nav-item" data-page="${id}"><span>${renderIcon(icon, { size: 20 })}</span><span>${label}</span>${badgeMarkup}</button>`;
@@ -4973,11 +4835,6 @@ function buildNav() {
     desktopNotifBtn.onclick = () => handleDesktopNotifButtonClick();
   }
   updateDesktopNotificationUI();
-
-  const topbarBtn = $("topbarNoticeBtn");
-  if (topbarBtn) {
-    topbarBtn.onclick = () => navigate("notices");
-  }
 
 
 
@@ -5018,13 +4875,12 @@ function buildNav() {
     };
   }
 
-  updateNoticeBadges();
   updateNotesBadges();
 }
 
 function getRouteFromHash() {
   const hash = window.location.hash.replace(/^#\/?/, "").trim().toLowerCase();
-  if (hash === "chat") return "dashboard";
+  if (hash === "chat" || hash === "notices") return "dashboard";
   if (hash) {
     const matchedKey = Object.keys(pages).find(k => k.toLowerCase() === hash);
     if (matchedKey) return matchedKey;
@@ -5054,7 +4910,7 @@ function navigate(page, updateHash = true) {
   document.querySelectorAll(".nav-item").forEach(b => b.classList.toggle("active", b.dataset.page === page));
   const titles = {
     dashboard: "Dashboard", profile: (currentUser && currentUser.role === "admin") ? "Admin Profile & Credentials" : "My Profile", advancement: "Semester Advancement & History", attendance: "Attendance", marks: "Marks",
-    assignments: "Assignments", notes: "Subject Notes", timetable: "Timetable", notices: "Notices",
+    assignments: "Assignments", notes: "Subject Notes", timetable: "Timetable",
     students: "Students", progression: (currentUser && currentUser.isHeadAdmin) ? "Semester Advancement & Graduation" : "Student Lifecycle & Graduation", faculty: "Faculty", subjects: "Semester-wise Subjects", divisions: "Class Divisions Management",
     academicYears: "Academic Years & Institutional Cycles",
     syllabus: (currentUser && currentUser.role === "admin") ? "Courses & Syllabus Management" : "Courses & Syllabus"
@@ -5130,7 +4986,6 @@ function initPage(page, options = {}) {
   if (page === "marks") initMarksPage();
   if (page === "assignments") initAssignmentsPage();
   if (page === "notes") initNotesPage();
-  if (page === "notices") initNoticesPage();
   if (page === "timetable") initTimetablePage();
   if (page === "subjects") initAdminSubjectsPage();
   if (page === "divisions") initAdminDivisionsPage();
@@ -6857,16 +6712,6 @@ function getSubjectAssignments(subject) {
   });
 }
 
-function getNoticeList() {
-  if (!ACADEMIC || !Array.isArray(ACADEMIC.notices)) return [];
-  if (!currentUser) {
-    return ACADEMIC.notices.slice().sort((a, b) => (b.date || "").localeCompare(a.date || ""));
-  }
-  return getRelevantNoticesForUser(currentUser)
-    .slice()
-    .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
-}
-
 function parseTimeStartMinutes(timeStr) {
   if (!timeStr) return 0;
   const startPart = timeStr.split("-")[0].trim();
@@ -8032,201 +7877,6 @@ function initNotesPage() {
 
     if (searchInput) searchInput.addEventListener("input", filterNotes);
     if (subjectFilter) subjectFilter.addEventListener("change", filterNotes);
-  }
-}
-
-function initNoticesPage() {
-  markNoticesAsSeen();
-  if (currentUser && (currentUser.role === "faculty" || currentUser.role === "admin")) {
-    const noticeSubSel = $("noticeTargetSubject");
-    const noticeDivSel = $("noticeTargetDivision");
-    const syncNoticeScopeControls = () => {
-      if (currentUser.role !== "faculty") return;
-      const facSubs = getFacultyEligibleSubjects(currentUser);
-      const subId = noticeSubSel ? noticeSubSel.value : (currentUser.subject || (facSubs[0] && facSubs[0].id) || "");
-      const subObj = facSubs.find(s => s.id === subId) || subjectById(subId) || { name: subId, semester: "" };
-      const sem = subObj.semester || getSemesterForSubject(subId) || "";
-      const courseYr = getCourseYearForSemester(sem);
-      const divMeta = getFacultyAllowedDivisionsForSubject(currentUser, subId, courseYr);
-
-      if (noticeDivSel && noticeDivSel.tagName === "SELECT") {
-        const prev = noticeDivSel.value;
-        let opts = "";
-        if (divMeta.isUniversal && divMeta.divisions.length > 1) {
-          opts += `<option value="Both Divisions">All Assigned Divisions (${escapeHtml(divMeta.divisions.join(" & "))})</option>`;
-        }
-        divMeta.divisions.forEach(d => {
-          opts += `<option value="${escapeAttr(d)}">${escapeHtml(d)}</option>`;
-        });
-        noticeDivSel.innerHTML = opts;
-        if (prev && (divMeta.divisions.includes(prev) || (prev === "Both Divisions" && divMeta.isUniversal))) {
-          noticeDivSel.value = prev;
-        }
-      }
-
-      const semInput = $("noticeTargetSemester");
-      if (semInput) semInput.value = sem;
-      const previewEl = $("noticeScopePreviewText");
-      if (previewEl) {
-        const curDiv = noticeDivSel ? noticeDivSel.value : (divMeta.isUniversal ? "Both Divisions" : (divMeta.divisions[0] || ""));
-        const divDisplay = isUniversalClientDivision(curDiv) && divMeta.divisions.length ? divMeta.divisions.join(" & ") : (curDiv || "Assigned Divisions");
-        previewEl.textContent = `${subObj.name || subId} • ${sem || "Assigned Semester"} • ${divDisplay}`;
-      }
-    };
-
-    if (noticeSubSel) noticeSubSel.addEventListener("change", syncNoticeScopeControls);
-    if (noticeDivSel) noticeDivSel.addEventListener("change", syncNoticeScopeControls);
-
-    const form = $("noticeForm");
-    if (form) {
-      form.addEventListener("submit", async event => {
-        event.preventDefault();
-        const title = $("noticeTitle").value.trim();
-        const text = $("noticeText").value.trim();
-        const date = $("noticeDate").value;
-        const targetAudienceInput = $("noticeTargetAudience");
-        const categoryInput = $("noticeCategory");
-        const category = categoryInput ? categoryInput.value : "General Academic";
-
-        const fileInput = $("noticeFile");
-
-        let target = "student";
-        let targetDivision = "all";
-        let targetSemester = "all";
-        let subject = "";
-
-        if (currentUser.role === "admin") {
-          target = targetAudienceInput ? targetAudienceInput.value : "all";
-        } else if (currentUser.role === "faculty") {
-          target = "student";
-          const facSubs = getFacultyEligibleSubjects(currentUser);
-          subject = ($("noticeTargetSubject") ? $("noticeTargetSubject").value : "") || currentUser.subject || (facSubs[0] && facSubs[0].id) || "";
-          const matchedSub = facSubs.find(s => s.id === subject);
-          targetSemester = ($("noticeTargetSemester") ? $("noticeTargetSemester").value.trim() : "") || (matchedSub && matchedSub.semester) || getSemesterForSubject(subject) || "";
-          const divMeta = getFacultyAllowedDivisionsForSubject(currentUser, subject, getCourseYearForSemester(targetSemester));
-          targetDivision = ($("noticeTargetDivision") ? $("noticeTargetDivision").value.trim() : "") || (divMeta.isUniversal ? "Both Divisions" : (divMeta.divisions[0] || ""));
-          if (!subject || !targetSemester || !targetDivision) {
-            $("noticeMessage").textContent = "Notice targeting failed: An authorized class subject, semester, and division are required.";
-            $("noticeMessage").className = "message error";
-            return;
-          }
-        }
-
-        if (!title || !text || !date) {
-          $("noticeMessage").textContent = "Fill in all notice fields.";
-          $("noticeMessage").className = "message error";
-          return;
-        }
-
-        const file = (fileInput && fileInput.files && fileInput.files.length) ? fileInput.files[0] : null;
-        if (file) {
-          const attCheck = validateClientAttachmentFile(file);
-          if (!attCheck.valid) {
-            $("noticeMessage").textContent = attCheck.message;
-            $("noticeMessage").className = "message error";
-            showToast(attCheck.message, "error");
-            return;
-          }
-        }
-
-        const submitBtn = form.querySelector('button[type="submit"]');
-        await withActionLock(submitBtn, async () => {
-          const publishNoticeObj = async (fileName = "", fileData = "") => {
-            const activeYear = getActiveOperationalAcademicYear();
-            const payload = {
-              id: "notice-" + Date.now(),
-              title,
-              text,
-              date,
-              category,
-              target,
-              ...(currentUser.role === "faculty" ? { targetDivision, targetSemester, subject } : {}),
-              fileName,
-              fileData,
-              ...(activeYear ? { academicYear: activeYear } : {})
-            };
-            const res = await apiRequest("/api/academic/notices", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(payload)
-            });
-
-            if (!res || res.success === false) {
-              const errMsg = formatScopedApiError(res, "Failed to publish notice. Your entered notice has been preserved; please retry.");
-              $("noticeMessage").textContent = errMsg;
-              $("noticeMessage").className = "message error";
-              showToast(errMsg, "error");
-              return;
-            }
-
-            if (!Array.isArray(ACADEMIC.notices)) ACADEMIC.notices = [];
-            if (res.notice) ACADEMIC.notices.push(res.notice);
-
-            saveAcademicData({ skipBackendSync: true });
-            updateNoticeBadges();
-            showToast("Notice published successfully!", "success");
-            navigate("notices");
-          };
-
-          if (file) {
-            await new Promise((resolve) => {
-              const reader = new FileReader();
-              reader.onload = async function (e) {
-                await publishNoticeObj(file.name, e.target.result);
-                resolve();
-              };
-              reader.onerror = function () {
-                const errMsg = "Failed to read the selected attachment file. Please try another file.";
-                $("noticeMessage").textContent = errMsg;
-                $("noticeMessage").className = "message error";
-                showToast(errMsg, "error");
-                resolve();
-              };
-              reader.readAsDataURL(file);
-            });
-          } else {
-            await publishNoticeObj();
-          }
-        }, { loadingText: "Publishing Notice..." });
-      });
-    }
-
-    document.querySelectorAll("[data-delete-notice-index]").forEach(btn => {
-      btn.addEventListener("click", async (e) => {
-        if (e) e.preventDefault();
-        const idx = parseInt(btn.dataset.deleteNoticeIndex, 10);
-        if (isNaN(idx) || idx < 0) return;
-
-        const sortedList = getNoticeList();
-        const targetNotice = sortedList[idx];
-        if (!targetNotice || !canDeleteNotice(targetNotice, currentUser)) return;
-        if (!confirm(`Delete notice "${targetNotice.title}"?`)) return;
-
-        await withActionLock(btn, async () => {
-          const delId = targetNotice.id || targetNotice.noticeId || "";
-          const activeYear = targetNotice.academicYear || getActiveOperationalAcademicYear();
-          if (delId) {
-            const delUrl = `/api/academic/notices/${encodeURIComponent(delId)}${activeYear ? `?academicYear=${encodeURIComponent(activeYear)}` : ""}`;
-            const res = await apiRequest(delUrl, { method: "DELETE" });
-            if (!res || res.success === false) {
-              showToast(formatScopedApiError(res, "Failed to delete notice."), "error");
-              return;
-            }
-          }
-
-          const card = btn.closest(".notice-card, .card, tr, .notice-item");
-          if (card) card.remove();
-
-          const originalIdx = ACADEMIC.notices.indexOf(targetNotice);
-          if (originalIdx !== -1) {
-            ACADEMIC.notices.splice(originalIdx, 1);
-          }
-          saveAcademicData({ skipBackendSync: true });
-          updateNoticeBadges();
-          showToast("Notice deleted successfully!", "success");
-        }, { loadingText: "Deleting..." });
-      });
-    });
   }
 }
 
@@ -9429,7 +9079,6 @@ const pages = {
       ? Math.round(attSummaries.reduce((sum, st) => sum + st.overallPct, 0) / attSummaries.length)
       : Math.round(recordAverage(record.attendance, visibleSubjects.map(s => s.id)));
     const assignmentCount = getStudentAssignments(currentUser.username).length;
-    const noticeCount = getNoticeList().length;
     const hasStudentAttData = attSummaries.length > 0;
     const hasStudentMarksData = visibleSubjects.some(s => computeCieMarkSummary(record.marks[s.id], s.id).hasMarks);
     const isGraduatedArchive = (String(currentUser.status || "active").trim().toLowerCase() || "active") === "graduated";
@@ -9446,11 +9095,10 @@ const pages = {
         <span class="status-indicator-text">${escapeHtml(statusBadgeText)}</span>
       </div>
     </div>
-    <div class="stat-grid stat-grid-4">
+    <div class="stat-grid stat-grid-3">
       <div class="stat" data-navigate="attendance" style="cursor: pointer;"><span>${renderIcon("book-open", 18)}</span><b>${visibleSubjects.length}</b><small>Enrolled Subjects</small></div>
       <div class="stat" data-navigate="attendance" style="cursor: pointer;"><span>${renderIcon("bar-chart-3", 18)}</span><b>${attendance}%</b><small>Average Attendance</small></div>
       <div class="stat" data-navigate="assignments" style="cursor: pointer;"><span>${renderIcon("file-edit", 18)}</span><b>${assignmentCount}</b><small>Active Assignments</small></div>
-      <div class="stat" data-navigate="notices" style="cursor: pointer;"><span>${renderIcon("megaphone", 18)}</span><b>${noticeCount}</b><small>Active Notices</small></div>
     </div>
     <section class="panel cs-analytics-section" style="margin-top: 18px; margin-bottom: 20px;">
       <div class="panel-head">
@@ -9505,7 +9153,7 @@ const pages = {
       <div class="panel-head">
         <div>
           <h3>Academic Services &amp; Portal Modules</h3>
-          <span class="panel-subtitle">Direct access to attendance, internal evaluations, curriculum, and notices</span>
+          <span class="panel-subtitle">Direct access to attendance, internal evaluations, and curriculum</span>
         </div>
       </div>
       <div class="academic-services-grid">
@@ -9576,20 +9224,6 @@ const pages = {
           </div>
           <div class="academic-illust-pod" aria-hidden="true">
             ${renderAcademicIllustration("resources", 52)}
-          </div>
-        </div>
-
-        <div class="service-card service-card-cyan" data-navigate="notices" role="button" tabindex="0" aria-label="Notices: Institutional announcements and circulars">
-          <div class="service-card-body">
-            <h4 class="service-card-title">College Notices</h4>
-            <p class="service-card-desc">Official departmental announcements, university updates, and circulars.</p>
-            <div class="service-card-action">
-              <span>Read Notices</span>
-              <span class="service-action-arrow" aria-hidden="true">→</span>
-            </div>
-          </div>
-          <div class="academic-illust-pod" aria-hidden="true">
-            ${renderAcademicIllustration("notices", 52)}
           </div>
         </div>
       </div>
@@ -11826,181 +11460,6 @@ const pages = {
       `}
     </section>`;
   },
-  notices() {
-    const isFaculty = currentUser.role === "faculty";
-    const isAdmin = currentUser.role === "admin";
-    const canPublish = isFaculty || isAdmin;
-
-    const notices = getNoticeList();
-    const count = notices.length;
-    const countLabel = `${count} ${count === 1 ? 'Notice' : 'Notices'}`;
-
-    if (canPublish) {
-      let facSubs = [];
-      let defaultNoticeSubId = "";
-      let defaultNoticeSem = "";
-      let defaultNoticeDivMeta = { divRule: "", isUniversal: false, divisions: [] };
-      if (isFaculty) {
-        facSubs = getFacultyEligibleSubjects(currentUser);
-        const activeSubEntry = facSubs.find(s => s.id === currentUser.subject) || facSubs[0];
-        defaultNoticeSubId = activeSubEntry ? activeSubEntry.id : (currentUser.subject || "");
-        defaultNoticeSem = (activeSubEntry && activeSubEntry.semester) || getSemesterForSubject(defaultNoticeSubId) || "";
-        defaultNoticeDivMeta = getFacultyAllowedDivisionsForSubject(currentUser, defaultNoticeSubId, getCourseYearForSemester(defaultNoticeSem));
-      }
-
-      const defaultPreviewDiv = defaultNoticeDivMeta.isUniversal && defaultNoticeDivMeta.divisions.length
-        ? defaultNoticeDivMeta.divisions.join(" & ")
-        : (defaultNoticeDivMeta.divisions[0] || "Assigned Divisions");
-      const defaultNoticeScopeText = `${(facSubs.find(s => s.id === defaultNoticeSubId)?.name) || defaultNoticeSubId || "Assigned Course"} • ${defaultNoticeSem || "Assigned Semester"} • ${defaultPreviewDiv}`;
-
-      const audienceBadge = isAdmin
-        ? ""
-        : `<span class="badge" style="background:#e0e7ff; color:#3730a3; font-weight:700;">Audience: Students Only</span>`;
-
-      return `<section class="panel">
-        <div class="panel-head">
-          <h3>${renderIcon("megaphone", 18)} Publish Notice</h3>
-          <div style="display:flex; align-items:center; gap:8px;">
-            ${audienceBadge}
-            <span class="notice-header-count">${renderIcon("megaphone", 18)} ${countLabel}</span>
-          </div>
-        </div>
-        <form id="noticeForm" class="entry-form">
-          <label for="noticeTitle">Title</label><div class="input-wrap"><input id="noticeTitle" type="text" required placeholder="Notice title"></div>
-          
-          <label for="noticeCategory">Category / Topic</label>
-          <div class="input-wrap">
-            <select id="noticeCategory" style="padding:8px 12px; border-radius:8px; border:1px solid #cbd5e1; font-weight:600; font-size:13px; width:100%; box-sizing:border-box;">
-              <option value="General Academic" selected>General Academic Announcement</option>
-              <option value="Internal Assessment">Internal Assessment / Exam Notification</option>
-              <option value="Assignment & Projects">Assignment & Project Submission</option>
-              <option value="Class Schedule">Class Schedule & Timetable Circular</option>
-              <option value="Urgent Notice">Urgent Campus Notice</option>
-            </select>
-          </div>
-
-          <label for="noticeText">Message</label><div class="input-wrap"><textarea id="noticeText" rows="4" required placeholder="Write notice text"></textarea></div>
-          <label for="noticeDate">Date</label><div class="input-wrap"><input id="noticeDate" type="date" value="${new Date().toISOString().slice(0, 10)}" required></div>
-          <label for="noticeFile">Attach Document (Optional — PDF, PNG, JPG, JPEG, WEBP, max 2 MB)</label>
-          <div class="input-wrap">
-            <input id="noticeFile" type="file" accept="${escapeAttr(CLIENT_SUPPORTED_ATTACHMENT_ACCEPT)}" style="padding:6px 10px; height:auto; background:#ffffff;">
-          </div>
-          ${isAdmin ? `
-            <label for="noticeTargetAudience">Target Audience</label>
-            <div class="input-wrap">
-              <select id="noticeTargetAudience" style="padding:8px 12px; border-radius:8px; border:1px solid #cbd5e1; font-weight:600; font-size:13px; width:100%; box-sizing:border-box;">
-                <option value="all" selected>Students & Faculty</option>
-                <option value="student">Students Only</option>
-                <option value="faculty">Faculty Only</option>
-              </select>
-            </div>
-          ` : `
-            <input type="hidden" id="noticeTargetSemester" value="${escapeAttr(defaultNoticeSem)}">
-            ${facSubs.length > 1 ? `
-              <label for="noticeTargetSubject">Target Class / Subject</label>
-              <div class="input-wrap">
-                <select id="noticeTargetSubject" style="padding:8px 12px; border-radius:8px; border:1px solid #cbd5e1; font-weight:600; font-size:13px; width:100%; box-sizing:border-box;">
-                  ${facSubs.map(s => `<option value="${escapeAttr(s.id)}" ${s.id === defaultNoticeSubId ? "selected" : ""}>${escapeHtml(s.name || s.id)} (${escapeHtml(s.semester || getSemesterForSubject(s.id) || "")})</option>`).join("")}
-                </select>
-              </div>
-            ` : `
-              <input type="hidden" id="noticeTargetSubject" value="${escapeAttr(defaultNoticeSubId)}">
-            `}
-            ${defaultNoticeDivMeta.divisions.length > 1 ? `
-              <label for="noticeTargetDivision">Target Division</label>
-              <div class="input-wrap">
-                <select id="noticeTargetDivision" style="padding:8px 12px; border-radius:8px; border:1px solid #cbd5e1; font-weight:600; font-size:13px; width:100%; box-sizing:border-box;">
-                  ${defaultNoticeDivMeta.isUniversal ? `<option value="Both Divisions">All Assigned Divisions (${escapeHtml(defaultNoticeDivMeta.divisions.join(" & "))})</option>` : ''}
-                  ${defaultNoticeDivMeta.divisions.map(d => `<option value="${escapeAttr(d)}">${escapeHtml(d)}</option>`).join("")}
-                </select>
-              </div>
-            ` : `
-              <span style="display:block; font-weight:700; color:#334155; font-size:13px; margin-bottom:4px;">Target Division</span>
-              <input type="hidden" id="noticeTargetDivision" value="${escapeAttr(defaultNoticeDivMeta.divisions[0] || "")}">
-              <div class="badge" style="background:#e0f2fe; color:#0369a1; font-weight:700; padding:6px 12px; margin-bottom:8px;">Division: ${escapeHtml(defaultNoticeDivMeta.divisions[0] || "No Division Assigned")}</div>
-            `}
-            <div class="notice-preview-scope" role="region" aria-label="Notice distribution scope">
-              <span>${renderIcon("info", 16)}</span>
-              <div>
-                <strong>Notice Distribution Scope:</strong>
-                This notice will be published ONLY to Students enrolled in:
-                <span id="noticeScopePreviewText">${escapeHtml(defaultNoticeScopeText)}</span>
-              </div>
-            </div>
-          `}
-          <button class="primary-btn" type="submit" style="margin-top:12px;"><span>Publish Notice</span><span class="arrow">→</span></button>
-          <p id="noticeMessage" class="message" role="status" aria-live="polite"></p>
-        </form>
-        <div class="panel-head" style="margin-top:24px;">
-          <h3>Published Notices</h3>
-        </div>
-        <div class="notice-grid">${notices.length ? notices.map((n, idx) => {
-        const targetTag = (!n.target || n.target === "all")
-          ? `<span class="badge" style="background:#dcfce7; color:#14532d; font-size:11px;">Students & Faculty</span>`
-          : (n.target === "student"
-            ? `<span class="badge" style="background:#e0e7ff; color:#3730a3; font-size:11px;">Students Only</span>`
-            : `<span class="badge" style="background:#fef3c7; color:#92400e; font-size:11px;">Faculty Only</span>`);
-
-        const showDelete = canDeleteNotice(n, currentUser);
-
-        return `
-          <article class="notice">
-            <span aria-hidden="true">${renderIcon("megaphone", 18)}</span>
-            <div style="flex:1; min-width:0; word-break:break-word;">
-              <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px; flex-wrap:wrap;">
-                <small>${escapeHtml(n.date)}</small>
-                ${targetTag}
-                ${n.category ? `<span class="chip-sm" style="background:#f1f5f9; color:#475569; font-weight:700; font-size:11px; padding:2px 6px; border-radius:4px;">${escapeHtml(n.category)}</span>` : ''}
-                ${n.authorRole ? `<small style="color:#64748b; font-style:italic;">By ${escapeHtml(n.authorName || (n.authorRole === 'admin' ? 'Admin' : 'Faculty'))}</small>` : ''}
-              </div>
-              <h3>${escapeHtml(n.title)}</h3>
-              <p>${escapeHtml(n.text)}</p>
-              ${n.fileData ? `
-                <div style="margin-top:10px;">
-                  <a href="${sanitizeDownloadUrl(n.fileData)}" download="${escapeHtml(n.fileName || 'Notice_Document')}" class="notice-doc-link">
-                    <span>${renderIcon("file-text", 18)}</span> ${escapeHtml(n.fileName || 'Download Attachment')}
-                  </a>
-                </div>
-              ` : ''}
-            </div>
-            ${showDelete ? `<button class="delete-notice-btn" type="button" data-delete-notice-index="${idx}" title="Delete Notice" aria-label="Delete notice: ${escapeAttr(n.title || "Notice")}">${renderIcon("trash-2", 18)}</button>` : ''}
-          </article>`;
-      }).join("") : `<div class="empty-state">No notices published yet.</div>`}</div>
-      </section>`;
-    }
-
-    return `${getStudentPlacementPendingBannerMarkup(currentUser)}<section class="panel">
-      <div class="panel-head">
-        <h3>${renderIcon("megaphone", 18)} Campus Notices</h3>
-        <span class="notice-header-count">${renderIcon("megaphone", 18)} ${countLabel}</span>
-      </div>
-      <div class="notice-grid">${notices.length ? notices.map(n => {
-      const targetTag = (!n.target || n.target === "all")
-        ? `<span class="badge" style="background:#dcfce7; color:#14532d; font-size:11px;">Students & Faculty</span>`
-        : `<span class="badge" style="background:#e0e7ff; color:#3730a3; font-size:11px;">Students Only</span>`;
-
-      return `
-        <article class="notice">
-          <span>${renderIcon("megaphone", 18)}</span>
-          <div>
-            <div style="display:flex; align-items:center; gap:8px; margin-bottom:4px; flex-wrap:wrap;">
-              <small>${escapeHtml(n.date)}</small>
-              ${targetTag}
-            </div>
-            <h3>${escapeHtml(n.title)}</h3>
-            <p>${escapeHtml(n.text)}</p>
-            ${n.fileData ? `
-              <div style="margin-top:10px;">
-                <a href="${sanitizeDownloadUrl(n.fileData)}" download="${escapeHtml(n.fileName || 'Notice_Document')}" class="notice-doc-link">
-                  <span>${renderIcon("file-text", 18)}</span> ${escapeHtml(n.fileName || 'Download Attachment')}
-                </a>
-              </div>
-            ` : ''}
-          </div>
-        </article>`;
-    }).join("") : `<div class="empty-state">No notices available.</div>`}</div>
-    </section>`;
-  },
   students() {
     const allStudents = USERS.student || [];
     const studentCount = allStudents.length;
@@ -12318,7 +11777,6 @@ function facultyDashboard() {
   const totalEnrolledAcrossClasses = allUniqueEnrolled.size || enrolledCount;
 
   const activeDashYear = getActiveOperationalAcademicYear();
-  const noticeCount = getNoticeList().length;
   const assignmentCount = (ACADEMIC && Array.isArray(ACADEMIC.assignments))
     ? countDistinctAssignments(ACADEMIC.assignments, allFacultySubjects.map(s => s.id), activeDashYear)
     : 0;
@@ -12364,9 +11822,6 @@ function facultyDashboard() {
     </div>
     <div class="stat" style="cursor: pointer;" role="button" tabindex="0" data-navigate="notes" aria-label="Open Subject Notes: ${notesCount} subject notes">
       <span aria-hidden="true">${renderIcon("book-open", 18)}</span><b>${notesCount}</b><small>Subject Notes</small>
-    </div>
-    <div class="stat" style="cursor: pointer;" role="button" tabindex="0" data-navigate="notices" aria-label="Open Notices: ${noticeCount} notices">
-      <span aria-hidden="true">${renderIcon("megaphone", 18)}</span><b>${noticeCount}</b><small>Notices</small>
     </div>
   </div>
 
@@ -12684,7 +12139,6 @@ function facultyDashboard() {
 function adminDashboard() {
   const adminName = (currentUser && currentUser.name) ? currentUser.name : "Administrator";
   const adminUsername = (currentUser && currentUser.username) ? currentUser.username : "admin";
-  const noticeCount = getNoticeList().length;
   const subjectsSource = (ACADEMIC && ACADEMIC.subjects && ACADEMIC.subjects.length) ? ACADEMIC.subjects : SUBJECTS;
   const totalSubjects = subjectsSource.length;
   const totalDivisions = getAvailableDivisions().length;
@@ -12714,7 +12168,6 @@ function adminDashboard() {
     <div class="stat" style="cursor: pointer;" data-navigate="subjects"><span>${renderIcon("book-open", 18)}</span><b>${totalSubjects}</b><small>Semester Subjects</small></div>
     <div class="stat" style="cursor: pointer;" data-navigate="students"><span>${renderIcon("users", 18)}</span><b>${USERS.student.length}</b><small>Students</small></div>
     <div class="stat" style="cursor: pointer;" data-navigate="faculty"><span>${renderIcon("graduation-cap", 18)}</span><b>${activeFacultyCount}</b><small>Faculty${pendingFacultyCount > 0 ? ` (${pendingFacultyCount} Pending)` : ""}</small></div>
-    <div class="stat" style="cursor: pointer;" data-navigate="notices"><span>${renderIcon("megaphone", 18)}</span><b>${noticeCount}</b><small>Notices</small></div>
   </div>
 
   <section class="panel" style="margin-top: 18px;">
@@ -12770,14 +12223,6 @@ function adminDashboard() {
         <div class="quick-content">
           <span class="quick-title">Timetable Matrix</span>
           <span class="quick-desc">Lecture scheduling &amp; time slots</span>
-        </div>
-        <span class="quick-arrow" aria-hidden="true">→</span>
-      </button>
-      <button type="button" class="admin-quick-btn admin-quick-cyan" data-navigate="notices">
-        <span class="quick-icon-wrap">${renderIcon("megaphone", 18)}</span>
-        <div class="quick-content">
-          <span class="quick-title">Publish Notices</span>
-          <span class="quick-desc">Campus announcements &amp; alerts</span>
         </div>
         <span class="quick-arrow" aria-hidden="true">→</span>
       </button>
@@ -13304,7 +12749,6 @@ async function hydrateAcademicDataFromServer(options = {}) {
         if (dataChanged || force) {
           fetchAcademicYearsData().catch(() => {});
           window.dispatchEvent(new CustomEvent("academicDataUpdated"));
-          updateNoticeBadges();
           updateNotesBadges();
           if (!skipRender && typeof render === "function" && (force || !isUserInteractingInsideContent())) {
             render({ skipBackgroundHydrate: true, preserveMotion: true });

@@ -663,124 +663,6 @@ async function notifyNote(note) {
 }
 
 /**
- * NOTICE EVENT:
- * Faculty Notices: Target students within faculty scope (never faculty).
- * Admin Notices: Strictly enforce 3 target audience options:
- *   1. "Faculty & Students" ("all") -> sends to faculty and students
- *   2. "Faculty Only" ("faculty") -> sends ONLY to faculty (never students)
- *   3. "Students Only" ("student") -> sends ONLY to students (never faculty)
- */
-async function notifyNotice(notice, authorUser) {
-  try {
-    if (!notice || (!notice.id && !notice.noticeId)) return;
-
-    const noticeId = notice.id || notice.noticeId;
-    const eventId = `notice:${noticeId}`;
-    if (isEventAlreadyDispatched(eventId)) return;
-    recordDispatchedEvent(eventId);
-
-    const isAuthorAdmin = authorUser
-      ? authorUser.role === "admin"
-      : String(notice.authorRole || "").toLowerCase() === "admin";
-    let targetRoles = [];
-
-    if (isAuthorAdmin) {
-      const targetAudience = String(notice.target || notice.targetRole || "all").toLowerCase();
-      if (targetAudience === "faculty") {
-        targetRoles = ["faculty"]; // Faculty Only
-      } else if (targetAudience === "student" || targetAudience === "students") {
-        targetRoles = ["student"]; // Students Only
-      } else {
-        targetRoles = ["student", "faculty"]; // Faculty & Students
-      }
-    } else {
-      // Faculty notice: strictly student recipients only
-      targetRoles = ["student"];
-    }
-
-    const rawTargetDiv = String(notice.targetDivision || "").trim();
-    const rawTargetSem = String(notice.targetSemester || "").trim();
-    const isFacultyNotice = !isAuthorAdmin;
-
-    // Fail closed for faculty-authored notices lacking valid semester/division targeting
-    if (isFacultyNotice) {
-      const semNorm = normSemPush(rawTargetSem);
-      if (!rawTargetDiv || !rawTargetSem || semNorm === "all" || semNorm === "allsemesters") {
-        return { sent: 0, skippedReason: "missing_faculty_notice_target" };
-      }
-    }
-
-    const activeUsersRaw = await User.find({
-      role: { $in: targetRoles },
-      ...User.ACTIVE_STATUS_FILTER
-    }).select("id username role division semester courseYear academicYear officialPlacement placementState languageChoice mathChoice").lean();
-
-    const activeUsers = activeUsersRaw.filter(u => {
-      if (u.role !== "student") return true;
-
-      const stuScope = placementService.resolveAuthoritativeStudentScope(u);
-      if (!stuScope.isVerifiedOfficial) return false;
-
-      if (notice.academicYear && !areAcademicYearsEqual(stuScope.academicYear, notice.academicYear)) {
-        return false;
-      }
-
-      if (rawTargetSem && normSemPush(rawTargetSem) !== "all" && normSemPush(rawTargetSem) !== "allsemesters") {
-        if (!stuScope.semester || normSemPush(stuScope.semester) !== normSemPush(rawTargetSem)) {
-          return false;
-        }
-      }
-
-      if (rawTargetDiv && !isUniversalDivPush(rawTargetDiv)) {
-        if (!doesNormalizedDivisionMatch(rawTargetDiv, stuScope.division)) {
-          return false;
-        }
-      } else if (isFacultyNotice && !rawTargetDiv) {
-        return false;
-      }
-
-      if (notice.subject) {
-        const subLower = String(notice.subject).trim().toLowerCase();
-        if (subLower.includes("kannada") && u.languageChoice && u.languageChoice !== "Kannada") return false;
-        if (subLower.includes("hindi") && u.languageChoice && u.languageChoice !== "Hindi") return false;
-        if (subLower.includes("math") && u.mathChoice && u.mathChoice !== "Mathematics") return false;
-        if (subLower.includes("account") && u.mathChoice && u.mathChoice !== "Accountancy") return false;
-      }
-
-      return true;
-    });
-
-    if (!activeUsers.length) return { sent: 0 };
-
-    const activeUserIds = activeUsers.map(u => u.id).filter(Boolean);
-    const activeUsernames = activeUsers.map(u => u.username).filter(Boolean);
-
-    const subscriptions = await PushSubscription.find({
-      role: { $in: targetRoles },
-      $or: [
-        { userId: { $in: activeUserIds } },
-        { username: { $in: activeUsernames } }
-      ]
-    }).lean();
-
-    if (subscriptions.length > 0) {
-      const authorLabel = isAuthorAdmin ? "Administration" : "Faculty";
-      const payload = {
-        type: "notice",
-        title: "New Notice",
-        body: notice.title ? String(notice.title).slice(0, 100) : `You have a new notice from ${authorLabel}.`,
-        url: "/#notices",
-        tag: `notice-${noticeId}`,
-        eventId
-      };
-      await sendPushToSubscriptions(subscriptions, payload, { urgency: "high", TTL: 86400 });
-    }
-  } catch (err) {
-    console.error("[WebPush] notifyNotice error:", err.message);
-  }
-}
-
-/**
  * FACULTY APPROVAL EVENT:
  * Sends a real Web Push notification ONLY to the approved faculty member's subscribed devices.
  * Never throws or rolls back approval; prevents duplicate delivery unless forceRetry is explicit.
@@ -953,7 +835,6 @@ module.exports = {
   notifyMarks,
   notifyAssignment,
   notifyNote,
-  notifyNotice,
   notifyFacultyApproved,
   isEventAlreadyDispatched,
   recordDispatchedEvent

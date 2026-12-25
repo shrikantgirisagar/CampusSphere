@@ -6,7 +6,10 @@ const http = require("http");
 const mongoose = require("mongoose");
 const fs = require("fs");
 const path = require("path");
-const { setupTestDb, stopTestDb } = require("./lib/test-db");
+const { MongoMemoryReplSet } = require("mongodb-memory-server");
+const AcademicYear = require("../models/AcademicYear");
+
+let replSet = null;
 
 const TEST_PORT = 3099;
 const BASE_URL = `http://localhost:${TEST_PORT}`;
@@ -157,9 +160,12 @@ function runClientUtilityUnitTests() {
 async function runBackendXssTests() {
   console.log("\n--- 2. Backend Input Validation & Stored XSS Prevention Tests ---");
 
-  // Connect to isolated in-memory MongoDB
-  const mongoUri = await setupTestDb("XssSecurity_test");
-  console.log("✓ Connected to isolated in-memory MongoDB at:", mongoUri);
+  // Connect to isolated in-memory MongoDB replica set (required for transactional academic sync)
+  replSet = await MongoMemoryReplSet.create({ replSet: { count: 1 } });
+  const mongoUri = replSet.getUri("XssSecurity_test");
+  process.env.MONGODB_URI = mongoUri;
+  await mongoose.connect(mongoUri);
+  console.log("✓ Connected to isolated in-memory MongoDB replica set at:", mongoUri);
 
   // Start test server instance
   process.env.PORT = String(TEST_PORT);
@@ -167,6 +173,16 @@ async function runBackendXssTests() {
   serverProcess = require("../server.js");
   await new Promise(res => setTimeout(res, 1200));
   console.log(`✓ Test server running at ${BASE_URL}`);
+
+  // Seed active AcademicYear using model so registration & sync resolve dynamic operational year
+  const activeYearCode = "2026-27";
+  await AcademicYear.create({
+    yearCode: activeYearCode,
+    title: "Academic Year 2026-27",
+    startDate: new Date("2026-07-01"),
+    endDate: new Date("2027-06-30"),
+    status: "active"
+  });
 
   // 1. Create and authenticate a dedicated test admin user
   const crypto = require("crypto");
@@ -319,10 +335,12 @@ async function runBackendXssTests() {
 
   // 9. Test POST /api/timetable/sync strips HTML injection from subjectText and faculty
   const ttPayload = {
+    academicYear: activeYearCode,
     timetable: [
       {
         division: "Div A",
         semester: "1st Semester",
+        academicYear: activeYearCode,
         day: "Monday",
         time: "9:00-10:00",
         subject: "bca101",
@@ -340,7 +358,7 @@ async function runBackendXssTests() {
   assert(syncedSlot && !syncedSlot.subjectText.includes("<script>"), "Timetable subjectText HTML tags successfully stripped in MongoDB");
   assert(syncedSlot && !syncedSlot.faculty.includes("<img"), "Timetable faculty HTML tags successfully stripped in MongoDB");
 
-  // 10. Test POST /api/academic/sync strips HTML injection from notices, assignments, and notes
+  // 10. Test POST /api/academic/sync strips HTML injection from assignments, notes, and header; ignores retired notices
   const acadSyncPayload = {
     data: {
       notices: [
@@ -359,6 +377,7 @@ async function runBackendXssTests() {
           description: '<script>alert("Asgn XSS")</script>Complete exercises 1 to 5',
           subject: "bca101",
           student: cleanUsername,
+          academicYear: activeYearCode,
           due: "2026-09-25"
         }
       ],
@@ -368,6 +387,7 @@ async function runBackendXssTests() {
           subject: "bca101",
           title: 'Lecture 1 Notes <img src=x onerror=alert(1)>',
           division: "All Divisions",
+          academicYear: activeYearCode,
           date: "2026-09-19"
         }
       ],
@@ -391,8 +411,7 @@ async function runBackendXssTests() {
   const storedHeader = acadGet.body?.data?.timetableHeader?.["1st Semester_Div A"] || {};
 
   const savedNotice = storedNotices.find(n => String(n.title).includes("Campus Notice"));
-  assert(savedNotice && !savedNotice.text.includes("<script>"), "Notice text stored in database is stripped of script tags");
-  assert(savedNotice && !savedNotice.title.includes("<b"), "Notice title stored in database is stripped of HTML tags");
+  assert(!savedNotice && storedNotices.length === 0, "Retired notices payload is ignored and not exposed via GET /api/academic/data");
 
   const savedAsgn = storedAsgns.find(a => String(a.title).includes("Unit 1 Assignment"));
   assert(savedAsgn && !savedAsgn.title.includes("<iframe"), "Assignment title stored in database is stripped of iframe tags");
@@ -419,7 +438,10 @@ async function main() {
     console.error("Test execution error:", err);
     failedCount++;
   } finally {
-    await stopTestDb();
+    try { await mongoose.disconnect(); } catch (_) {}
+    if (replSet) {
+      try { await replSet.stop(); } catch (_) {}
+    }
     console.log("\n==============================================");
     console.log(`Results: ${passedCount} passed, ${failedCount} failed.`);
     console.log("==============================================");

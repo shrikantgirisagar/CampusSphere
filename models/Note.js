@@ -33,6 +33,12 @@ const noteSchema = new mongoose.Schema(
       trim: true,
       maxlength: 50
     },
+    semester: {
+      type: String,
+      default: "",
+      trim: true,
+      maxlength: 50
+    },
     fileName: {
       type: String,
       default: ""

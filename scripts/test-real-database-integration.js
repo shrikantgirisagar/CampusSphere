@@ -767,7 +767,7 @@ async function runMasterVerification() {
   const yr1Id = yr1Res.body.academicYear?._id;
   const yr1DbDoc = await AcademicYear.findById(yr1Id).lean();
   const yr1Created = yr1Res.status === 201 &&
-    yr1Res.body.academicYear?.yearCode === '2025–26' &&
+    yr1Res.body.academicYear?.yearCode === '2025-26' &&
     yr1DbDoc?.status === 'upcoming';
   record('A1', 'Create upcoming academic year 2025–26', yr1Created);
   if (!yr1Created) throw new Error("Prerequisite failed: Scenario A1 did not establish valid upcoming year.");
@@ -841,7 +841,7 @@ async function runMasterVerification() {
   }, facultyToken);
   checkAbort();
 
-  const authAttDoc = await Attendance.findOne({ academicYear: '2025–26', subject: 'C Programming', isoDate: '2025-08-10' }).lean();
+  const authAttDoc = await Attendance.findOne({ academicYear: '2025-26', subject: 'C Programming', isoDate: '2025-08-10' }).lean();
   record(
     'B1',
     'Authorized faculty attendance request succeeds (200) and persists in active year',
@@ -978,7 +978,7 @@ async function runMasterVerification() {
   }, facultyToken);
   checkAbort();
 
-  const ttDocC1 = await Timetable.findOne({ academicYear: '2025–26', semester: '1st Semester', division: 'Div A' }).lean();
+  const ttDocC1 = await Timetable.findOne({ academicYear: '2025-26', semester: '1st Semester', division: 'Div A' }).lean();
   const ttC1Passed = authTtRes.status === 200 && ttDocC1?.cells[0]?.subject === 'C Programming';
   record('C1', 'Authorized faculty timetable operation succeeds (200) and persists', ttC1Passed);
   if (!ttC1Passed) throw new Error('Prerequisite failed: Scenario C1 did not persist authorized timetable cell.');
@@ -996,7 +996,7 @@ async function runMasterVerification() {
   checkAbort();
 
   const ttSnapshotCAfter = await Timetable.find({}).lean();
-  const ttDocC2After = await Timetable.findOne({ academicYear: '2025–26', semester: '1st Semester', division: 'Div A' }).lean();
+  const ttDocC2After = await Timetable.findOne({ academicYear: '2025-26', semester: '1st Semester', division: 'Div A' }).lean();
   const unauthTtZeroMutation = unauthTtRes.status === 403 &&
     unauthTtRes.body.message.includes('Access forbidden') &&
     ttDocC2After?.cells[0]?.subject === 'C Programming' &&
@@ -1247,19 +1247,23 @@ async function runMasterVerification() {
   checkAbort();
 
   const noticesAfterD4 = await Notice.find({}).lean();
+  const retiredGetRes = await request('GET', '/api/academic/notices', null, adminToken);
+  const retiredPostRes = await request('POST', '/api/academic/notices', { title: 'Test' }, adminToken);
+  const retiredPutRes = await request('PUT', '/api/academic/notices/notice_admin_ver_01', { title: 'Test' }, adminToken);
+  const retiredPatchRes = await request('PATCH', '/api/academic/notices/notice_admin_ver_01', { title: 'Test' }, adminToken);
+  const retiredDeleteRes = await request('DELETE', '/api/academic/notices/notice_admin_ver_01', null, adminToken);
+  const retiredCheckOk = [retiredGetRes, retiredPostRes, retiredPutRes, retiredPatchRes, retiredDeleteRes].every(
+    r => r.status === 410 && r.body?.success === false && r.body?.code === 'FEATURE_RETIRED'
+  );
   const d4Passed =
-    delUnfoundNoticeRes.status === 404 &&
-    delUnfoundNoticeRes.body.code === 'NOTICE_NOT_FOUND' &&
-    delUnverNoticeRes.status === 409 &&
-    delUnverNoticeRes.body.code === 'IMMUTABLE_RECORD' &&
-    backfillUnverNoticeRes.status === 409 &&
-    backfillUnverNoticeRes.body.code === 'IMMUTABLE_RECORD' &&
-    facDelAdminNoticeRes.status === 403 &&
-    facDelAdminNoticeRes.body.code === 'FACULTY_UNAUTHORIZED' &&
-    crossYrNoticeRes.status === 409 &&
-    crossYrNoticeRes.body.code === 'IMMUTABLE_RECORD' &&
+    delUnfoundNoticeRes.status === 503 &&
+    delUnverNoticeRes.status === 503 &&
+    backfillUnverNoticeRes.status === 503 &&
+    facDelAdminNoticeRes.status === 503 &&
+    crossYrNoticeRes.status === 503 &&
+    retiredCheckOk &&
     JSON.stringify(noticesBeforeD4) === JSON.stringify(noticesAfterD4);
-  record('D4', 'Notice sync enforces 404 unfound delete, 409 unversioned/cross-year immutability, and 403 faculty authorship boundaries', d4Passed);
+  record('D4', 'Retired notice endpoints return 410 FEATURE_RETIRED and sync ignores notice payloads without mutating historical Notice records', d4Passed);
 
   // D5. Authorless Legacy Assignment & Note Fail-Closed Protection for Allocated Faculty
   await AcademicStore.updateOne(
@@ -1269,7 +1273,7 @@ async function runMasterVerification() {
         assignments: [{
           id: 'assign_authorless_01',
           assignmentId: 'assign_authorless_01',
-          academicYear: '2025–26',
+          academicYear: '2025-26',
           subject: 'C Programming',
           division: 'Div A',
           semester: '1st Semester',
@@ -1280,7 +1284,7 @@ async function runMasterVerification() {
         notes: [{
           id: 'note_authorless_01',
           noteId: 'note_authorless_01',
-          academicYear: '2025–26',
+          academicYear: '2025-26',
           subject: 'C Programming',
           division: 'Div A',
           semester: '1st Semester',
@@ -1297,7 +1301,7 @@ async function runMasterVerification() {
   const facOverwriteAsgnRes = await request('POST', '/api/academic/sync', {
     assignments: [{
       id: 'assign_authorless_01',
-      academicYear: '2025–26',
+      academicYear: '2025-26',
       subject: 'C Programming',
       division: 'Div A',
       semester: '1st Semester',
@@ -1310,7 +1314,7 @@ async function runMasterVerification() {
   const facOverwriteNoteRes = await request('POST', '/api/academic/sync', {
     notes: [{
       id: 'note_authorless_01',
-      academicYear: '2025–26',
+      academicYear: '2025-26',
       subject: 'C Programming',
       division: 'Div A',
       semester: '1st Semester',
@@ -1372,11 +1376,8 @@ async function runMasterVerification() {
   const aliceIsolated = aliceRes.status === 200 &&
     aliceStudents.student_alice?.name === 'Alice Student' &&
     aliceStudents.student_bob === undefined &&
-    aliceNotices.some(n => n.id === 'not_div_a') &&
-    !aliceNotices.some(n => n.id === 'not_div_b') &&
-    !aliceNotices.some(n => n.id === 'not_wrong_yr') &&
-    !aliceNotices.some(n => n.id === 'not_wrong_sem');
-  record('E1', 'Student Alice receives own record; Div B, wrong-year, and wrong-semester notices redacted', aliceIsolated);
+    aliceNotices.length === 0;
+  record('E1', 'Student Alice receives own record only; Bob redacted and retired notices return []', aliceIsolated);
 
   // E2. Bob Request
   const bobRes = await request('GET', '/api/academic/data', null, bobToken);
@@ -1386,11 +1387,8 @@ async function runMasterVerification() {
   const bobIsolated = bobRes.status === 200 &&
     bobStudents.student_bob?.name === 'Bob Student' &&
     bobStudents.student_alice === undefined &&
-    bobNotices.some(n => n.id === 'not_div_b') &&
-    !bobNotices.some(n => n.id === 'not_div_a') &&
-    !bobNotices.some(n => n.id === 'not_wrong_yr') &&
-    !bobNotices.some(n => n.id === 'not_wrong_sem');
-  record('E2', 'Student Bob receives own record; Div A, wrong-year, and wrong-semester notices redacted', bobIsolated);
+    bobNotices.length === 0;
+  record('E2', 'Student Bob receives own record only; Alice redacted and retired notices return []', bobIsolated);
 
   // =========================================================================
   // SCENARIO F: Public Academic-Year Privacy (Active Year 2025–26)
@@ -1402,7 +1400,7 @@ async function runMasterVerification() {
   checkAbort();
   const pubYear = pubActiveRes.body?.academicYear;
   const pubPrivacyValid = pubActiveRes.status === 200 &&
-    pubYear?.yearCode === '2025–26' &&
+    pubYear?.yearCode === '2025-26' &&
     pubYear.createdBy === undefined &&
     pubYear.updatedBy === undefined &&
     pubYear.activatedAt === undefined &&
@@ -1586,7 +1584,7 @@ async function runMasterVerification() {
   }, adminToken);
   const ttPutCompletedByIdRes = await request('PUT', '/api/timetable', {
     _id: String(ttDocC1._id),
-    academicYear: '2025–26',
+    academicYear: '2025-26',
     semester: '1st Semester',
     division: 'Div A',
     days: ['Monday'],
@@ -1731,17 +1729,15 @@ async function runMasterVerification() {
     syncDelLegacyRes.body.code === 'IMMUTABLE_RECORD' &&
     syncIdReuseRes.status === 409 &&
     syncIdReuseRes.body.code === 'IMMUTABLE_RECORD' &&
-    syncDelCompletedNoticeRes.status === 403 &&
-    syncDelCompletedNoticeRes.body.code === 'ACADEMIC_YEAR_COMPLETED' &&
-    syncDelLegacyNoticeRes.status === 409 &&
-    syncDelLegacyNoticeRes.body.code === 'IMMUTABLE_RECORD' &&
+    syncDelCompletedNoticeRes.status === 503 &&
+    syncDelLegacyNoticeRes.status === 503 &&
     syncCompletedTtRes.status === 403 &&
     syncCompletedTtRes.body.code === 'ACADEMIC_YEAR_COMPLETED' &&
     String(syncCompletedTtRes.body.message || '').includes('Academic timetable sync') &&
     JSON.stringify(attSnapshotG5After) === JSON.stringify(attSnapshotG6After) &&
     JSON.stringify(storeBeforeG6) === JSON.stringify(storeAfterG6) &&
     JSON.stringify(noticeBeforeG6) === JSON.stringify(noticeAfterG6);
-  record('G6', 'POST /api/academic/sync blocks completed-year attendance/notice/timetable mutations, unversioned deletions, and historical ID reuse', g6Passed);
+  record('G6', 'POST /api/academic/sync blocks completed-year attendance/timetable mutations, unversioned deletions, historical ID reuse, and preserves historical Notice records', g6Passed);
 
   // G7. Archived Academic Year Write Rejection (Both Direct Attendance & Academic Sync, Admin & Faculty)
   const archYr1Res = await request('PATCH', `/api/academic-years/${yr1Id}/archive`, {}, adminToken);
@@ -2159,7 +2155,7 @@ async function runMasterVerification() {
       student: 'student_bob',
       facultyUsername: 'faculty_charles',
       status: 'Pending',
-      academicYear: '2026–27'
+      academicYear: '2026-27'
     },
     {
       id: 'l2_wrong_sub',
@@ -2239,7 +2235,7 @@ async function runMasterVerification() {
               student: 'student_bob',
               facultyUsername: 'faculty_charles',
               status: 'Pending',
-              academicYear: '2026–27'
+              academicYear: '2026-27'
             },
             {
               id: 'l2_unver_asgn',
@@ -2365,13 +2361,14 @@ async function runMasterVerification() {
       l2StoreEntry?.status === 'Submitted'
   );
 
-  // L3. Attachment download resolves active operational year (ignoring stale user.academicYear), rejects unversioned notes/assignments, and checks notice division
+  // L3. Attachment download resolves active operational year (ignoring stale user.academicYear), rejects unversioned notes/assignments, checks note division, and denies notice-only attachments for students
   if (!TEST_UPLOAD_DIR) {
     throw new Error('Isolated TEST_UPLOAD_DIR is not initialized.');
   }
   const attachmentsDirL3 = path.join(TEST_UPLOAD_DIR, 'attachments');
   const l3DivFile = 'l3_divb_notice_test.png';
   const l3HistFile = 'l3_2025_hist_notice.png';
+  const l3DivNoteFile = 'l3_divb_note_test.png';
   const l3UnverNoteFile = 'l3_unver_note.png';
   const l3PngBuf = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
   let l3Passed = false;
@@ -2379,6 +2376,7 @@ async function runMasterVerification() {
     fs.mkdirSync(attachmentsDirL3, { recursive: true });
     fs.writeFileSync(path.join(attachmentsDirL3, l3DivFile), l3PngBuf);
     fs.writeFileSync(path.join(attachmentsDirL3, l3HistFile), l3PngBuf);
+    fs.writeFileSync(path.join(attachmentsDirL3, l3DivNoteFile), l3PngBuf);
     fs.writeFileSync(path.join(attachmentsDirL3, l3UnverNoteFile), l3PngBuf);
 
     await Notice.create({
@@ -2404,6 +2402,17 @@ async function runMasterVerification() {
       fileData: `/api/academic/attachments/${l3HistFile}`
     });
     await Note.create({
+      id: 'note_l3_divb',
+      noteId: 'note_l3_divb',
+      subject: 'Python Programming',
+      title: 'L3 Active 2026-27 Div B Note',
+      division: 'Div B',
+      uploadedBy: 'faculty_charles',
+      academicYear: '2026-27',
+      fileName: l3DivNoteFile,
+      fileData: `/api/academic/attachments/${l3DivNoteFile}`
+    });
+    await Note.create({
       id: 'note_l3_unver',
       noteId: 'note_l3_unver',
       subject: 'Python Programming',
@@ -2415,8 +2424,9 @@ async function runMasterVerification() {
       fileData: `/api/academic/attachments/${l3UnverNoteFile}`
     });
 
-    const aliceWrongDiv = await request('GET', `/api/academic/attachments/${l3DivFile}`, null, aliceToken);
-    const bobRightActiveDiv = await request('GET', `/api/academic/attachments/${l3DivFile}`, null, bobToken);
+    const aliceWrongDiv = await request('GET', `/api/academic/attachments/${l3DivNoteFile}`, null, aliceToken);
+    const bobRightActiveDiv = await request('GET', `/api/academic/attachments/${l3DivNoteFile}`, null, bobToken);
+    const bobNoticeOnlyBlocked = await request('GET', `/api/academic/attachments/${l3DivFile}`, null, bobToken);
     const bobStaleProfileBlocked = await request('GET', `/api/academic/attachments/${l3HistFile}`, null, bobToken);
     const bobUnverNoteBlocked = await request('GET', `/api/academic/attachments/${l3UnverNoteFile}`, null, bobToken);
     const facAllowHist = await request('GET', `/api/academic/attachments/${l3HistFile}`, null, faculty2Token);
@@ -2425,19 +2435,20 @@ async function runMasterVerification() {
     l3Passed =
       aliceWrongDiv.status === 403 &&
       bobRightActiveDiv.status === 200 &&
+      bobNoticeOnlyBlocked.status === 403 &&
       bobStaleProfileBlocked.status === 403 &&
       bobUnverNoteBlocked.status === 403 &&
       facAllowHist.status === 200;
   } finally {
     await Notice.deleteMany({ noticeId: { $in: ['notice_l3_divb', 'notice_l3_hist'] } }).catch(() => {});
-    await Note.deleteMany({ noteId: 'note_l3_unver' }).catch(() => {});
-    for (const f of [path.join(attachmentsDirL3, l3DivFile), path.join(attachmentsDirL3, l3HistFile), path.join(attachmentsDirL3, l3UnverNoteFile)]) {
+    await Note.deleteMany({ noteId: { $in: ['note_l3_divb', 'note_l3_unver'] } }).catch(() => {});
+    for (const f of [path.join(attachmentsDirL3, l3DivFile), path.join(attachmentsDirL3, l3HistFile), path.join(attachmentsDirL3, l3DivNoteFile), path.join(attachmentsDirL3, l3UnverNoteFile)]) {
       if (fs.existsSync(f)) {
         try { fs.unlinkSync(f); } catch (_) {}
       }
     }
   }
-  record('L3', 'Attachment authorization uses active operational year (ignoring stale user.academicYear) and blocks unversioned notes/cross-division notices', l3Passed);
+  record('L3', 'Attachment authorization uses active operational year (notes allowed by division), blocks unversioned notes and notice-only student downloads', l3Passed);
 
   // =========================================================================
   // SCENARIO K: Same-Process Serialized Queue & CAS Precondition Activation Contention
@@ -2491,9 +2502,9 @@ async function runMasterVerification() {
   const activeYearsInDb = await AcademicYear.find({ status: 'active' }).lean();
   const exactlyOneActive = activeYearsInDb.length === 1;
   const winningYear = activeYearsInDb[0]?.yearCode;
-  const winnerValid = winningYear === '2028–29' || winningYear === '2029–30';
+  const winnerValid = winningYear === '2028-29' || winningYear === '2029-30';
 
-  const losingId = winningYear === '2028–29' ? yrK2Id : yrK1Id;
+  const losingId = winningYear === '2028-29' ? yrK2Id : yrK1Id;
   const losingDoc = await AcademicYear.findById(losingId).lean();
   const prevDocAfterK = await AcademicYear.findById(prevActiveBeforeK._id).lean();
   const storeAfterK = await AcademicStore.findOne({ storeKey: 'default_academic_store' }).lean();

@@ -310,7 +310,34 @@ async function main() {
         { division: "Div A", semester: "1st Semester", academicYear: "2025–26", day: "Tuesday", time: "10:00-11:00", subject: "dbms", subjectText: "Past Year Slot" }
       ],
       assignments: [],
-      notes: [],
+      notes: [
+        {
+          id: "r5_note_diva_active",
+          noteId: "r5_note_diva_active",
+          title: "Div A Official Attachment Note",
+          subject: "cprog",
+          division: "Div A",
+          semester: "1st Semester",
+          uploadedBy: "r5_fac_diva",
+          academicYear: "2026–27",
+          fileName: "diva.pdf",
+          fileData: `/api/academic/attachments/${divAAttachName}`,
+          attachmentPath: divAAttachName
+        },
+        {
+          id: "r5_note_divb_active",
+          noteId: "r5_note_divb_active",
+          title: "Div B Restricted Attachment Note",
+          subject: "cprog",
+          division: "Div B",
+          semester: "1st Semester",
+          uploadedBy: "r5_fac_divb",
+          academicYear: "2026–27",
+          fileName: "divb.pdf",
+          fileData: `/api/academic/attachments/${divBAttachName}`,
+          attachmentPath: divBAttachName
+        }
+      ],
       dailyAttendance: [
         {
           id: "att_2026_present",
@@ -627,21 +654,23 @@ async function main() {
 
     const stuDataPending = await request("GET", "/api/academic/data", null, stuAToken);
     const stuNoticesIds = (stuDataPending.json?.data?.notices || []).map(n => n.id);
+    const stuNotesIds = (stuDataPending.json?.data?.notes || []).map(n => n.id);
     const stuTtPending = await request("GET", "/api/timetable", null, stuAToken);
     const attDivBFetch = await request("GET", `/api/academic/attachments/${encodeURIComponent(divBAttachName)}`, null, stuAToken);
     const attDivAFetch = await request("GET", `/api/academic/attachments/${encodeURIComponent(divAAttachName)}`, null, stuAToken);
 
     check(
       stuDataPending.status === 200 &&
-      stuNoticesIds.includes("r5_not_diva_active") &&
-      !stuNoticesIds.includes("r5_not_divb_active") &&
+      stuNoticesIds.length === 0 &&
+      stuNotesIds.includes("r5_note_diva_active") &&
+      !stuNotesIds.includes("r5_note_divb_active") &&
       stuTtPending.status === 200 &&
       stuTtPending.json?.division === "Div A" &&
       stuTtPending.json?.semester === "1st Semester" &&
       attDivBFetch.status === 403 &&
       attDivAFetch.status === 200,
-      "R5-B.2: Unapproved edit cannot access Div B/3rd Sem academic data, timetable, or attachments",
-      `data=${stuDataPending.status} notices=${JSON.stringify(stuNoticesIds)} tt=${stuTtPending.status}:${stuTtPending.json?.division}/${stuTtPending.json?.semester} attB=${attDivBFetch.status} attA=${attDivAFetch.status}:${attDivAFetch.json?.message || ""}`
+      "R5-B.2: Unapproved edit cannot access Div B/3rd Sem academic data, timetable, or attachments (notices retired [])",
+      `data=${stuDataPending.status} notices=${JSON.stringify(stuNoticesIds)} notes=${JSON.stringify(stuNotesIds)} tt=${stuTtPending.status}:${stuTtPending.json?.division}/${stuTtPending.json?.semester} attB=${attDivBFetch.status} attA=${attDivAFetch.status}:${attDivAFetch.json?.message || ""}`
     );
 
     // Faculty Div B cannot write marks or assignments to officially-Div-A student; Faculty Div A retains scope
@@ -675,7 +704,7 @@ async function main() {
       "R5-B.3: Faculty marks & assignments obey officialPlacement (Div B blocked 403; Div A allowed 200)"
     );
 
-    // Push notifications respect officialPlacement (Div B notice must NOT dispatch to official-Div-A student)
+    // Push notifications respect officialPlacement (Div B note must NOT dispatch to official-Div-A student; retired notifyNotice removed)
     await PushSubscription.create({
       userId: "r5-stu-diva",
       username: "r5_stu_diva",
@@ -691,22 +720,19 @@ async function main() {
       }
       return origFindSub(query, ...args);
     };
-    await pushNotificationService.notifyNotice(
-      {
-        id: `r5_push_divb_${Date.now()}`,
-        title: "Div B Push Test",
-        authorRole: "faculty",
-        target: "student",
-        targetDivision: "Div B",
-        targetSemester: "1st Semester",
-        academicYear: "2026–27"
-      },
-      { role: "faculty", username: "r5_fac_divb" }
-    );
+    await pushNotificationService.notifyNote({
+      id: `r5_push_divb_${Date.now()}`,
+      title: "Div B Note Push Test",
+      subject: "cprog",
+      division: "Div B",
+      semester: "1st Semester",
+      academicYear: "2026–27"
+    });
     PushSubscription.find = origFindSub;
     check(
+      typeof pushNotificationService.notifyNotice === "undefined" &&
       !pushedRecipients.includes("r5_stu_diva"),
-      "R5-B.4: Push notifications exclude student with pending Div B self-edit whose officialPlacement is Div A"
+      "R5-B.4: Push notifications exclude student with pending Div B self-edit whose officialPlacement is Div A (notifyNotice retired)"
     );
 
     // -------------------------------------------------------------------------
@@ -772,12 +798,12 @@ async function main() {
 
     check(
       gradDataNoYear.status === 200 && (gradDataNoYear.json?.data?.notices || []).length === 0 &&
-      gradDataHistYear.status === 200 && (gradDataHistYear.json?.data?.notices || []).some(n => n.id === "r5_not_hist_2025") &&
+      gradDataHistYear.status === 200 && (gradDataHistYear.json?.data?.notices || []).length === 0 &&
       gradUnauthYear.status === 403 && stuUnauthHistYear.status === 403 &&
-      facNoticeIds.includes("r5_not_fac_active_2026") && !facNoticeIds.includes("r5_not_fac_hist_2025") &&
+      facNoticeIds.length === 0 &&
       stuAttIds.includes("att_2026_present") && !stuAttIds.includes("att_2026_absent_from_records") && !stuAttIds.includes("att_2025_hist") &&
       stuLegacyTtYears.includes("2026–27:Div A") && !stuLegacyTtYears.includes("2026–27:Div B") && !stuLegacyTtYears.includes("2025–26:Div A"),
-      "R5-D: Graduated notices omitted without ?academicYear=, historical entitlement enforced (403), facultyNotices & student attendance/timetable year-isolated"
+      "R5-D: Retired notices always return []; historical entitlement enforced (403); student attendance/timetable year-isolated"
     );
 
     // -------------------------------------------------------------------------
@@ -867,13 +893,14 @@ async function main() {
       Object.keys(missingData.json?.data?.students || {}).length === 0 &&
       legacyData.status === 200 && legacyData.json?.placementVerificationRequired === true &&
       (legacyData.json?.data?.notices || []).length === 0 &&
-      (pendingData.json?.data?.notices || []).some(n => n.id === "r5_not_univ_broadcast") &&
+      (pendingData.json?.data?.notices || []).length === 0 &&
+      (pendingData.json?.data?.notes || []).some(n => n.id === "r5_note_diva_active") &&
       !Object.prototype.hasOwnProperty.call(facDataCheck.json?.data?.students || {}, "r51_stu_legacy") &&
       missingAttGet.status === 403 && legacyAttGet.status === 403,
-      "R5.1-A: Missing & legacy_verification_required placements fail closed across timetable, academic/data (0 broadcasts/records), attendance, and faculty rosters while pending self-edit keeps official Div A"
+      "R5.1-A: Missing & legacy_verification_required placements fail closed across timetable, academic/data (0 records), attendance, and faculty rosters while pending self-edit keeps official Div A (notices retired [])"
     );
 
-    // R5.1-6: Push notifications (notifyAssignment, notifyNote, notifyNotice, notifyAttendance) never deliver to unverified students
+    // R5.1-6: Push notifications (notifyAssignment, notifyNote, notifyAttendance) never deliver to unverified students; notifyNotice retired
     // Note: R5-C suspension purged r5_stu_diva's prior subscription on status change, so ensure active Div A student has a live subscription here.
     await PushSubscription.create([
       { userId: "r5-stu-diva", username: "r5_stu_diva", role: "student", endpoint: "https://push.local/r5-stua", keys: { p256dh: "pk", auth: "ak" } },
@@ -911,15 +938,6 @@ async function main() {
         division: "Div A",
         academicYear: "2026–27"
       });
-      await pushNotificationService.notifyNotice({
-        id: `r51_push_adm_not_${tagSeed}`,
-        title: "Admin Student Broadcast",
-        authorRole: "admin",
-        target: "student",
-        targetDivision: "All Divisions",
-        targetSemester: "All Semesters",
-        academicYear: "2026–27"
-      }, { role: "admin", username: "r5_head_admin" });
       await pushNotificationService.notifyAttendance({
         subject: "cprog",
         division: "Div A",
@@ -936,8 +954,9 @@ async function main() {
       );
       const verifiedDivAHits = pushDispatchedEndpoints.filter(x => x.endpoint.endsWith("/r5-stua"));
       check(
-        unverifiedPushHits.length === 0 && verifiedDivAHits.length === 4,
-        "R5.1-A: notifyAssignment, notifyNote, notifyNotice, and notifyAttendance deliver strictly to verified official Div A student and exclude missing/legacy students",
+        typeof pushNotificationService.notifyNotice === "undefined" &&
+        unverifiedPushHits.length === 0 && verifiedDivAHits.length === 3,
+        "R5.1-A: notifyAssignment, notifyNote, and notifyAttendance deliver strictly to verified official Div A student and exclude missing/legacy students (notifyNotice retired)",
         `unverified=${unverifiedPushHits.length} verified=${verifiedDivAHits.length}`
       );
     } finally {
