@@ -293,15 +293,23 @@ async function run() {
 
     const syncedMarksFile = await waitForFile(() => {
       const academic = JSON.parse(fs.readFileSync(ACADEMIC_FILE, "utf8"));
-      return academic?.students?.[studentUsername]?.marks?.cprog?.internal1 === 19;
+      return Boolean(
+        academic &&
+        academic.storeKey === "default_academic_store" &&
+        (!academic.students || Object.keys(academic.students).length === 0)
+      );
     });
-    assert(syncedMarksFile, "data/academic.json automatically synchronized with student marks");
+    assert(syncedMarksFile, "data/academic.json synced cleanly without exporting unsanitized student marks (ADI-16)");
 
     const syncedDbAcademic = await waitForFile(() => {
       const db = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
-      return db?.academic?.students?.[studentUsername]?.marks?.cprog?.internal1 === 19;
+      return Boolean(
+        db &&
+        db.academic &&
+        (!db.academic.students || Object.keys(db.academic.students).length === 0)
+      );
     });
-    assert(syncedDbAcademic, "data/database.json automatically synchronized with academic changes");
+    assert(syncedDbAcademic, "data/database.json synced cleanly without exporting unsanitized student marks");
 
     // -------------------------------------------------------------
     // SECTION 5: Student Updates Assignment Status -> Saved in MongoDB + Synced to Files
@@ -333,12 +341,9 @@ async function run() {
 
     const syncedAssignFile = await waitForFile(() => {
       const academic = JSON.parse(fs.readFileSync(ACADEMIC_FILE, "utf8"));
-      const assign = (academic?.assignments || []).find(a =>
-        a && a.student && a.student.toLowerCase() === studentUsername.toLowerCase() && a.title === testAssignTitle
-      );
-      return assign && assign.status === "Submitted";
+      return Boolean(academic && Array.isArray(academic.assignments) && academic.assignments.length === 0);
     });
-    assert(syncedAssignFile, "data/academic.json automatically synchronized with student assignment status");
+    assert(syncedAssignFile, "data/academic.json redacts individual student assignments while MongoDB stores status 'Submitted' (ADI-16)");
 
     // -------------------------------------------------------------
     // SECTION 6: Admin Modifies & Deletes Division -> Saved in MongoDB + Synced to Files

@@ -1552,23 +1552,27 @@ async function initDatabase() {
       }
     }
 
-    // Seed default admin or migrate local json if user count is zero
+    // ADI-03: Startup database.json auto-migration is strictly opt-in (disabled by default to avoid seeding sanitized/test accounts)
     const userCount = await User.countDocuments();
     if (userCount === 0 && !isProdEnv) {
-      console.log("No users found in MongoDB. Checking local database.json for migration...");
-      if (fs.existsSync(DB_FILE)) {
-        try {
-          const parsed = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
-          const users = Array.isArray(parsed?.users) ? parsed.users : [];
-          if (users.length > 0) {
-            for (const u of users) {
-              await User.updateOne({ id: u.id }, { $set: u }, { upsert: true });
+      if (process.env.CAMPUSSPHERE_ENABLE_JSON_AUTO_MIGRATION === "true") {
+        console.log("No users found in MongoDB. Checking local database.json for opt-in migration...");
+        if (fs.existsSync(DB_FILE)) {
+          try {
+            const parsed = JSON.parse(fs.readFileSync(DB_FILE, "utf8"));
+            const users = Array.isArray(parsed?.users) ? parsed.users : [];
+            if (users.length > 0) {
+              for (const u of users) {
+                await User.updateOne({ id: u.id }, { $set: u }, { upsert: true });
+              }
+              console.log(`Migrated ${users.length} users from data/database.json into MongoDB.`);
             }
-            console.log(`Migrated ${users.length} users from data/database.json into MongoDB.`);
+          } catch (e) {
+            console.error("Auto-migration error:", e.message);
           }
-        } catch (e) {
-          console.error("Auto-migration error:", e.message);
         }
+      } else {
+        console.log("[INIT] Skipping database.json auto-migration (set CAMPUSSPHERE_ENABLE_JSON_AUTO_MIGRATION=true to opt in).");
       }
     }
 
@@ -2488,36 +2492,79 @@ app.post("/api/users", rateLimitRegistration, async (req, res) => {
       userObj.placementState = "aligned";
     }
 
-    const createdUser = await User.create(userObj);
-    if (targetRole === "student") {
+    let createdUser = null;
+    if (targetRole === "student" && academicYearService.isTransactionSupported()) {
+      const session = await mongoose.startSession();
       try {
-        await placementService.recordLifecycleLedgerEvent({
-          studentId: createdUser.id,
-          studentUsername: createdUser.username,
-          eventType: "admission",
-          previousPlacement: null,
-          newPlacement: {
-            courseYear: createdUser.courseYear,
-            semester: createdUser.semester,
-            division: createdUser.division,
-            academicYear: createdUser.academicYear,
-            source: createdUser.officialPlacement?.source || ""
-          },
-          previousStatus: "",
-          newStatus: "active",
-          actorUsername: req.user?.username || createdUser.username,
-          actorRole: placementService.isDesignatedHeadAdmin(req.user)
-            ? "head_admin"
-            : (req.user?.role === "admin" ? "admin" : "student"),
-          eventAt: new Date(),
-          operationRef: "registration:create",
-          metadata: {
-            placementState: createdUser.placementState,
-            admissionYear: createdUser.admissionYear || ""
-          }
+        await session.withTransaction(async () => {
+          const docs = await User.create([userObj], { session });
+          createdUser = docs[0];
+          await placementService.recordLifecycleLedgerEvent(
+            {
+              studentId: createdUser.id,
+              studentUsername: createdUser.username,
+              eventType: "admission",
+              previousPlacement: null,
+              newPlacement: {
+                courseYear: createdUser.courseYear,
+                semester: createdUser.semester,
+                division: createdUser.division,
+                academicYear: createdUser.academicYear,
+                source: createdUser.officialPlacement?.source || ""
+              },
+              previousStatus: "",
+              newStatus: "active",
+              actorUsername: req.user?.username || createdUser.username,
+              actorRole: placementService.isDesignatedHeadAdmin(req.user)
+                ? "head_admin"
+                : (req.user?.role === "admin" ? "admin" : "student"),
+              eventAt: new Date(),
+              operationRef: "registration:create",
+              metadata: {
+                placementState: createdUser.placementState,
+                admissionYear: createdUser.admissionYear || ""
+              }
+            },
+            { session }
+          );
         });
-      } catch (ledgerErr) {
-        console.warn("[LEDGER WARNING] Admission ledger write skipped:", ledgerErr.message);
+      } finally {
+        await session.endSession();
+      }
+    } else {
+      createdUser = await User.create(userObj);
+      if (targetRole === "student") {
+        try {
+          await placementService.recordLifecycleLedgerEvent({
+            studentId: createdUser.id,
+            studentUsername: createdUser.username,
+            eventType: "admission",
+            previousPlacement: null,
+            newPlacement: {
+              courseYear: createdUser.courseYear,
+              semester: createdUser.semester,
+              division: createdUser.division,
+              academicYear: createdUser.academicYear,
+              source: createdUser.officialPlacement?.source || ""
+            },
+            previousStatus: "",
+            newStatus: "active",
+            actorUsername: req.user?.username || createdUser.username,
+            actorRole: placementService.isDesignatedHeadAdmin(req.user)
+              ? "head_admin"
+              : (req.user?.role === "admin" ? "admin" : "student"),
+            eventAt: new Date(),
+            operationRef: "registration:create",
+            metadata: {
+              placementState: createdUser.placementState,
+              admissionYear: createdUser.admissionYear || ""
+            }
+          });
+        } catch (ledgerErr) {
+          // ADI-10: Roll back student account instead of silently leaving an unlogged admission
+          try { await User.deleteOne({ _id: createdUser._id }); } catch (_) {}
+          throw ledgerErr;
+        }
       }
     }
     invalidateUserCountsCache();
@@ -3970,7 +4017,7 @@ app.patch("/api/users/:role/:username/status", rateLimitExpensive, requireAuth([
       return res.status(400).json({ success: false, message: "Invalid username format. Must be 4-30 characters [A-Za-z0-9_.-]." });
     }
 
-    const { toStatus, status: statusAlias, reason, exitAcademicYear, confirmReactivation } = req.body || {};
+    const { toStatus, status: statusAlias, reason, exitAcademicYear, confirmReactivation, operationId } = req.body || {};
     const rawTargetStatus = toStatus !== undefined ? toStatus : statusAlias;
     if (typeof rawTargetStatus !== "string" || !rawTargetStatus.trim()) {
       return res.status(400).json({ success: false, code: "STATUS_REQUIRED", message: "Target lifecycle status 'toStatus' is required." });
@@ -4076,6 +4123,34 @@ app.patch("/api/users/:role/:username/status", rateLimitExpensive, requireAuth([
       resolvedExitYear = (await academicYearService.getActiveYearCode()) || "";
     }
 
+    const cleanOperationId = operationId !== undefined && operationId !== null ? stripHtmlTags(String(operationId)).trim() : "";
+    if (cleanOperationId.length > 100) {
+      return res.status(400).json({ success: false, code: "INVALID_OPERATION_ID", message: "operationId cannot exceed 100 characters." });
+    }
+    if (targetRole === "student" && currentStatus === "graduated" && cleanTargetStatus === "active") {
+      if (!placementService.hasVerifiedOfficialPlacement(targetUser)) {
+        return res.status(409).json({
+          success: false,
+          code: "GRADUATION_CORRECTION_PLACEMENT_BLOCKED",
+          message: "Cannot safely reactivate graduated student: Verified official placement record is required."
+        });
+      }
+      if (cleanOperationId) {
+        const dupGradCorr = await StudentLifecycleLedger.findOne({
+          studentId: targetUser.id || String(targetUser._id),
+          eventType: "graduation_correction",
+          operationRef: cleanOperationId
+        }).lean();
+        if (dupGradCorr) {
+          return res.status(409).json({
+            success: false,
+            code: "DUPLICATE_GRADUATION_CORRECTION",
+            message: `Graduation correction operation '${cleanOperationId}' was already recorded for '${targetUser.username}'.`
+          });
+        }
+      }
+    }
+
     const now = new Date();
     const casCondition = currentStatus === "active"
       ? ACTIVE_STATUS_FILTER
@@ -4090,89 +4165,141 @@ app.patch("/api/users/:role/:username/status", rateLimitExpensive, requireAuth([
       exitAcademicYear: resolvedExitYear
     };
 
-    const updatedUser = await User.findOneAndUpdate(
-      {
-        _id: targetUser._id,
-        role: targetRole,
-        ...casCondition
-      },
-      {
-        $set: {
-          status: cleanTargetStatus,
-          statusChangedAt: now,
-          statusChangedBy: req.user.username,
-          statusReason: cleanReason,
-          exitAcademicYear: resolvedExitYear
+    const runStatusTransition = async (session = null) => {
+      const optSession = session ? { session } : {};
+      const updated = await User.findOneAndUpdate(
+        {
+          _id: targetUser._id,
+          role: targetRole,
+          ...casCondition
         },
-        $inc: { tokenVersion: 1 },
-        $push: {
-          statusHistory: {
-            $each: [historyEntry],
-            $slice: -25
+        {
+          $set: {
+            status: cleanTargetStatus,
+            statusChangedAt: now,
+            statusChangedBy: req.user.username,
+            statusReason: cleanReason,
+            exitAcademicYear: resolvedExitYear
+          },
+          $inc: { tokenVersion: 1, __v: 1 },
+          $push: {
+            statusHistory: {
+              $each: [historyEntry],
+              $slice: -25
+            }
+          }
+        },
+        { returnDocument: "after", runValidators: true, ...optSession }
+      );
+
+      if (!updated) {
+        return null;
+      }
+
+      if (cleanTargetStatus !== "active") {
+        const targetRegex = new RegExp(`^${escapeRegex(targetUser.username)}$`, "i");
+        await PushSubscription.deleteMany({
+          role: targetRole,
+          $or: [
+            { username: targetRegex },
+            { userId: targetUser.id || String(targetUser._id) }
+          ]
+        }).setOptions(optSession);
+      }
+
+      if (targetRole === "student") {
+        const prevOp = placementService.normalizeOfficialPlacement(targetUser);
+        const ledgerPrevPlacement = prevOp.source
+          ? prevOp
+          : placementService.normalizePlacementTuple(targetUser);
+        const ledgerNextPlacement = {
+          ...ledgerPrevPlacement,
+          ...(cleanTargetStatus === "graduated" && resolvedExitYear ? { academicYear: resolvedExitYear } : {})
+        };
+        const eventType =
+          cleanTargetStatus === "graduated"
+            ? "graduation"
+            : (currentStatus === "graduated" && cleanTargetStatus === "active")
+              ? "graduation_correction"
+              : cleanTargetStatus === "transferred"
+                ? "transfer_out"
+                : cleanTargetStatus === "withdrawn"
+                  ? "withdrawal"
+                  : cleanTargetStatus === "suspended"
+                    ? "suspension"
+                    : "reactivation";
+
+        await placementService.recordLifecycleLedgerEvent(
+          {
+            studentId: updated.id || String(updated._id),
+            studentUsername: updated.username,
+            eventType,
+            previousPlacement: ledgerPrevPlacement,
+            newPlacement: ledgerNextPlacement,
+            previousStatus: currentStatus,
+            newStatus: cleanTargetStatus,
+            actorUsername: req.user.username,
+            actorRole: placementService.isDesignatedHeadAdmin(req.user) ? "head_admin" : "admin",
+            eventAt: now,
+            operationRef: cleanOperationId || `status_transition:${now.getTime()}`,
+            reason: cleanReason,
+            metadata: {
+              source: "patch_user_status",
+              exitAcademicYear: resolvedExitYear
+            }
+          },
+          optSession
+        );
+      }
+
+      return updated;
+    };
+
+    let updatedUser = null;
+    if (academicYearService.isTransactionSupported()) {
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(async () => {
+          updatedUser = await runStatusTransition(session);
+        });
+      } finally {
+        await session.endSession();
+      }
+    } else {
+      const prevUserObj = targetUser.toObject();
+      try {
+        updatedUser = await runStatusTransition(null);
+      } catch (statusTxErr) {
+        if (updatedUser) {
+          try {
+            await User.updateOne(
+              { _id: targetUser._id },
+              {
+                $set: {
+                  status: prevUserObj.status,
+                  statusChangedAt: prevUserObj.statusChangedAt || null,
+                  statusChangedBy: prevUserObj.statusChangedBy || "",
+                  statusReason: prevUserObj.statusReason || "",
+                  exitAcademicYear: prevUserObj.exitAcademicYear || "",
+                  statusHistory: prevUserObj.statusHistory || [],
+                  tokenVersion: prevUserObj.tokenVersion || 0
+                },
+                $inc: { __v: 1 }
+              }
+            );
+          } catch (rbErr) {
+            console.error("[StatusTransition] Standalone rollback failed:", rbErr.message);
           }
         }
-      },
-      { returnDocument: "after", runValidators: true }
-    );
+        throw statusTxErr;
+      }
+    }
 
     if (!updatedUser) {
       return res.status(409).json({
         success: false,
         code: "CONCURRENT_STATUS_CONFLICT",
         message: "Account lifecycle status changed concurrently. Please refresh and retry."
-      });
-    }
-
-    if (cleanTargetStatus !== "active") {
-      const targetRegex = new RegExp(`^${escapeRegex(targetUser.username)}$`, "i");
-      await PushSubscription.deleteMany({
-        role: targetRole,
-        $or: [
-          { username: targetRegex },
-          { userId: targetUser.id || String(targetUser._id) }
-        ]
-      });
-    }
-
-    if (targetRole === "student") {
-      const prevOp = placementService.normalizeOfficialPlacement(targetUser);
-      const ledgerPrevPlacement = prevOp.source
-        ? prevOp
-        : placementService.normalizePlacementTuple(targetUser);
-      const ledgerNextPlacement = {
-        ...ledgerPrevPlacement,
-        ...(cleanTargetStatus === "graduated" && resolvedExitYear ? { academicYear: resolvedExitYear } : {})
-      };
-      const eventType =
-        cleanTargetStatus === "graduated"
-          ? "graduation"
-          : (currentStatus === "graduated" && cleanTargetStatus === "active")
-            ? "graduation_correction"
-            : cleanTargetStatus === "transferred"
-              ? "transfer_out"
-              : cleanTargetStatus === "withdrawn"
-                ? "withdrawal"
-                : cleanTargetStatus === "suspended"
-                  ? "suspension"
-                  : "reactivation";
-
-      await placementService.recordLifecycleLedgerEvent({
-        studentId: updatedUser.id || String(updatedUser._id),
-        studentUsername: updatedUser.username,
-        eventType,
-        previousPlacement: ledgerPrevPlacement,
-        newPlacement: ledgerNextPlacement,
-        previousStatus: currentStatus,
-        newStatus: cleanTargetStatus,
-        actorUsername: req.user.username,
-        actorRole: placementService.isDesignatedHeadAdmin(req.user) ? "head_admin" : "admin",
-        eventAt: now,
-        operationRef: `status_transition:${now.getTime()}`,
-        reason: cleanReason,
-        metadata: {
-          source: "patch_user_status",
-          exitAcademicYear: resolvedExitYear
-        }
       });
     }
 
@@ -9003,12 +9130,19 @@ app.get("/api/academic/data", requireAuth(), async (req, res) => {
       if (store.students && typeof store.students === "object") {
         for (const [sKey, sVal] of Object.entries(store.students)) {
           if (String(sKey).toLowerCase() === normUsername) {
-            if (hasYearQuery && sVal && typeof sVal === "object" && sVal.marks && typeof sVal.marks === "object") {
+            if (sVal && typeof sVal === "object" && sVal.marks && typeof sVal.marks === "object") {
               const filteredMarks = {};
+              const fallbackYear = stuScope.academicYear || req.user.academicYear || activeYearCode;
               for (const [subId, markObj] of Object.entries(sVal.marks)) {
                 if (!markObj || typeof markObj !== "object") continue;
                 const mYear = String(markObj.academicYear || "").trim();
-                if (mYear ? areAcademicYearsEqual(mYear, targetStudentYear) : areAcademicYearsEqual(targetStudentYear, (stuScope.academicYear || req.user.academicYear || activeYearCode))) {
+                if (!targetStudentYear) {
+                  filteredMarks[subId] = markObj;
+                } else if (mYear) {
+                  if (areAcademicYearsEqual(mYear, targetStudentYear)) {
+                    filteredMarks[subId] = markObj;
+                  }
+                } else if (!hasYearQuery && fallbackYear && areAcademicYearsEqual(targetStudentYear, fallbackYear)) {
                   filteredMarks[subId] = markObj;
                 }
               }
@@ -9021,32 +9155,70 @@ app.get("/api/academic/data", requireAuth(), async (req, res) => {
         }
       }
 
-      const allowAllStudentBroadcast = !isGraduatedStudent || (hasYearQuery && historicalAllowed && targetStudentYear !== activeYearCode);
+      // Overlay authoritative year-scoped marks from MongoDB Mark collection (prevents cross-year loss from ADI-01)
+      if (historicalAllowed && targetStudentYear) {
+        const yearVariants = getAcademicYearQueryVariants(targetStudentYear);
+        const dbYearMarks = await Mark.find({
+          studentUsername: new RegExp(`^${escapeRegex(username)}$`, "i"),
+          academicYear: yearVariants.length > 0 ? { $in: yearVariants } : targetStudentYear
+        }).lean();
+        if (dbYearMarks.length > 0) {
+          const existingKey = Object.keys(studentRec)[0] || username;
+          const baseEntry = studentRec[existingKey] && typeof studentRec[existingKey] === "object"
+            ? { ...studentRec[existingKey], marks: { ...(studentRec[existingKey].marks || {}) } }
+            : { name: req.user.name || username, division: stuScope.division || "", semester: stuScope.semester || "", marks: {}, attendance: {} };
+          for (const dm of dbYearMarks) {
+            if (!dm || !dm.subject) continue;
+            baseEntry.marks[dm.subject] = {
+              internal1: typeof dm.internal1 === "number" ? dm.internal1 : null,
+              internal2: typeof dm.internal2 === "number" ? dm.internal2 : null,
+              assignment: typeof dm.assignment === "number" ? dm.assignment : null,
+              ...(typeof dm.final === "number" ? { final: dm.final } : {}),
+              maxInternal1: typeof dm.maxInternal1 === "number" ? dm.maxInternal1 : 20,
+              maxInternal2: typeof dm.maxInternal2 === "number" ? dm.maxInternal2 : 20,
+              maxAssignment: typeof dm.maxAssignment === "number" ? dm.maxAssignment : 10,
+              total: typeof dm.total === "number" ? dm.total : null,
+              ...(dm.grade ? { grade: dm.grade } : {}),
+              academicYear: dm.academicYear
+            };
+          }
+          studentRec = { [existingKey]: baseEntry };
+        }
+      }
+
+      const allowAllStudentBroadcast = !isGraduatedStudent || (hasYearQuery && historicalAllowed && (!activeYearCode || !areAcademicYearsEqual(targetStudentYear, activeYearCode)));
 
       const scopedAssignments = (store.assignments || []).filter(a => {
         if (!a || typeof a !== "object") return false;
+        const aYear = String(a.academicYear || "").trim();
         if (a.student && a.student.toLowerCase() === normUsername) {
-          const aYear = String(a.academicYear || "").trim();
-          if (targetStudentYear && aYear && !areAcademicYearsEqual(aYear, targetStudentYear)) return false;
+          if (targetStudentYear) {
+            if (hasYearQuery && !aYear) return false;
+            if (aYear && !areAcademicYearsEqual(aYear, targetStudentYear)) return false;
+          }
           return true;
         }
         if (a.student === "all") {
           if (!allowAllStudentBroadcast) return false;
-          const aYear = String(a.academicYear || "").trim();
-          if (targetStudentYear && aYear && !areAcademicYearsEqual(aYear, targetStudentYear)) return false;
+          if (!targetStudentYear || !aYear || !areAcademicYearsEqual(aYear, targetStudentYear)) return false;
           if (!isUniversalDiv(a.targetDivision) && (!studentDiv || !doesDivisionRuleAllow(a.targetDivision, studentDiv))) return false;
-          const aSem = String(a.semester || "").trim();
-          if (aSem && !isUniversalSemesterValue(aSem) && (!studentSem || aSem.toLowerCase().replace(/[\s_-]+/g, "") !== studentSem.replace(/[\s_-]+/g, ""))) return false;
+          const aSem = String(a.semester || "").trim() || getSubjectSemester(a.subject) || "";
+          if (!aSem) return false;
+          if (!isUniversalSemesterValue(aSem) && (!studentSem || aSem.toLowerCase().replace(/[\s_-]+/g, "") !== studentSem.replace(/[\s_-]+/g, ""))) return false;
           return true;
         }
         return false;
       });
 
       const scopedNotes = (store.notes || []).filter(n => {
+        if (!n || typeof n !== "object") return false;
         if (!allowAllStudentBroadcast) return false;
-        if (targetStudentYear && String(n.academicYear || "").trim() && !areAcademicYearsEqual(n.academicYear, targetStudentYear)) return false;
-        const nSem = String(n.semester || "").trim();
-        if (nSem && !isUniversalSemesterValue(nSem) && (!studentSem || nSem.toLowerCase().replace(/[\s_-]+/g, "") !== studentSem.replace(/[\s_-]+/g, ""))) return false;
+        const nYear = String(n.academicYear || "").trim();
+        if (!targetStudentYear || !nYear || !areAcademicYearsEqual(nYear, targetStudentYear)) return false;
+        const nSem = String(n.semester || "").trim() || getSubjectSemester(n.subject) || "";
+        if (!nSem) return false;
+        if (!isUniversalSemesterValue(nSem) && (!studentSem || nSem.toLowerCase().replace(/[\s_-]+/g, "") !== studentSem.replace(/[\s_-]+/g, ""))) return false;
+        if (!n.division || !String(n.division).trim()) return false;
         if (isUniversalDiv(n.division) || (studentDiv && doesDivisionRuleAllow(n.division, studentDiv))) return true;
         return false;
       });
@@ -9906,8 +10078,53 @@ async function prepareAndValidateAcademicSync(req, payload, existingStore, sessi
           if (!hasAnyNumericComponent) {
             sanitizedMark.total = null;
           }
-          updatedStudent.marks[subId] = sanitizedMark;
-          stagedMarks[subId] = updatedStudent.marks[subId];
+          // ADI-01: Preserve prior-year mark in authoritative Mark collection before updating AcademicStore.students[u].marks[subId]
+          const prevMarkYear = prevMark && prevMark.academicYear ? String(prevMark.academicYear).trim() : "";
+          const isCrossYearOverwrite = Boolean(prevMark && prevMarkYear && !areAcademicYearsEqual(prevMarkYear, markYearCheck.academicYear));
+          if (isCrossYearOverwrite) {
+            const normPrevYear = normalizeAcademicYear(prevMarkYear) || prevMarkYear;
+            const prevMarkId = `${normPrevYear}_${studentKey}_${subId}`;
+            const prevHasNum = typeof prevMark.internal1 === "number" || typeof prevMark.internal2 === "number" || typeof prevMark.assignment === "number" || typeof prevMark.final === "number";
+            const prevTotal = prevHasNum ? (typeof prevMark.total === "number" ? prevMark.total : ((typeof prevMark.internal1 === "number" ? prevMark.internal1 : 0) + (typeof prevMark.internal2 === "number" ? prevMark.internal2 : 0) + (typeof prevMark.assignment === "number" ? prevMark.assignment : 0))) : null;
+            await Mark.updateOne(
+              { academicYear: normPrevYear, studentUsername: studentKey, subject: subId },
+              {
+                $setOnInsert: {
+                  markId: prevMarkId,
+                  studentUsername: studentKey,
+                  studentName: updatedStudent.name || studentKey,
+                  subject: subId,
+                  internal1: typeof prevMark.internal1 === "number" ? prevMark.internal1 : null,
+                  internal2: typeof prevMark.internal2 === "number" ? prevMark.internal2 : null,
+                  assignment: typeof prevMark.assignment === "number" ? prevMark.assignment : null,
+                  final: typeof prevMark.final === "number" ? prevMark.final : null,
+                  maxInternal1: typeof prevMark.maxInternal1 === "number" ? prevMark.maxInternal1 : 20,
+                  maxInternal2: typeof prevMark.maxInternal2 === "number" ? prevMark.maxInternal2 : 20,
+                  maxAssignment: typeof prevMark.maxAssignment === "number" ? prevMark.maxAssignment : 10,
+                  total: prevTotal,
+                  grade: prevMark.grade || "",
+                  marksObtained: prevTotal,
+                  academicYear: normPrevYear
+                }
+              },
+              { upsert: true, ...(session ? { session } : {}) }
+            );
+          }
+          // Preserve newer year in AcademicStore.students map if markVal targets an older year
+          const prevYearDocForOrder = isCrossYearOverwrite
+            ? (await academicYearService.getAcademicYearByIdOrCode(prevMarkYear, session))
+            : null;
+          const newYearDocForOrder = isCrossYearOverwrite
+            ? (await academicYearService.getAcademicYearByIdOrCode(markYearCheck.academicYear, session))
+            : null;
+          const keepPrevInStore = Boolean(
+            prevYearDocForOrder && newYearDocForOrder &&
+            new Date(newYearDocForOrder.startDate).getTime() < new Date(prevYearDocForOrder.startDate).getTime()
+          );
+          if (!keepPrevInStore) {
+            updatedStudent.marks[subId] = sanitizedMark;
+          }
+          stagedMarks[subId] = sanitizedMark;
         }
         if (Object.keys(stagedMarks).length > 0) {
           if (!stagedStudents) stagedStudents = {};
@@ -10971,9 +11188,9 @@ app.get("/api/academic/attachments/:filename", requireAuth(), async (req, res) =
 
     const mimeType = verifyAttachmentMagicBytes(filePath) || "application/octet-stream";
 
-    // Authorization check: Admins and faculty have access; students require an explicit, unambiguous association
+    // Authorization check: Admins have full access; faculty & students are strictly scoped (ADI-08)
     const user = req.user;
-    if (user.role === "student") {
+    if (user.role === "student" || user.role === "faculty") {
       const attachUrl = `/api/academic/attachments/${filename}`;
       const [store, dbNotes, dbAssigns] = await Promise.all([
         AcademicStore.findOne({ storeKey: "default_academic_store" }).lean(),
@@ -10982,39 +11199,6 @@ app.get("/api/academic/attachments/:filename", requireAuth(), async (req, res) =
       ]);
 
       const activeYearCode = (await academicYearService.getActiveYearCode()) || "";
-      const hasYearQuery = req.query && Object.prototype.hasOwnProperty.call(req.query, "academicYear");
-      let requestedAttYear = "";
-      if (hasYearQuery) {
-        requestedAttYear = stripHtmlTags(String(req.query.academicYear || "")).trim();
-        if (!requestedAttYear) {
-          return res.status(400).json({ success: false, code: "ACADEMIC_YEAR_REQUIRED", message: "Invalid academicYear query parameter." });
-        }
-      }
-      const stuScope = placementService.resolveAuthoritativeStudentScope(user);
-      if (!stuScope.isVerifiedOfficial || !stuScope.division || !stuScope.semester) {
-        return res.status(403).json({
-          success: false,
-          code: "OFFICIAL_PLACEMENT_REQUIRED",
-          message: "Access forbidden: Verified official academic placement is required to download attachments."
-        });
-      }
-      const isGraduatedAttStudent = getEffectiveAccountStatus(user) === "graduated";
-      const targetStudentYear = requestedAttYear || (isGraduatedAttStudent ? (user.exitAcademicYear || stuScope.academicYear || "") : activeYearCode);
-      let historicalEntitled = !requestedAttYear && !isGraduatedAttStudent;
-      if (requestedAttYear) {
-        if (!isGraduatedAttStudent && activeYearCode && requestedAttYear === activeYearCode) {
-          historicalEntitled = true;
-        } else {
-          const hist = await hasStudentHistoricalYearEntitlement(user, requestedAttYear);
-          historicalEntitled = hist.entitled;
-        }
-      } else if (isGraduatedAttStudent) {
-        historicalEntitled = Boolean(targetStudentYear);
-      }
-
-      const userDiv = String(stuScope.division || "").trim().toLowerCase();
-      const userSem = String(stuScope.semester || "").trim().toLowerCase();
-      const normUser = String(user.username || "").trim().toLowerCase();
       const matchesFileRef = (rec) => Boolean(
         rec && (rec.attachmentPath === filename || rec.fileData === attachUrl || (typeof rec.fileData === "string" && rec.fileData.endsWith(`/${filename}`)))
       );
@@ -11027,49 +11211,136 @@ app.get("/api/academic/attachments/:filename", requireAuth(), async (req, res) =
 
       let authorized = false;
 
-      if (targetStudentYear && historicalEntitled) {
-        // 1. Validate associated study notes (unversioned fails closed; validate year, division, and optional semester on same entry)
-        if (allNotes.length > 0) {
-          const noteYears = new Set(allNotes.map(n => String(n.academicYear || "").trim()));
-          const isNoteVisibleToStudent = (n) => {
-            const nYear = String(n.academicYear || "").trim();
-            if (!nYear || nYear !== targetStudentYear) return false;
-            const nDiv = String(n.division || "").trim().toLowerCase();
-            const divOk = !nDiv || nDiv === "all divisions" || nDiv === "all" || nDiv === "both divisions" || (userDiv && nDiv === userDiv);
-            if (!divOk) return false;
-            const nSem = String(n.semester || "").trim().toLowerCase();
-            if (nSem && nSem !== "all" && nSem !== "all semesters" && (!userSem || nSem !== userSem)) return false;
-            return true;
-          };
-          if (noteYears.size === 1 && !noteYears.has("") && allNotes.every(isNoteVisibleToStudent)) {
-            authorized = true;
+      if (user.role === "student") {
+        const hasYearQuery = req.query && Object.prototype.hasOwnProperty.call(req.query, "academicYear");
+        let requestedAttYear = "";
+        if (hasYearQuery) {
+          requestedAttYear = stripHtmlTags(String(req.query.academicYear || "")).trim();
+          if (!requestedAttYear) {
+            return res.status(400).json({ success: false, code: "ACADEMIC_YEAR_REQUIRED", message: "Invalid academicYear query parameter." });
           }
         }
-
-        // 2. Validate associated assignments (unversioned fails closed; all target dimensions verified on the same entry)
-        if (!authorized && allAssigns.length > 0) {
-          const assignYears = new Set(allAssigns.map(a => String(a.academicYear || "").trim()));
-          const isAssignVisibleToStudent = (a) => {
-            const aYear = String(a.academicYear || "").trim();
-            if (!aYear || aYear !== targetStudentYear) return false;
-            const assignStudent = String(a.student || "").trim().toLowerCase();
-            const assignDiv = String(a.targetDivision || a.division || "").trim().toLowerCase();
-            const divOk = !assignDiv || assignDiv === "all" || assignDiv === "all divisions" || assignDiv === "both divisions" || (userDiv && assignDiv === userDiv);
-            if (!divOk) return false;
-            const aSem = String(a.semester || "").trim().toLowerCase();
-            if (aSem && aSem !== "all" && aSem !== "all semesters" && (!userSem || aSem !== userSem)) return false;
-            return assignStudent === normUser || !assignStudent || assignStudent === "all";
-          };
-          if (!assignYears.has("") && allAssigns.some(isAssignVisibleToStudent)) {
-            authorized = true;
+        const stuScope = placementService.resolveAuthoritativeStudentScope(user);
+        if (!stuScope.isVerifiedOfficial || !stuScope.division || !stuScope.semester) {
+          return res.status(403).json({
+            success: false,
+            code: "OFFICIAL_PLACEMENT_REQUIRED",
+            message: "Access forbidden: Verified official academic placement is required to download attachments."
+          });
+        }
+        const isGraduatedAttStudent = getEffectiveAccountStatus(user) === "graduated";
+        const targetStudentYear = requestedAttYear || (isGraduatedAttStudent ? (user.exitAcademicYear || stuScope.academicYear || "") : activeYearCode);
+        let historicalEntitled = !requestedAttYear && !isGraduatedAttStudent;
+        if (requestedAttYear) {
+          if (!isGraduatedAttStudent && activeYearCode && areAcademicYearsEqual(requestedAttYear, activeYearCode)) {
+            historicalEntitled = true;
+          } else {
+            const hist = await hasStudentHistoricalYearEntitlement(user, requestedAttYear);
+            historicalEntitled = hist.entitled;
           }
+        } else if (isGraduatedAttStudent) {
+          historicalEntitled = Boolean(targetStudentYear);
+        }
+
+        const userDiv = String(stuScope.division || "").trim().toLowerCase();
+        const userSem = String(stuScope.semester || "").trim().toLowerCase();
+        const normUser = String(user.username || "").trim().toLowerCase();
+
+        if (targetStudentYear && historicalEntitled) {
+          // 1. Validate associated study notes (fail closed on missing year, division, or unresolvable semester)
+          if (allNotes.length > 0) {
+            const noteYears = new Set(allNotes.map(n => normalizeAcademicYear(String(n.academicYear || "").trim()) || String(n.academicYear || "").trim()));
+            const isNoteVisibleToStudent = (n) => {
+              const nYear = String(n.academicYear || "").trim();
+              if (!nYear || !areAcademicYearsEqual(nYear, targetStudentYear)) return false;
+              const nDiv = String(n.division || "").trim().toLowerCase();
+              if (!nDiv) return false;
+              const divOk = nDiv === "all divisions" || nDiv === "all" || nDiv === "both divisions" || (userDiv && nDiv === userDiv);
+              if (!divOk) return false;
+              const nSem = String(n.semester || "").trim().toLowerCase() || String(getSubjectSemester(n.subject) || "").trim().toLowerCase();
+              if (!nSem) return false;
+              if (nSem !== "all" && nSem !== "all semesters" && (!userSem || nSem !== userSem)) return false;
+              return true;
+            };
+            if (noteYears.size === 1 && !noteYears.has("") && allNotes.every(isNoteVisibleToStudent)) {
+              authorized = true;
+            }
+          }
+
+          // 2. Validate associated assignments (fail closed on missing year, unresolvable semester, or cross-division broadcast)
+          if (!authorized && allAssigns.length > 0) {
+            const assignYears = new Set(allAssigns.map(a => String(a.academicYear || "").trim()));
+            const isAssignVisibleToStudent = (a) => {
+              const aYear = String(a.academicYear || "").trim();
+              if (!aYear || !areAcademicYearsEqual(aYear, targetStudentYear)) return false;
+              const assignStudent = String(a.student || "").trim().toLowerCase();
+              const isDirectStudent = assignStudent === normUser;
+              const assignDiv = String(a.targetDivision || a.division || "").trim().toLowerCase();
+              if (!assignDiv && !isDirectStudent) return false;
+              const divOk = (!assignDiv && isDirectStudent) || assignDiv === "all" || assignDiv === "all divisions" || assignDiv === "both divisions" || (userDiv && assignDiv === userDiv);
+              if (!divOk) return false;
+              const aSem = String(a.semester || "").trim().toLowerCase() || String(getSubjectSemester(a.subject) || "").trim().toLowerCase();
+              if (!aSem && !isDirectStudent) return false;
+              if (aSem && aSem !== "all" && aSem !== "all semesters" && (!userSem || aSem !== userSem)) return false;
+              return isDirectStudent || assignStudent === "all";
+            };
+            if (!assignYears.has("") && allAssigns.some(isAssignVisibleToStudent)) {
+              authorized = true;
+            }
+          }
+        }
+      } else {
+        // Faculty scoping: authorize only owned/in-scope Notes or Assignments (or read-only historical Notice addressed to all/faculty)
+        const facUserLower = String(user.username || "").trim().toLowerCase();
+        const hasVersionedAllocs = Array.isArray(user.facultyAllocations) && user.facultyAllocations.length > 0;
+
+        for (const n of allNotes) {
+          if (!n || typeof n !== "object") continue;
+          const owner = String(n.uploadedBy || n.authorUsername || "").trim().toLowerCase();
+          if (owner && owner === facUserLower) {
+            authorized = true;
+            break;
+          }
+          const nYear = String(n.academicYear || "").trim();
+          const nSem = String(n.semester || "").trim() || (!hasVersionedAllocs ? (getSubjectSemester(n.subject) || "") : "");
+          if (n.subject && nYear && validateFacultyAttendanceAuthorization(user, n.subject, n.division || "", nSem, nYear).authorized) {
+            authorized = true;
+            break;
+          }
+        }
+        if (!authorized) {
+          for (const a of allAssigns) {
+            if (!a || typeof a !== "object") continue;
+            const owner = String(a.facultyUsername || a.authorUsername || a.createdBy || "").trim().toLowerCase();
+            if (owner && owner === facUserLower) {
+              authorized = true;
+              break;
+            }
+            const aYear = String(a.academicYear || "").trim();
+            const aDiv = a.targetDivision || a.division || "";
+            const aSem = String(a.semester || "").trim() || (!hasVersionedAllocs ? (getSubjectSemester(a.subject) || "") : "");
+            if (a.subject && aYear && validateFacultyAttendanceAuthorization(user, a.subject, aDiv, aSem, aYear).authorized) {
+              authorized = true;
+              break;
+            }
+          }
+        }
+        if (!authorized && allNotes.length === 0 && allAssigns.length === 0) {
+          const dbNotices = await Notice.find({ fileData: attachUrl }).lean();
+          const storeNotices = (store?.notices || []).filter(matchesFileRef);
+          const allHistNotices = [...storeNotices, ...dbNotices];
+          authorized = allHistNotices.some(nt => {
+            if (!nt || typeof nt !== "object") return false;
+            const tRole = String(nt.targetRole || nt.target || "").trim().toLowerCase();
+            return tRole === "all" || tRole === "faculty";
+          });
         }
       }
 
       if (!authorized) {
         return res.status(403).json({ success: false, message: "Access forbidden: You are not authorized to download this attachment." });
       }
-    } else if (user.role !== "admin" && user.role !== "faculty") {
+    } else if (user.role !== "admin") {
       return res.status(403).json({ success: false, message: "Forbidden." });
     }
 
@@ -11719,7 +11990,49 @@ app.put("/api/academic/marks", rateLimitExpensive, requireAuth(["faculty", "admi
           academicYear: cleanYear
         };
 
-        existingStudent.marks[cleanSub] = sanitizedMark;
+        // ADI-01: Preserve prior-year mark in authoritative Mark collection before updating AcademicStore
+        const prevMarkYear = prevMark && prevMark.academicYear ? String(prevMark.academicYear).trim() : "";
+        const isCrossYearMark = Boolean(prevMark && prevMarkYear && !areAcademicYearsEqual(prevMarkYear, cleanYear));
+        if (isCrossYearMark) {
+          const normPrevYear = normalizeAcademicYear(prevMarkYear) || prevMarkYear;
+          const prevMarkId = `${normPrevYear}_${stuUsername}_${cleanSub}`;
+          const prevHasNum = typeof prevMark.internal1 === "number" || typeof prevMark.internal2 === "number" || typeof prevMark.assignment === "number" || typeof prevMark.final === "number";
+          const prevTotal = prevHasNum ? (typeof prevMark.total === "number" ? prevMark.total : ((typeof prevMark.internal1 === "number" ? prevMark.internal1 : 0) + (typeof prevMark.internal2 === "number" ? prevMark.internal2 : 0) + (typeof prevMark.assignment === "number" ? prevMark.assignment : 0))) : null;
+          markOps.push({
+            updateOne: {
+              filter: { academicYear: normPrevYear, studentUsername: stuUsername, subject: cleanSub },
+              update: {
+                $setOnInsert: {
+                  markId: prevMarkId,
+                  studentUsername: stuUsername,
+                  studentName: existingStudent.name || dbStudent?.name || stuUsername,
+                  subject: cleanSub,
+                  internal1: typeof prevMark.internal1 === "number" ? prevMark.internal1 : null,
+                  internal2: typeof prevMark.internal2 === "number" ? prevMark.internal2 : null,
+                  assignment: typeof prevMark.assignment === "number" ? prevMark.assignment : null,
+                  final: typeof prevMark.final === "number" ? prevMark.final : null,
+                  maxInternal1: typeof prevMark.maxInternal1 === "number" ? prevMark.maxInternal1 : 20,
+                  maxInternal2: typeof prevMark.maxInternal2 === "number" ? prevMark.maxInternal2 : 20,
+                  maxAssignment: typeof prevMark.maxAssignment === "number" ? prevMark.maxAssignment : 10,
+                  total: prevTotal,
+                  grade: prevMark.grade || "",
+                  marksObtained: prevTotal,
+                  academicYear: normPrevYear
+                }
+              },
+              upsert: true
+            }
+          });
+        }
+        const prevYrDocOrd = isCrossYearMark ? await academicYearService.getAcademicYearByIdOrCode(prevMarkYear, session) : null;
+        const curYrDocOrd = isCrossYearMark ? await academicYearService.getAcademicYearByIdOrCode(cleanYear, session) : null;
+        const keepPrevInStore = Boolean(
+          prevYrDocOrd && curYrDocOrd &&
+          new Date(curYrDocOrd.startDate).getTime() < new Date(prevYrDocOrd.startDate).getTime()
+        );
+        if (!keepPrevInStore) {
+          existingStudent.marks[cleanSub] = sanitizedMark;
+        }
         storeStudents[stuUsername] = existingStudent;
         updatedMarks[stuUsername] = sanitizedMark;
 
@@ -12619,7 +12932,113 @@ app.post("/api/academic/divisions/cascade", rateLimitExpensive, requireAuth(["ad
         };
       }
       const cleanYear = yearCheck.academicYear;
+      const yearVariants = getAcademicYearQueryVariants(cleanYear);
+      const yearFilter = yearVariants.length > 0 ? { $in: yearVariants } : cleanYear;
       const writeOpts = session ? { session } : {};
+
+      // ADI-02: Keep active students' User.division and User.officialPlacement.division synchronized with ledger events inside transaction
+      const cascadeActiveStudentsDivision = async (oldDivRegex, targetDiv, actionLabel) => {
+        const affectedStudents = await User.find({
+          role: "student",
+          $and: [
+            ACTIVE_STATUS_FILTER,
+            {
+              $or: [
+                { academicYear: yearFilter },
+                { "officialPlacement.academicYear": yearFilter }
+              ]
+            },
+            {
+              $or: [
+                { division: oldDivRegex },
+                { "officialPlacement.division": oldDivRegex }
+              ]
+            },
+            {
+              $or: [
+                { courseYear: { $in: targetYears } },
+                { semester: { $in: targetSemesters } },
+                { "officialPlacement.courseYear": { $in: targetYears } },
+                { "officialPlacement.semester": { $in: targetSemesters } }
+              ]
+            }
+          ]
+        }).setOptions(writeOpts);
+
+        const cascadeNow = new Date();
+        const actorRole = placementService.isDesignatedHeadAdmin(req.user) ? "head_admin" : "admin";
+
+        for (const stu of affectedStudents) {
+          const prevEditableDiv = String(stu.division || "").trim();
+          const prevOfficial = placementService.normalizeOfficialPlacement(stu);
+          const matchesEditableScope =
+            Boolean(stu.academicYear && areAcademicYearsEqual(stu.academicYear, cleanYear)) &&
+            oldDivRegex.test(prevEditableDiv) &&
+            (yr === "All Years" || targetYears.includes(stu.courseYear) || targetSemesters.includes(stu.semester));
+          const matchesOfficialScope =
+            Boolean(prevOfficial.academicYear && areAcademicYearsEqual(prevOfficial.academicYear, cleanYear)) &&
+            oldDivRegex.test(prevOfficial.division) &&
+            (yr === "All Years" || targetYears.includes(prevOfficial.courseYear) || targetSemesters.includes(prevOfficial.semester));
+
+          if (!matchesEditableScope && !matchesOfficialScope) continue;
+
+          const setObj = {};
+          let nextOfficial = prevOfficial;
+          if (matchesEditableScope) {
+            setObj.division = targetDiv;
+            stu.division = targetDiv;
+          }
+          if (matchesOfficialScope) {
+            nextOfficial = {
+              courseYear: prevOfficial.courseYear,
+              semester: prevOfficial.semester,
+              division: targetDiv,
+              academicYear: prevOfficial.academicYear,
+              updatedAt: cascadeNow,
+              updatedBy: req.user.username,
+              source: prevOfficial.source
+            };
+            setObj.officialPlacement = nextOfficial;
+            stu.officialPlacement = nextOfficial;
+          }
+          const nextComparison = placementService.compareStudentPlacement(stu);
+          setObj.placementState = nextComparison.placementState;
+
+          const expectedV = typeof stu.__v === "number" ? stu.__v : 0;
+          const updatedStu = await User.findOneAndUpdate(
+            { _id: stu._id, role: "student", __v: expectedV },
+            { $set: setObj, $inc: { __v: 1 } },
+            { returnDocument: "after", runValidators: true, ...writeOpts }
+          );
+          if (!updatedStu) {
+            const conflictErr = new Error(`Concurrent modification on student '${stu.username}' during division ${actionLabel}. Please retry.`);
+            conflictErr.status = 409;
+            conflictErr.code = "CONCURRENT_PLACEMENT_CONFLICT";
+            throw conflictErr;
+          }
+
+          if (matchesOfficialScope) {
+            await placementService.recordLifecycleLedgerEvent(
+              {
+                studentId: updatedStu.id,
+                studentUsername: updatedStu.username,
+                eventType: "placement_reconciliation",
+                previousPlacement: prevOfficial,
+                newPlacement: nextOfficial,
+                previousStatus: getEffectiveAccountStatus(updatedStu),
+                newStatus: getEffectiveAccountStatus(updatedStu),
+                actorUsername: req.user.username,
+                actorRole,
+                eventAt: cascadeNow,
+                operationRef: `division_cascade:${actionLabel}:${cleanYear}`,
+                reason: `Division ${actionLabel}: ${cleanOldDiv} -> ${targetDiv}`,
+                metadata: { action: actionLabel, courseYear: yr, oldDivision: cleanOldDiv, newDivision: targetDiv }
+              },
+              writeOpts
+            );
+          }
+        }
+      };
 
       let store = await AcademicStore.findOne({ storeKey: "default_academic_store" })
         .setOptions(writeOpts);
@@ -12724,25 +13143,8 @@ app.post("/api/academic/divisions/cascade", rateLimitExpensive, requireAuth(["ad
 
         const oldDivRegex = new RegExp(`^${escapeRegex(cleanOldDiv)}$`, "i");
 
-        // 3. Cascade Active Students belonging strictly to cleanYear (preserve historical division snapshots on exited students)
-        await User.updateMany(
-          {
-            role: "student",
-            academicYear: cleanYear,
-            division: oldDivRegex,
-            $and: [
-              ACTIVE_STATUS_FILTER,
-              {
-                $or: [
-                  { courseYear: { $in: targetYears } },
-                  { semester: { $in: targetSemesters } }
-                ]
-              }
-            ]
-          },
-          { $set: { division: cleanNewDiv } },
-          writeOpts
-        );
+        // 3. Cascade Active Students belonging strictly to cleanYear (keep officialPlacement in sync + append ledger event)
+        await cascadeActiveStudentsDivision(oldDivRegex, cleanNewDiv, "rename");
 
         // 4. Cascade Faculty allocations scoped to cleanYear (never altering other-year or other-courseYear allocations)
         const facultyUsers = await User.find({ role: "faculty" }).setOptions(writeOpts);
@@ -12788,13 +13190,13 @@ app.post("/api/academic/divisions/cascade", rateLimitExpensive, requireAuth(["ad
 
         // 5-7. Year-scoped & courseYear-scoped collection updates
         await Timetable.updateMany(
-          { academicYear: cleanYear, semester: { $in: targetSemesters }, division: oldDivRegex },
+          { academicYear: yearFilter, semester: { $in: targetSemesters }, division: oldDivRegex },
           { $set: { division: cleanNewDiv } },
           writeOpts
         );
         await Attendance.updateMany(
           {
-            academicYear: cleanYear,
+            academicYear: yearFilter,
             division: oldDivRegex,
             $or: [{ courseYear: { $in: targetYears } }, { semester: { $in: targetSemesters } }]
           },
@@ -12802,25 +13204,25 @@ app.post("/api/academic/divisions/cascade", rateLimitExpensive, requireAuth(["ad
           writeOpts
         );
 
-        const candidateAsgns = await Assignment.find({ academicYear: cleanYear, targetDivision: oldDivRegex })
+        const candidateAsgns = await Assignment.find({ academicYear: yearFilter, targetDivision: oldDivRegex })
           .setOptions(writeOpts).select("_id subject courseYear semester").lean();
         const asgnIdsToRename = candidateAsgns.filter(a => isRecordInCourseYearScope(a)).map(a => a._id);
         if (asgnIdsToRename.length > 0) {
-          await Assignment.updateMany({ _id: { $in: asgnIdsToRename }, academicYear: cleanYear }, { $set: { targetDivision: cleanNewDiv } }, writeOpts);
+          await Assignment.updateMany({ _id: { $in: asgnIdsToRename }, academicYear: yearFilter }, { $set: { targetDivision: cleanNewDiv } }, writeOpts);
         }
 
-        const candidateNotes = await Note.find({ academicYear: cleanYear, division: oldDivRegex })
+        const candidateNotes = await Note.find({ academicYear: yearFilter, division: oldDivRegex })
           .setOptions(writeOpts).select("_id subject courseYear semester").lean();
         const noteIdsToRename = candidateNotes.filter(n => isRecordInCourseYearScope(n)).map(n => n._id);
         if (noteIdsToRename.length > 0) {
-          await Note.updateMany({ _id: { $in: noteIdsToRename }, academicYear: cleanYear }, { $set: { division: cleanNewDiv } }, writeOpts);
+          await Note.updateMany({ _id: { $in: noteIdsToRename }, academicYear: yearFilter }, { $set: { division: cleanNewDiv } }, writeOpts);
         }
 
-        const candidateNotices = await Notice.find({ academicYear: cleanYear, targetDivision: oldDivRegex })
+        const candidateNotices = await Notice.find({ academicYear: yearFilter, targetDivision: oldDivRegex })
           .setOptions(writeOpts).select("_id targetSemester").lean();
         const noticeIdsToRename = candidateNotices.filter(n => isRecordInCourseYearScope(n, { isNotice: true })).map(n => n._id);
         if (noticeIdsToRename.length > 0) {
-          await Notice.updateMany({ _id: { $in: noticeIdsToRename }, academicYear: cleanYear }, { $set: { targetDivision: cleanNewDiv } }, writeOpts);
+          await Notice.updateMany({ _id: { $in: noticeIdsToRename }, academicYear: yearFilter }, { $set: { targetDivision: cleanNewDiv } }, writeOpts);
         }
 
         return {
@@ -12915,20 +13317,8 @@ app.post("/api/academic/divisions/cascade", rateLimitExpensive, requireAuth(["ad
 
       const oldDivRegex = new RegExp(`^${escapeRegex(cleanOldDiv)}$`, "i");
 
-      // 3. Cascade Active Students strictly in cleanYear (preserve historical division snapshots on exited students)
-      await User.updateMany(
-        {
-          role: "student",
-          academicYear: cleanYear,
-          division: oldDivRegex,
-          $and: [
-            ACTIVE_STATUS_FILTER,
-            { $or: [{ courseYear: { $in: targetYears } }, { semester: { $in: targetSemesters } }] }
-          ]
-        },
-        { $set: { division: effectiveFallback } },
-        writeOpts
-      );
+      // 3. Cascade Active Students strictly in cleanYear (keep officialPlacement in sync + append ledger event)
+      await cascadeActiveStudentsDivision(oldDivRegex, effectiveFallback, "delete");
 
       // 4. Cascade Faculty allocations scoped to cleanYear
       const facultyUsers = await User.find({ role: "faculty" }).setOptions(writeOpts);
@@ -12974,13 +13364,13 @@ app.post("/api/academic/divisions/cascade", rateLimitExpensive, requireAuth(["ad
 
       // 5. Year-scoped Timetable delete/reassign (never deletes or modifies historical years)
       for (const sem of targetSemesters) {
-        const fallbackDoc = await Timetable.findOne({ academicYear: cleanYear, semester: sem, division: effectiveFallback })
+        const fallbackDoc = await Timetable.findOne({ academicYear: yearFilter, semester: sem, division: effectiveFallback })
           .setOptions(writeOpts);
         if (fallbackDoc) {
-          await Timetable.deleteMany({ academicYear: cleanYear, semester: sem, division: oldDivRegex }, writeOpts);
+          await Timetable.deleteMany({ academicYear: yearFilter, semester: sem, division: oldDivRegex }, writeOpts);
         } else {
           await Timetable.updateMany(
-            { academicYear: cleanYear, semester: sem, division: oldDivRegex },
+            { academicYear: yearFilter, semester: sem, division: oldDivRegex },
             { $set: { division: effectiveFallback } },
             writeOpts
           );
@@ -12990,7 +13380,7 @@ app.post("/api/academic/divisions/cascade", rateLimitExpensive, requireAuth(["ad
       // 6-7. Year-scoped & courseYear-scoped collection reassignments
       await Attendance.updateMany(
         {
-          academicYear: cleanYear,
+          academicYear: yearFilter,
           division: oldDivRegex,
           $or: [{ courseYear: { $in: targetYears } }, { semester: { $in: targetSemesters } }]
         },
@@ -12998,25 +13388,25 @@ app.post("/api/academic/divisions/cascade", rateLimitExpensive, requireAuth(["ad
         writeOpts
       );
 
-      const candidateAsgnsDel = await Assignment.find({ academicYear: cleanYear, targetDivision: oldDivRegex })
+      const candidateAsgnsDel = await Assignment.find({ academicYear: yearFilter, targetDivision: oldDivRegex })
         .setOptions(writeOpts).select("_id subject courseYear semester").lean();
       const asgnIdsToReassign = candidateAsgnsDel.filter(a => isRecordInCourseYearScope(a)).map(a => a._id);
       if (asgnIdsToReassign.length > 0) {
-        await Assignment.updateMany({ _id: { $in: asgnIdsToReassign }, academicYear: cleanYear }, { $set: { targetDivision: "All Divisions" } }, writeOpts);
+        await Assignment.updateMany({ _id: { $in: asgnIdsToReassign }, academicYear: yearFilter }, { $set: { targetDivision: "All Divisions" } }, writeOpts);
       }
 
-      const candidateNotesDel = await Note.find({ academicYear: cleanYear, division: oldDivRegex })
+      const candidateNotesDel = await Note.find({ academicYear: yearFilter, division: oldDivRegex })
         .setOptions(writeOpts).select("_id subject courseYear semester").lean();
       const noteIdsToReassign = candidateNotesDel.filter(n => isRecordInCourseYearScope(n)).map(n => n._id);
       if (noteIdsToReassign.length > 0) {
-        await Note.updateMany({ _id: { $in: noteIdsToReassign }, academicYear: cleanYear }, { $set: { division: "All Divisions" } }, writeOpts);
+        await Note.updateMany({ _id: { $in: noteIdsToReassign }, academicYear: yearFilter }, { $set: { division: "All Divisions" } }, writeOpts);
       }
 
-      const candidateNoticesDel = await Notice.find({ academicYear: cleanYear, targetDivision: oldDivRegex })
+      const candidateNoticesDel = await Notice.find({ academicYear: yearFilter, targetDivision: oldDivRegex })
         .setOptions(writeOpts).select("_id targetSemester").lean();
       const noticeIdsToReassign = candidateNoticesDel.filter(n => isRecordInCourseYearScope(n, { isNotice: true })).map(n => n._id);
       if (noticeIdsToReassign.length > 0) {
-        await Notice.updateMany({ _id: { $in: noticeIdsToReassign }, academicYear: cleanYear }, { $set: { targetDivision: "all" } }, writeOpts);
+        await Notice.updateMany({ _id: { $in: noticeIdsToReassign }, academicYear: yearFilter }, { $set: { targetDivision: "all" } }, writeOpts);
       }
 
       return {

@@ -2404,7 +2404,8 @@ async function runMasterVerification() {
     await Note.create({
       id: 'note_l3_divb',
       noteId: 'note_l3_divb',
-      subject: 'Python Programming',
+      subject: 'C Programming',
+      semester: '1st Semester',
       title: 'L3 Active 2026-27 Div B Note',
       division: 'Div B',
       uploadedBy: 'faculty_charles',

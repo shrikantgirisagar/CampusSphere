@@ -16,6 +16,7 @@ const Notice = require('../models/Notice');
 const Attendance = require('../models/Attendance');
 const Mark = require('../models/Mark');
 const AcademicYear = require('../models/AcademicYear');
+const StudentLifecycleLedger = require('../models/StudentLifecycleLedger');
 
 const TEST_PORT = 3099;
 const BASE_URL = `http://localhost:${TEST_PORT}`;
@@ -196,11 +197,26 @@ async function run() {
     };
     store.markModified('students');
 
+    let activeYrDoc = await AcademicYear.findOne({ status: 'active' }).lean();
+    if (!activeYrDoc) {
+      activeYrDoc = await AcademicYear.create({
+        yearCode: '2026-27',
+        title: 'Academic Year 2026-27',
+        startDate: new Date('2026-06-01'),
+        endDate: new Date('2027-05-31'),
+        status: 'active'
+      });
+    }
+    const activeYear = activeYrDoc.yearCode;
+    const academicYear = activeYear;
+    await User.updateOne({ username: facultyUser }, { $set: { academicYear: activeYear } });
+
     if (!Array.isArray(store.dailyAttendance)) store.dailyAttendance = [];
     store.dailyAttendance.push({
       id: `att-${timeTag}`,
       date: '2026-09-18',
       subject: 'math',
+      academicYear: activeYear,
       records: {
         [aliceUser]: 'present',
         [bobUser]: 'absent'
@@ -210,10 +226,10 @@ async function run() {
 
     if (!Array.isArray(store.assignments)) store.assignments = [];
     store.assignments.push(
-      { id: `asgn-alice-${timeTag}`, title: 'Alice Private Homework', student: aliceUser, status: 'Submitted' },
-      { id: `asgn-bob-${timeTag}`, title: 'Bob Private Homework', student: bobUser, status: 'Submitted' },
-      { id: `asgn-broadcast-diva-${timeTag}`, title: 'Div A Broadcast Assignment', student: 'all', targetDivision: 'Div A' },
-      { id: `asgn-broadcast-divb-${timeTag}`, title: 'Div B Broadcast Assignment', student: 'all', targetDivision: 'Div B' }
+      { id: `asgn-alice-${timeTag}`, title: 'Alice Private Homework', student: aliceUser, status: 'Submitted', academicYear: activeYear },
+      { id: `asgn-bob-${timeTag}`, title: 'Bob Private Homework', student: bobUser, status: 'Submitted', academicYear: activeYear },
+      { id: `asgn-broadcast-diva-${timeTag}`, title: 'Div A Broadcast Assignment', student: 'all', targetDivision: 'Div A', semester: '1st Semester', academicYear: activeYear },
+      { id: `asgn-broadcast-divb-${timeTag}`, title: 'Div B Broadcast Assignment', student: 'all', targetDivision: 'Div B', semester: '1st Semester', academicYear: activeYear }
     );
     store.markModified('assignments');
 
@@ -226,9 +242,10 @@ async function run() {
 
     if (!Array.isArray(store.notes)) store.notes = [];
     store.notes.push(
-      { id: `note-diva-${timeTag}`, title: 'Div A Exclusive Notes', division: 'Div A' },
-      { id: `note-divb-${timeTag}`, title: 'Div B Exclusive Notes', division: 'Div B' },
-      { id: `note-all-${timeTag}`, title: 'All Divisions Shared Notes', division: 'All Divisions' }
+      { id: `note-diva-${timeTag}`, title: 'Div A Exclusive Notes', division: 'Div A', semester: '1st Semester', academicYear: activeYear },
+      { id: `note-divb-${timeTag}`, title: 'Div B Exclusive Notes', division: 'Div B', semester: '1st Semester', academicYear: activeYear },
+      { id: `note-all-${timeTag}`, title: 'All Divisions Shared Notes', division: 'All Divisions', semester: '1st Semester', academicYear: activeYear },
+      { id: `note-unver-${timeTag}`, title: 'Unversioned Legacy Note', division: 'Div A' }
     );
     store.markModified('notes');
 
@@ -311,6 +328,7 @@ async function run() {
     const hasDivANote = notes.some(n => n.division === 'Div A');
     const hasDivBNote = notes.some(n => n.division === 'Div B');
     const hasAllNote = notes.some(n => n.division === 'All Divisions');
+    const hasUnverNoteLeak = notes.some(n => n.id === `note-unver-${timeTag}`);
 
     const notices = d10.notices || [];
     const hasActiveNoticeLeak = notices.length > 0;
@@ -323,12 +341,12 @@ async function run() {
       hasAliceStudent && !hasBobStudent &&
       hasAliceAttendance && !hasBobAttendance &&
       hasAliceAsgn && !hasBobAsgn && hasDivAAsgn && !hasDivBAsgn &&
-      hasDivANote && !hasDivBNote && hasAllNote &&
+      hasDivANote && !hasDivBNote && hasAllNote && !hasUnverNoteLeak &&
       !hasActiveNoticeLeak &&
       hasAliceDel && !hasBobDel;
 
-    assertTest(studentIsolationPass, 'Student academic data isolation & redaction strictly enforced (notices retired/empty)',
-      `AliceStu:${hasAliceStudent} BobStu:${hasBobStudent} BobAtt:${hasBobAttendance} BobAsgn:${hasBobAsgn} DivBAsgn:${hasDivBAsgn} DivBNote:${hasDivBNote} NoticesLen:${notices.length} BobDel:${hasBobDel}`);
+    assertTest(studentIsolationPass, 'Student academic data isolation & redaction strictly enforced (unversioned notes & retired notices excluded)',
+      `AliceStu:${hasAliceStudent} BobStu:${hasBobStudent} BobAtt:${hasBobAttendance} BobAsgn:${hasBobAsgn} DivBAsgn:${hasDivBAsgn} DivBNote:${hasDivBNote} UnverNote:${hasUnverNoteLeak} NoticesLen:${notices.length} BobDel:${hasBobDel}`);
 
     // Test 11: IDOR Attack Prevention: Alice tries to fetch Bob's data via query param
     const t11 = await request('GET', `/api/academic/data?username=${bobUser}&studentId=${bobUser}&role=admin`, { Authorization: `Bearer ${aliceToken}` });
@@ -352,19 +370,8 @@ async function run() {
     const adminFullAccess = t13.status === 200 && !!d13.students?.[aliceUser] && !!d13.students?.[bobUser];
     assertTest(adminFullAccess, 'Admin receives complete operational academic store data');
 
-    let activeYrDoc = await AcademicYear.findOne({ status: 'active' }).lean();
-    if (!activeYrDoc) {
-      activeYrDoc = await AcademicYear.create({
-        yearCode: '2026–27',
-        title: 'Academic Year 2026–27',
-        startDate: new Date('2026-06-01'),
-        endDate: new Date('2027-05-31'),
-        status: 'active'
-      });
-    }
-    const activeYear = activeYrDoc.yearCode;
-    const academicYear = activeYear;
     await User.updateOne({ username: facultyUser }, { $set: { academicYear: activeYear } });
+    // Note: facultyUser updated above so Tests 8, 12, and 14 share activeYear scope
 
     // Test 14: POST /api/timetable/sync RBAC
     const t14_noAuth = await request('POST', '/api/timetable/sync', {}, { timetable: [], academicYear: activeYear });
@@ -1290,6 +1297,120 @@ async function run() {
       'FP4 Test 35: Attendance overall percentage scopes strictly to active academicYear, mixed null marks preserve components, and client parity helpers exist',
       `att=${activeAttSave.status} pct=${alicePctInActiveYear} mStatus=${mixedMarksSave.status} db=${JSON.stringify({ i1: dbMixedMark?.internal1, i2: dbMixedMark?.internal2, asgn: dbMixedMark?.assignment, tot: dbMixedMark?.total })} parity=${clientFp4Parity}`
     );
+
+    // Phase 2 ADI-08: Faculty attachment download scoping (owner & admin 200; cross-division faculty facDivC 403)
+    const facOwnerAttDl = await request('GET', noteAttUrl, { Authorization: `Bearer ${facDivAToken}` });
+    const facCrossDivAttDl = await request('GET', noteAttUrl, { Authorization: `Bearer ${facDivCToken}` });
+    const admAttDl = await request('GET', noteAttUrl, { Authorization: `Bearer ${adminToken}` });
+    assertTest(
+      facOwnerAttDl.status === 200 && facCrossDivAttDl.status === 403 && admAttDl.status === 200,
+      'Phase 2 ADI-08: Faculty attachment downloads are strictly scoped (owner=200, cross-division faculty=403, admin=200)',
+      `owner=${facOwnerAttDl.status} crossDiv=${facCrossDivAttDl.status} adm=${admAttDl.status}`
+    );
+
+    // Phase 2 ADI-01 & ADI-07: Cross-year marks overwrite preserves prior-year mark in MongoDB Mark & filters GET /api/academic/data
+    const priorMarkStore = await AcademicStore.findOne({ storeKey: 'default_academic_store' });
+    priorMarkStore.students[aliceUser] = {
+      ...(priorMarkStore.students[aliceUser] || {}),
+      marks: {
+        ...(priorMarkStore.students[aliceUser]?.marks || {}),
+        'sub-bca101': { internal1: 14, internal2: 15, assignment: 8, total: 37, academicYear: '2025-26' }
+      }
+    };
+    priorMarkStore.markModified('students');
+    await priorMarkStore.save();
+    await Mark.deleteOne({ studentUsername: aliceUser, subject: 'sub-bca101', academicYear: activeYear });
+    await Mark.deleteOne({ studentUsername: aliceUser, subject: 'sub-bca101', academicYear: '2025-26' });
+
+    const saveCurYearMark = await request('PUT', '/api/academic/marks', { Authorization: `Bearer ${facDivAToken}` }, {
+      subject: 'sub-bca101', division: 'Div A', semester: '1st Semester', academicYear: activeYear,
+      entries: [{ studentUsername: aliceUser, internal1: 19, internal2: 20, assignment: 10 }]
+    });
+    const prevYrDbMark = await Mark.findOne({ studentUsername: aliceUser, subject: 'sub-bca101', academicYear: '2025-26' }).lean();
+    const curYrDbMark = await Mark.findOne({ studentUsername: aliceUser, subject: 'sub-bca101', academicYear: activeYear }).lean();
+    const aliceActiveData = await request('GET', '/api/academic/data', { Authorization: `Bearer ${aliceToken}` });
+    const aliceCurMark = aliceActiveData.body?.data?.students?.[aliceUser]?.marks?.['sub-bca101'];
+    assertTest(
+      saveCurYearMark.status === 200 &&
+      prevYrDbMark?.total === 37 &&
+      curYrDbMark?.total === 49 &&
+      aliceCurMark?.total === 49 && aliceCurMark?.academicYear === activeYear,
+      'Phase 2 ADI-01/07: Cross-year marks update archives prior-year mark in Mark collection and scopes student read to active year',
+      `save=${saveCurYearMark.status} prev=${prevYrDbMark?.total} cur=${curYrDbMark?.total} read=${JSON.stringify(aliceCurMark)}`
+    );
+
+    // Phase 2 ADI-02, ADI-09 & ADI-10: Registration admission ledger, status __v bump + ledger, and division cascade officialPlacement sync
+    await request('POST', '/api/academic/divisions/cascade', { Authorization: `Bearer ${adminToken}` }, {
+      action: 'add',
+      courseYear: '1st Year',
+      newDivision: 'Div T',
+      academicYear: activeYear
+    });
+    const p2StuName = `p2_stu_${timeTag}`;
+    const p2RegRes = await request('POST', '/api/users', {}, {
+      role: 'student',
+      name: 'Phase Two Student',
+      username: p2StuName,
+      password: 'Password@123',
+      email: `${p2StuName}@test.edu`,
+      division: 'Div T',
+      semester: '1st Semester',
+      courseYear: '1st Year',
+      course: 'Bachelor of Computer Applications (BCA)',
+      languageChoice: 'Kannada',
+      mathChoice: 'Mathematics'
+    });
+    const p2StuDoc0 = await User.findOne({ username: p2StuName }).lean();
+    const p2AdmLedger = p2StuDoc0
+      ? await StudentLifecycleLedger.findOne({ studentId: p2StuDoc0.id, eventType: 'admission' }).lean()
+      : null;
+
+    const p2RenameRes = await request('POST', '/api/academic/divisions/cascade', { Authorization: `Bearer ${adminToken}` }, {
+      action: 'rename',
+      courseYear: '1st Year',
+      oldDivision: 'Div T',
+      newDivision: 'Div Z',
+      academicYear: activeYear
+    });
+    const p2StuAfterRen = await User.findOne({ username: p2StuName }).lean();
+    const p2RenLedger = p2StuDoc0
+      ? await StudentLifecycleLedger.findOne({ studentId: p2StuDoc0.id, eventType: 'placement_reconciliation' }).lean()
+      : null;
+
+    const p2DelRes = await request('POST', '/api/academic/divisions/cascade', { Authorization: `Bearer ${adminToken}` }, {
+      action: 'delete',
+      courseYear: '1st Year',
+      oldDivision: 'Div Z',
+      fallbackDivision: 'Div A',
+      academicYear: activeYear
+    });
+    const p2StuAfterDel = await User.findOne({ username: p2StuName }).lean();
+
+    const p2StatusVBefore = p2StuAfterDel?.__v || 0;
+    const p2SuspendRes = await request('PATCH', `/api/users/student/${p2StuName}/status`, { Authorization: `Bearer ${adminToken}` }, {
+      toStatus: 'suspended',
+      reason: 'Phase 2 ledger atomicity check'
+    });
+    const p2StuAfterSuspend = await User.findOne({ username: p2StuName }).lean();
+    const p2SuspLedger = p2StuDoc0
+      ? await StudentLifecycleLedger.findOne({ studentId: p2StuDoc0.id, eventType: 'suspension' }).lean()
+      : null;
+
+    assertTest(
+      p2RegRes.status === 201 && Boolean(p2AdmLedger) &&
+      p2RenameRes.status === 200 && p2StuAfterRen?.division === 'Div Z' &&
+      p2StuAfterRen?.officialPlacement?.division === 'Div Z' && p2StuAfterRen?.placementState === 'aligned' && Boolean(p2RenLedger) &&
+      p2DelRes.status === 200 && p2StuAfterDel?.division === 'Div A' &&
+      p2StuAfterDel?.officialPlacement?.division === 'Div A' && p2StuAfterDel?.placementState === 'aligned' &&
+      p2SuspendRes.status === 200 && (p2StuAfterSuspend?.__v || 0) === p2StatusVBefore + 1 && Boolean(p2SuspLedger),
+      'Phase 2 ADI-02/09/10: Admission ledger atomic, division rename/delete sync officialPlacement+ledger, and status transition bumps __v+ledger',
+      `reg=${p2RegRes.status} admL=${!!p2AdmLedger} ren=${p2RenameRes.status}:${p2StuAfterRen?.division}/${p2StuAfterRen?.officialPlacement?.division}/${p2StuAfterRen?.placementState} renL=${!!p2RenLedger} del=${p2DelRes.status}:${p2StuAfterDel?.division}/${p2StuAfterDel?.officialPlacement?.division} susp=${p2SuspendRes.status} v=${p2StatusVBefore}->${p2StuAfterSuspend?.__v} suspL=${!!p2SuspLedger}`
+    );
+
+    await User.deleteOne({ username: p2StuName });
+    if (p2StuDoc0?.id) {
+      await StudentLifecycleLedger.collection.deleteMany({ studentId: p2StuDoc0.id });
+    }
 
     console.log(`\n==============================================`);
     console.log(`Replica-Set Phase Results: ${testPassedCount} / ${testTotalCount} tests passed.`);

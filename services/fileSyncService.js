@@ -356,11 +356,14 @@ async function syncFromMongoToFiles() {
       syllabi: (syllabi || []).map(s => { const c = { ...s }; delete c.__v; return c; })
     }, sanitizedUsers);
 
+    // ADI-16: Write sanitized academic structure to ACADEMIC_FILE (never export raw student PII/marks/attendance/assignments/notes to repo JSON)
+    const sanitizedAcademicData = databaseDump.academic;
+
     // Synchronize to individual operational code data files (sanitized only) and separate sanitized export dataset
     await Promise.all([
       safeWriteJson(DB_FILE, databaseDump),
       safeWriteJson(USERS_FILE, sanitizedUsers),
-      safeWriteJson(ACADEMIC_FILE, academicData),
+      safeWriteJson(ACADEMIC_FILE, sanitizedAcademicData),
       safeWriteJson(DIVISIONS_FILE, divisions),
       safeWriteJson(TIMETABLES_FILE, timetables || []),
       safeWriteJson(SANITIZED_DB_FILE, databaseDump),
