@@ -1905,25 +1905,49 @@ async function getCachedAcademicOverview(forceRefresh = false) {
     //    without allowing a partial operational cycle (e.g., odd-only) to shrink curriculum totals.
     const [storeResult, activeYearResult] = await Promise.allSettled([
       AcademicStore.findOne({ storeKey: "default_academic_store" })
-        .select("subjects.semester divisions")
+        .select("subjects.id subjects.semester divisions")
         .lean(),
       academicYearService.getActiveAcademicYear()
     ]);
+
+    let subjectsCount = null;
+    let divisionsCount = null;
+    const subjectIds = new Set();
+    let divisionSectionsCount = 0;
 
     if (storeResult.status === "fulfilled" && storeResult.value) {
       const store = storeResult.value;
       if (Array.isArray(store.subjects)) {
         for (const sub of store.subjects) {
-          if (sub && sub.semester) addSemester(sub.semester);
+          if (!sub || typeof sub !== "object") continue;
+          const cleanId = typeof sub.id === "string" ? sub.id.trim().toLowerCase() : "";
+          if (cleanId) {
+            subjectIds.add(cleanId);
+          }
+          if (sub.semester) addSemester(sub.semester);
+        }
+        if (subjectIds.size > 0) {
+          subjectsCount = subjectIds.size;
+          usedStore = true;
         }
         if (semesterKeys.size > 0) usedStore = true;
       }
       if (store.divisions && typeof store.divisions === "object" && !Array.isArray(store.divisions)) {
-        for (const key of Object.keys(store.divisions)) {
-          if (String(key || "").trim()) {
-            addYear(key);
-            usedStore = true;
+        for (const [key, list] of Object.entries(store.divisions)) {
+          const cleanYear = String(key || "").trim();
+          if (!cleanYear) continue;
+          addYear(cleanYear);
+          usedStore = true;
+          if (!Array.isArray(list)) continue;
+          const yearDivisions = new Set();
+          for (const item of list) {
+            const cleanDiv = typeof item === "string" ? item.trim().toLowerCase() : "";
+            if (cleanDiv) yearDivisions.add(cleanDiv);
           }
+          divisionSectionsCount += yearDivisions.size;
+        }
+        if (divisionSectionsCount > 0) {
+          divisionsCount = divisionSectionsCount;
         }
       }
     }
@@ -1964,12 +1988,16 @@ async function getCachedAcademicOverview(forceRefresh = false) {
     const overview = {
       programmeYears,
       semesterCount,
+      subjectsCount,
+      divisionsCount,
       programmeDurationLabel: programmeYears ? `${programmeYears}-Year Degree` : null,
       semesterCountLabel: semesterCount ? `${semesterCount} ${semesterCount === 1 ? "Semester" : "Semesters"}` : null,
       source
     };
-    academicOverviewCache.data = overview;
-    academicOverviewCache.expiresAt = Date.now() + 30000;
+    if (storeResult.status === "fulfilled" && activeYearResult.status === "fulfilled") {
+      academicOverviewCache.data = overview;
+      academicOverviewCache.expiresAt = Date.now() + 30000;
+    }
     return overview;
   })().finally(() => {
     if (academicOverviewInFlight === run) {
@@ -2005,6 +2033,8 @@ app.get(["/api/stats/counts", "/api/users/counts"], async (req, res) => {
       totalAll: counts.totalAll,
       programmeYears: overview.programmeYears,
       semesterCount: overview.semesterCount,
+      subjectsCount: overview.subjectsCount,
+      divisionsCount: overview.divisionsCount,
       programmeDurationLabel: overview.programmeDurationLabel,
       semesterCountLabel: overview.semesterCountLabel,
       academicOverviewSource: overview.source

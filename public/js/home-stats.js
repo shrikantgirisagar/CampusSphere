@@ -1,76 +1,56 @@
 // public/js/home-stats.js
-// Dynamic Institutional Overview Statistics & Curriculum Configuration Synchronization
-// Zero hardcoded fallback values; displays neutral loading/unavailable states when absent.
+// Dynamic Institutional Overview Statistics Synchronization ("CampusSphere at a Glance")
+// Zero hardcoded fallback values; omits unavailable metrics individually and hides the section
+// only when both metrics are unavailable. Preserves genuine zero counts.
 
 (function () {
-  function setCardValue(el, card, text, ariaPrefix, state) {
-    if (!el) return;
-    el.textContent = text;
-    el.classList.toggle("is-loading", state === "loading");
-    el.classList.toggle("is-unavailable", state === "unavailable");
-    if (card) {
-      card.setAttribute("aria-label", ariaPrefix + ": " + text);
-    }
+  const METRICS = [
+    { key: "students", cardId: "studentStatCard", valueId: "homeStudentCountVal", label: "Registered Students" },
+    { key: "faculty", cardId: "facultyStatCard", valueId: "homeFacultyCountVal", label: "Faculty Members" }
+  ];
+
+  function isValidCount(value) {
+    return typeof value === "number" && Number.isFinite(value) && value >= 0;
   }
 
-  function applyOverviewData(data, isUnavailableFallback) {
-    const elS = document.getElementById("homeStudentCountVal");
-    const elF = document.getElementById("homeFacultyCountVal");
-    const elP = document.getElementById("homeProgrammeDurationVal");
-    const elC = document.getElementById("homeSemesterCountVal");
+  function applyOverviewData(data, authoritative) {
+    const section = document.getElementById("students-faculty-count");
+    const grid = section ? section.querySelector(".hero-deck-grid") : null;
+    let visibleCount = 0;
 
-    const cardS = document.getElementById("studentStatCard");
-    const cardF = document.getElementById("facultyStatCard");
-    const cardP = document.getElementById("programmeStatCard");
-    const cardC = document.getElementById("curriculumStatCard");
+    for (const metric of METRICS) {
+      const card = document.getElementById(metric.cardId);
+      const el = document.getElementById(metric.valueId);
+      if (!card || !el) continue;
 
-    if (data && typeof data === "object") {
-      if (typeof data.students === "number" && Number.isFinite(data.students)) {
-        setCardValue(elS, cardS, Number(data.students).toLocaleString(), "Registered Students", "ready");
-      } else if (isUnavailableFallback) {
-        setCardValue(elS, cardS, "Not available", "Registered Students", "unavailable");
+      const rawVal = (data && typeof data === "object") ? data[metric.key] : undefined;
+      if (isValidCount(rawVal)) {
+        const formatted = Number(rawVal).toLocaleString();
+        el.textContent = formatted;
+        el.classList.remove("is-loading", "is-unavailable");
+        card.hidden = false;
+        card.setAttribute("aria-label", metric.label + ": " + formatted);
+        visibleCount++;
+      } else if (authoritative) {
+        el.textContent = "";
+        el.classList.remove("is-loading");
+        el.classList.add("is-unavailable");
+        card.hidden = true;
+      } else {
+        el.textContent = "--";
+        el.classList.add("is-loading");
+        el.classList.remove("is-unavailable");
+        card.hidden = false;
+        card.setAttribute("aria-label", metric.label + ": Loading");
+        visibleCount++;
       }
+    }
 
-      if (typeof data.faculty === "number" && Number.isFinite(data.faculty)) {
-        setCardValue(elF, cardF, Number(data.faculty).toLocaleString(), "Registered Faculty", "ready");
-      } else if (isUnavailableFallback) {
-        setCardValue(elF, cardF, "Not available", "Registered Faculty", "unavailable");
-      }
-
-      const durLabel = (typeof data.programmeDurationLabel === "string" && data.programmeDurationLabel.trim())
-        ? data.programmeDurationLabel.trim()
-        : (typeof data.programmeYears === "number" && data.programmeYears > 0
-          ? data.programmeYears + "-Year Degree"
-          : null);
-      if (durLabel) {
-        setCardValue(elP, cardP, durLabel, "BCA Programme", "ready");
-      } else if (isUnavailableFallback) {
-        setCardValue(elP, cardP, "Not configured", "BCA Programme", "unavailable");
-      }
-
-      const semLabel = (typeof data.semesterCountLabel === "string" && data.semesterCountLabel.trim())
-        ? data.semesterCountLabel.trim()
-        : (typeof data.semesterCount === "number" && data.semesterCount > 0
-          ? data.semesterCount + " " + (data.semesterCount === 1 ? "Semester" : "Semesters")
-          : null);
-      if (semLabel) {
-        setCardValue(elC, cardC, semLabel, "Curriculum Structure", "ready");
-      } else if (isUnavailableFallback) {
-        setCardValue(elC, cardC, "Not configured", "Curriculum Structure", "unavailable");
-      }
-    } else if (isUnavailableFallback) {
-      if (elS && elS.classList.contains("is-loading")) {
-        setCardValue(elS, cardS, "Not available", "Registered Students", "unavailable");
-      }
-      if (elF && elF.classList.contains("is-loading")) {
-        setCardValue(elF, cardF, "Not available", "Registered Faculty", "unavailable");
-      }
-      if (elP && elP.classList.contains("is-loading")) {
-        setCardValue(elP, cardP, "Not configured", "BCA Programme", "unavailable");
-      }
-      if (elC && elC.classList.contains("is-loading")) {
-        setCardValue(elC, cardC, "Not configured", "Curriculum Structure", "unavailable");
-      }
+    if (grid) {
+      grid.dataset.visibleCount = String(visibleCount);
+    }
+    if (section) {
+      section.hidden = authoritative && visibleCount === 0;
     }
   }
 
@@ -95,12 +75,8 @@
           applyOverviewData(data, true);
           try {
             localStorage.setItem("campussphere_stats_counts", JSON.stringify({
-              students: typeof data.students === "number" && Number.isFinite(data.students) && data.students >= 0 ? data.students : null,
-              faculty: typeof data.faculty === "number" && Number.isFinite(data.faculty) && data.faculty >= 0 ? data.faculty : null,
-              programmeYears: typeof data.programmeYears === "number" && Number.isFinite(data.programmeYears) && data.programmeYears > 0 ? data.programmeYears : null,
-              semesterCount: typeof data.semesterCount === "number" && Number.isFinite(data.semesterCount) && data.semesterCount > 0 ? data.semesterCount : null,
-              programmeDurationLabel: typeof data.programmeDurationLabel === "string" && data.programmeDurationLabel.trim() ? data.programmeDurationLabel.trim() : null,
-              semesterCountLabel: typeof data.semesterCountLabel === "string" && data.semesterCountLabel.trim() ? data.semesterCountLabel.trim() : null,
+              students: isValidCount(data.students) ? data.students : null,
+              faculty: isValidCount(data.faculty) ? data.faculty : null,
               time: Date.now()
             }));
           } catch (_) {}

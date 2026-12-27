@@ -1,72 +1,54 @@
 const API_BASE_URL = window.location.protocol.startsWith("http") ? window.location.origin : "http://127.0.0.1:3000";
 
+// Fallback catalog aligned to authoritative AcademicStore.subjects (36 active subjects; academic years are dynamic)
 const SUBJECTS = [
   // 1st Sem Core, Languages & Labs
-  { id: "kannada", name: "Kannada", short: "Kannada", icon: "", semester: "1st Semester", courseYear: "1st Year", academicYear: "2025–26", credits: 3 },
-  { id: "hindi", name: "Hindi", short: "Hindi", icon: "", semester: "1st Semester", courseYear: "1st Year", academicYear: "2025–26", credits: 3 },
-  { id: "english", name: "English", short: "English", icon: "", semester: "1st Semester", courseYear: "1st Year", academicYear: "2025–26", credits: 3 },
-  { id: "maths", name: "Mathematics", short: "Maths", icon: "", semester: "1st Semester", courseYear: "1st Year", academicYear: "2025–26", credits: 3 },
-  { id: "accountancy", name: "Accountancy", short: "Acc", icon: "", semester: "1st Semester", courseYear: "1st Year", academicYear: "2025–26", credits: 3 },
-  { id: "cprog", name: "C Programming", short: "C Prog", icon: "", semester: "1st Semester", courseYear: "1st Year", academicYear: "2025–26", credits: 3 },
-  { id: "dbms", name: "DBMS", short: "DBMS", icon: "", semester: "1st Semester", courseYear: "1st Year", academicYear: "2025–26", credits: 3 },
-  { id: "ic", name: "Indian Constitution", short: "IC", icon: "", semester: "1st Semester", courseYear: "1st Year", academicYear: "2025–26", credits: 2 },
-  { id: "clab", name: "C Lab", short: "C Lab", icon: "", semester: "1st Semester", courseYear: "1st Year", academicYear: "2025–26", credits: 2 },
-  { id: "dbmslab", name: "DBMS Lab", short: "DBMS Lab", icon: "", semester: "1st Semester", courseYear: "1st Year", academicYear: "2025–26", credits: 2 },
-  { id: "oalab", name: "OA Lab", short: "OA Lab", icon: "", semester: "1st Semester", courseYear: "1st Year", academicYear: "2025–26", credits: 2 },
+  { id: "kannada", name: "Kannada", short: "Kannada", icon: "", semester: "1st Semester", courseYear: "1st Year", credits: 3 },
+  { id: "hindi", name: "Hindi", short: "Hindi", icon: "", semester: "1st Semester", courseYear: "1st Year", credits: 3 },
+  { id: "english", name: "English", short: "English", icon: "", semester: "1st Semester", courseYear: "1st Year", credits: 3 },
+  { id: "maths", name: "Mathematics", short: "Maths", icon: "", semester: "1st Semester", courseYear: "1st Year", credits: 3 },
+  { id: "accountancy", name: "Accountancy", short: "Acc", icon: "", semester: "1st Semester", courseYear: "1st Year", credits: 3 },
+  { id: "cprog", name: "C Programming", short: "C Prog", icon: "", semester: "1st Semester", courseYear: "1st Year", credits: 3 },
+  { id: "dbms", name: "DBMS", short: "DBMS", icon: "", semester: "1st Semester", courseYear: "1st Year", credits: 3 },
+  { id: "ic", name: "Indian Constitution", short: "IC", icon: "", semester: "1st Semester", courseYear: "1st Year", credits: 2 },
+  { id: "clab", name: "C Lab", short: "C Lab", icon: "", semester: "1st Semester", courseYear: "1st Year", credits: 2 },
+  { id: "dbmslab", name: "DBMS Lab", short: "DBMS Lab", icon: "", semester: "1st Semester", courseYear: "1st Year", credits: 2 },
+  { id: "oalab", name: "OA Lab", short: "OA Lab", icon: "", semester: "1st Semester", courseYear: "1st Year", credits: 2 },
 
   // 2nd Sem Core, Languages & Labs
-  { id: "kannada_sem2", name: "Kannada", short: "Kannada", icon: "", semester: "2nd Semester", courseYear: "1st Year", academicYear: "2025–26", credits: 3 },
-  { id: "hindi_sem2", name: "Hindi", short: "Hindi", icon: "", semester: "2nd Semester", courseYear: "1st Year", academicYear: "2025–26", credits: 3 },
-  { id: "english_sem2", name: "English", short: "English", icon: "", semester: "2nd Semester", courseYear: "1st Year", academicYear: "2025–26", credits: 3 },
-  { id: "nsm", name: "Numerical & Statistical Methods", short: "NSM", icon: "", semester: "2nd Semester", courseYear: "1st Year", academicYear: "2025–26", credits: 3 },
-  { id: "ds", name: "Data Structure", short: "DS", icon: "", semester: "2nd Semester", courseYear: "1st Year", academicYear: "2025–26", credits: 3 },
-  { id: "java", name: "Java", short: "Java", icon: "", semester: "2nd Semester", courseYear: "1st Year", academicYear: "2025–26", credits: 3 },
-  { id: "nsmlab", name: "NSM Lab", short: "NSM Lab", icon: "", semester: "2nd Semester", courseYear: "1st Year", academicYear: "2025–26", credits: 2 },
-  { id: "dslab", name: "DS Lab", short: "DS Lab", icon: "", semester: "2nd Semester", courseYear: "1st Year", academicYear: "2025–26", credits: 2 },
-  { id: "javalab", name: "Java Lab", short: "Java Lab", icon: "", semester: "2nd Semester", courseYear: "1st Year", academicYear: "2025–26", credits: 2 },
+  { id: "kannada_sem2", name: "Kannada", short: "Kannada", icon: "", semester: "2nd Semester", courseYear: "1st Year", credits: 3 },
+  { id: "hindi_sem2", name: "Hindi", short: "Hindi", icon: "", semester: "2nd Semester", courseYear: "1st Year", credits: 3 },
+  { id: "english_sem2", name: "English", short: "English", icon: "", semester: "2nd Semester", courseYear: "1st Year", credits: 3 },
+  { id: "nsm", name: "Numerical & Statistical Methods", short: "NSM", icon: "", semester: "2nd Semester", courseYear: "1st Year", credits: 3 },
+  { id: "ds", name: "Data Structure", short: "DS", icon: "", semester: "2nd Semester", courseYear: "1st Year", credits: 3 },
+  { id: "java", name: "Java", short: "Java", icon: "", semester: "2nd Semester", courseYear: "1st Year", credits: 3 },
+  { id: "nsmlab", name: "NSM Lab", short: "NSM Lab", icon: "", semester: "2nd Semester", courseYear: "1st Year", credits: 2 },
+  { id: "dslab", name: "DS Lab", short: "DS Lab", icon: "", semester: "2nd Semester", courseYear: "1st Year", credits: 2 },
+  { id: "javalab", name: "Java Lab", short: "Java Lab", icon: "", semester: "2nd Semester", courseYear: "1st Year", credits: 2 },
 
   // 3rd Sem Core, Languages & Labs
-  { id: "kannada_sem3", name: "Kannada", short: "Kannada", icon: "", semester: "3rd Semester", courseYear: "2nd Year", academicYear: "2026–27", credits: 3 },
-  { id: "hindi_sem3", name: "Hindi", short: "Hindi", icon: "", semester: "3rd Semester", courseYear: "2nd Year", academicYear: "2026–27", credits: 3 },
-  { id: "english_sem3", name: "English", short: "English", icon: "", semester: "3rd Semester", courseYear: "2nd Year", academicYear: "2026–27", credits: 3 },
-  { id: "python", name: "Python", short: "Python", icon: "", semester: "3rd Semester", courseYear: "2nd Year", academicYear: "2026–27", credits: 3 },
-  { id: "os", name: "Operating System", short: "OS", icon: "", semester: "3rd Semester", courseYear: "2nd Year", academicYear: "2026–27", credits: 3 },
-  { id: "advjava", name: "Advance Java", short: "Adv.Java", icon: "", semester: "3rd Semester", courseYear: "2nd Year", academicYear: "2026–27", credits: 3 },
-  { id: "ost", name: "Open Source Tool", short: "OST", icon: "", semester: "3rd Semester", courseYear: "2nd Year", academicYear: "2026–27", credits: 2 },
-  { id: "evs", name: "Environmental Studies", short: "EVS", icon: "", semester: "3rd Semester", courseYear: "2nd Year", academicYear: "2026–27", credits: 2 },
-  { id: "oslab", name: "OS Lab", short: "OS Lab", icon: "", semester: "3rd Semester", courseYear: "2nd Year", academicYear: "2026–27", credits: 2 },
-  { id: "pythonlab", name: "Python Lab", short: "Python Lab", icon: "", semester: "3rd Semester", courseYear: "2nd Year", academicYear: "2026–27", credits: 2 },
-  { id: "advjavalab", name: "Adv.Java Lab", short: "Adv.Java Lab", icon: "", semester: "3rd Semester", courseYear: "2nd Year", academicYear: "2026–27", credits: 2 },
+  { id: "kannada_sem3", name: "Kannada", short: "Kannada", icon: "", semester: "3rd Semester", courseYear: "2nd Year", credits: 3 },
+  { id: "hindi_sem3", name: "Hindi", short: "Hindi", icon: "", semester: "3rd Semester", courseYear: "2nd Year", credits: 3 },
+  { id: "english_sem3", name: "English", short: "English", icon: "", semester: "3rd Semester", courseYear: "2nd Year", credits: 3 },
+  { id: "python", name: "Python", short: "Python", icon: "", semester: "3rd Semester", courseYear: "2nd Year", credits: 3 },
+  { id: "os", name: "Operating System", short: "OS", icon: "", semester: "3rd Semester", courseYear: "2nd Year", credits: 3 },
+  { id: "advjava", name: "Advance Java", short: "Adv.Java", icon: "", semester: "3rd Semester", courseYear: "2nd Year", credits: 3 },
+  { id: "ost", name: "Open Source Tool", short: "OST", icon: "", semester: "3rd Semester", courseYear: "2nd Year", credits: 2 },
+  { id: "evs", name: "Environmental Studies", short: "EVS", icon: "", semester: "3rd Semester", courseYear: "2nd Year", credits: 2 },
+  { id: "oslab", name: "OS Lab", short: "OS Lab", icon: "", semester: "3rd Semester", courseYear: "2nd Year", credits: 2 },
+  { id: "pythonlab", name: "Python Lab", short: "Python Lab", icon: "", semester: "3rd Semester", courseYear: "2nd Year", credits: 2 },
+  { id: "advjavalab", name: "Adv.Java Lab", short: "Adv.Java Lab", icon: "", semester: "3rd Semester", courseYear: "2nd Year", credits: 2 },
 
-  // 4th Sem Core, Languages & Labs
-  { id: "kannada_sem4", name: "Kannada", short: "Kannada", icon: "", semester: "4th Semester", courseYear: "2nd Year", academicYear: "2026–27", credits: 3 },
-  { id: "hindi_sem4", name: "Hindi", short: "Hindi", icon: "", semester: "4th Semester", courseYear: "2nd Year", academicYear: "2026–27", credits: 3 },
-  { id: "english_sem4", name: "English", short: "English", icon: "", semester: "4th Semester", courseYear: "2nd Year", academicYear: "2026–27", credits: 3 },
-  { id: "cn", name: "Computer Networks", short: "CN", icon: "", semester: "4th Semester", courseYear: "2nd Year", academicYear: "2026–27", credits: 3 },
-  { id: "se", name: "Software Engineering", short: "SE", icon: "", semester: "4th Semester", courseYear: "2nd Year", academicYear: "2026–27", credits: 3 },
-  { id: "webtech", name: "Web Technology", short: "Web Tech", icon: "", semester: "4th Semester", courseYear: "2nd Year", academicYear: "2026–27", credits: 3 },
-  { id: "cnlab", name: "CN Lab", short: "CN Lab", icon: "", semester: "4th Semester", courseYear: "2nd Year", academicYear: "2026–27", credits: 2 },
-  { id: "weblab", name: "Web Lab", short: "Web Lab", icon: "", semester: "4th Semester", courseYear: "2nd Year", academicYear: "2026–27", credits: 2 },
+  // 4th Sem Configured Languages
+  { id: "kannada_sem4", name: "Kannada", short: "Kannada", icon: "", semester: "4th Semester", courseYear: "2nd Year", credits: 3 },
+  { id: "hindi_sem4", name: "Hindi", short: "Hindi", icon: "", semester: "4th Semester", courseYear: "2nd Year", credits: 3 },
+  { id: "english_sem4", name: "English", short: "English", icon: "", semester: "4th Semester", courseYear: "2nd Year", credits: 3 },
 
-  // 5th Sem Core, Languages & Labs
-  { id: "kannada_sem5", name: "Kannada", short: "Kannada", icon: "", semester: "5th Semester", courseYear: "3rd Year", academicYear: "2027–28", credits: 3 },
-  { id: "hindi_sem5", name: "Hindi", short: "Hindi", icon: "", semester: "5th Semester", courseYear: "3rd Year", academicYear: "2027–28", credits: 3 },
-  { id: "english_sem5", name: "English", short: "English", icon: "", semester: "5th Semester", courseYear: "3rd Year", academicYear: "2027–28", credits: 3 },
-  { id: "ai", name: "Artificial Intelligence", short: "AI", icon: "", semester: "5th Semester", courseYear: "3rd Year", academicYear: "2027–28", credits: 3 },
-  { id: "cloud", name: "Cloud Computing", short: "Cloud", icon: "", semester: "5th Semester", courseYear: "3rd Year", academicYear: "2027–28", credits: 3 },
-  { id: "cyber", name: "Cyber Security", short: "Cyber", icon: "", semester: "5th Semester", courseYear: "3rd Year", academicYear: "2027–28", credits: 3 },
-  { id: "ailab", name: "AI Lab", short: "AI Lab", icon: "", semester: "5th Semester", courseYear: "3rd Year", academicYear: "2027–28", credits: 2 },
-  { id: "cloudlab", name: "Cloud Lab", short: "Cloud Lab", icon: "", semester: "5th Semester", courseYear: "3rd Year", academicYear: "2027–28", credits: 2 },
+  // 5th Sem Configured Language
+  { id: "english_sem5", name: "English", short: "English", icon: "", semester: "5th Semester", courseYear: "3rd Year", credits: 3 },
 
-  // 6th Sem Core, Languages & Labs
-  { id: "kannada_sem6", name: "Kannada", short: "Kannada", icon: "", semester: "6th Semester", courseYear: "3rd Year", academicYear: "2027–28", credits: 3 },
-  { id: "hindi_sem6", name: "Hindi", short: "Hindi", icon: "", semester: "6th Semester", courseYear: "3rd Year", academicYear: "2027–28", credits: 3 },
-  { id: "english_sem6", name: "English", short: "English", icon: "", semester: "6th Semester", courseYear: "3rd Year", academicYear: "2027–28", credits: 3 },
-  { id: "ml", name: "Machine Learning", short: "ML", icon: "", semester: "6th Semester", courseYear: "3rd Year", academicYear: "2027–28", credits: 3 },
-  { id: "iot", name: "Internet of Things", short: "IoT", icon: "", semester: "6th Semester", courseYear: "3rd Year", academicYear: "2027–28", credits: 3 },
-  { id: "majorproject", name: "Major Project", short: "Project", icon: "", semester: "6th Semester", courseYear: "3rd Year", academicYear: "2027–28", credits: 4 },
-  { id: "mllab", name: "ML Lab", short: "ML Lab", icon: "", semester: "6th Semester", courseYear: "3rd Year", academicYear: "2027–28", credits: 2 },
-  { id: "iotlab", name: "IoT Lab", short: "IoT Lab", icon: "", semester: "6th Semester", courseYear: "3rd Year", academicYear: "2027–28", credits: 2 }
+  // 6th Sem Configured Language
+  { id: "english_sem6", name: "English", short: "English", icon: "", semester: "6th Semester", courseYear: "3rd Year", credits: 3 }
 ];
 
 const subjectById = id => (ACADEMIC && ACADEMIC.subjects && ACADEMIC.subjects.length ? ACADEMIC.subjects : SUBJECTS).find(s => s.id === id);
@@ -14719,58 +14701,52 @@ executeUniversalAutoSync();
     if (typeof window.CampusSphereSyncCounts === "function") {
       return window.CampusSphereSyncCounts(force);
     }
-    const studentVal = document.getElementById("homeStudentCountVal");
-    const facultyVal = document.getElementById("homeFacultyCountVal");
-    const programmeVal = document.getElementById("homeProgrammeDurationVal");
-    const semesterVal = document.getElementById("homeSemesterCountVal");
-    const studentCard = document.getElementById("studentStatCard");
-    const facultyCard = document.getElementById("facultyStatCard");
-    const programmeCard = document.getElementById("programmeStatCard");
-    const curriculumCard = document.getElementById("curriculumStatCard");
-    if (!studentVal && !facultyVal && !programmeVal && !semesterVal) return;
+    const section = document.getElementById("students-faculty-count");
+    const grid = section ? section.querySelector(".hero-deck-grid") : null;
+    const metrics = [
+      { key: "students", cardId: "studentStatCard", valueId: "homeStudentCountVal", label: "Registered Students" },
+      { key: "faculty", cardId: "facultyStatCard", valueId: "homeFacultyCountVal", label: "Faculty Members" }
+    ];
+    if (!metrics.some(m => document.getElementById(m.valueId))) return;
 
-    const setField = (el, card, value, label, unavailable) => {
-      if (!el) return;
-      el.textContent = value;
-      el.classList.remove("is-loading");
-      el.classList.toggle("is-unavailable", Boolean(unavailable));
-      if (card) card.setAttribute("aria-label", `${label}: ${value}`);
+    const isValidCount = (v) => typeof v === "number" && Number.isFinite(v) && v >= 0;
+    const apply = (data) => {
+      let visibleCount = 0;
+      for (const m of metrics) {
+        const card = document.getElementById(m.cardId);
+        const el = document.getElementById(m.valueId);
+        if (!card || !el) continue;
+        const val = (data && typeof data === "object") ? data[m.key] : undefined;
+        if (isValidCount(val)) {
+          const text = Number(val).toLocaleString();
+          el.textContent = text;
+          el.classList.remove("is-loading", "is-unavailable");
+          card.hidden = false;
+          card.setAttribute("aria-label", `${m.label}: ${text}`);
+          visibleCount++;
+        } else {
+          el.textContent = "";
+          el.classList.remove("is-loading");
+          el.classList.add("is-unavailable");
+          card.hidden = true;
+        }
+      }
+      if (grid) grid.dataset.visibleCount = String(visibleCount);
+      if (section) section.hidden = visibleCount === 0;
     };
 
     try {
       const url = `${API_BASE_URL}/api/stats/counts${force ? "?fresh=1" : ""}`;
-      const res = await fetch(url, { cache: "no-store" }).then(r => r.json()).catch(() => null);
-      if (res && res.success) {
-        if (typeof res.students === "number") {
-          setField(studentVal, studentCard, Number(res.students).toLocaleString(), "Registered Students", false);
-        } else {
-          setField(studentVal, studentCard, "Not available", "Registered Students", true);
-        }
-        if (typeof res.faculty === "number") {
-          setField(facultyVal, facultyCard, Number(res.faculty).toLocaleString(), "Registered Faculty", false);
-        } else {
-          setField(facultyVal, facultyCard, "Not available", "Registered Faculty", true);
-        }
-        const durLabel = (typeof res.programmeDurationLabel === "string" && res.programmeDurationLabel.trim())
-          ? res.programmeDurationLabel.trim()
-          : (typeof res.programmeYears === "number" && res.programmeYears > 0 ? `${res.programmeYears}-Year Degree` : null);
-        setField(programmeVal, programmeCard, durLabel || "Not configured", "BCA Programme", !durLabel);
-
-        const semLabel = (typeof res.semesterCountLabel === "string" && res.semesterCountLabel.trim())
-          ? res.semesterCountLabel.trim()
-          : (typeof res.semesterCount === "number" && res.semesterCount > 0 ? `${res.semesterCount} ${res.semesterCount === 1 ? "Semester" : "Semesters"}` : null);
-        setField(semesterVal, curriculumCard, semLabel || "Not configured", "Curriculum Structure", !semLabel);
+      const res = await fetch(url, { cache: "no-store" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      if (data && data.success) {
+        apply(data);
       } else {
-        setField(studentVal, studentCard, "Not available", "Registered Students", true);
-        setField(facultyVal, facultyCard, "Not available", "Registered Faculty", true);
-        setField(programmeVal, programmeCard, "Not configured", "BCA Programme", true);
-        setField(semesterVal, curriculumCard, "Not configured", "Curriculum Structure", true);
+        apply(null);
       }
     } catch (_) {
-      setField(studentVal, studentCard, "Not available", "Registered Students", true);
-      setField(facultyVal, facultyCard, "Not available", "Registered Faculty", true);
-      setField(programmeVal, programmeCard, "Not configured", "BCA Programme", true);
-      setField(semesterVal, curriculumCard, "Not configured", "Curriculum Structure", true);
+      apply(null);
     }
   };
 
@@ -16002,6 +15978,32 @@ executeUniversalAutoSync();
     btn.addEventListener("click", () => showLogin(true));
   });
 
+  const scrollBehaviorPref = () => (
+    typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches
+      ? "auto"
+      : "smooth"
+  );
+
+  const nav = home.querySelector(".public-nav");
+  const toggle = home.querySelector(".public-menu-toggle");
+  const closePublicMenu = () => {
+    if (!nav || !toggle) return;
+    nav.classList.remove("is-open");
+    toggle.setAttribute("aria-expanded", "false");
+    toggle.setAttribute("aria-label", "Open navigation menu");
+  };
+
+  document.querySelectorAll("[data-portal-login]").forEach(btn => {
+    btn.addEventListener("click", e => {
+      e.preventDefault();
+      closePublicMenu();
+      const rawRole = String(btn.getAttribute("data-portal-login") || "student").toLowerCase();
+      const targetRole = (rawRole === "faculty" || rawRole === "admin") ? rawRole : "student";
+      if (typeof setLoginRole === "function") setLoginRole(targetRole);
+      showLogin(true);
+    });
+  });
+
   document.querySelectorAll("[data-open-signup]").forEach(btn => {
     btn.addEventListener("click", () => {
       const isFromLoginPage = Boolean(login && login.contains(btn));
@@ -16021,8 +16023,6 @@ executeUniversalAutoSync();
     link.addEventListener("click", e => e.preventDefault());
   });
 
-  const nav = home.querySelector(".public-nav");
-  const toggle = home.querySelector(".public-menu-toggle");
   if (nav && toggle) {
     toggle.addEventListener("click", () => {
       const open = nav.classList.toggle("is-open");
@@ -16030,10 +16030,7 @@ executeUniversalAutoSync();
       toggle.setAttribute("aria-label", open ? "Close navigation menu" : "Open navigation menu");
     });
     nav.querySelectorAll(".public-nav-link").forEach(link => {
-      link.addEventListener("click", () => {
-        nav.classList.remove("is-open");
-        toggle.setAttribute("aria-expanded", "false");
-      });
+      link.addEventListener("click", () => closePublicMenu());
     });
 
     const handleNavScroll = () => {
@@ -16044,10 +16041,24 @@ executeUniversalAutoSync();
 
     document.addEventListener("click", (e) => {
       if (nav.classList.contains("is-open") && !nav.contains(e.target)) {
-        nav.classList.remove("is-open");
-        toggle.setAttribute("aria-expanded", "false");
+        closePublicMenu();
       }
     });
+  }
+
+  // Accessible Back-to-Top Control (#publicHome only)
+  const backToTopBtn = document.getElementById("homeBackToTopBtn");
+  if (backToTopBtn) {
+    const updateBackToTop = () => {
+      const isHomeVisible = !home.classList.contains("hidden") && home.style.display !== "none";
+      const show = isHomeVisible && window.scrollY > 420;
+      backToTopBtn.hidden = !show;
+    };
+    window.addEventListener("scroll", updateBackToTop, { passive: true });
+    backToTopBtn.addEventListener("click", () => {
+      window.scrollTo({ top: 0, behavior: scrollBehaviorPref() });
+    });
+    updateBackToTop();
   }
 
   const year = document.getElementById("homeCurrentYear");
@@ -16071,25 +16082,26 @@ executeUniversalAutoSync();
   }
 
   const sections = [
-    { id: "publicHome", links: ["Home"] },
-    { id: "why-campussphere", links: ["Why CampusSphere", "Features"] },
-    { id: "academic-resources", links: ["Resources"] },
-    { id: "about-campussphere", links: ["About"] },
-    { id: "campus-contact", links: ["Contact"] }
+    { id: "publicHome", href: "#publicHome" },
+    { id: "quick-access", href: "#quick-access" },
+    { id: "why-campussphere", href: "#why-campussphere" },
+    { id: "about-campussphere", href: "#about-campussphere" },
+    { id: "how-it-works", href: "#how-it-works" },
+    { id: "campus-contact", href: "#campus-contact" }
   ];
   const navLinks = Array.from(home.querySelectorAll(".public-nav-link"));
   const updateActiveNav = () => {
-    const y = window.scrollY + 130;
-    let activeId = "publicHome";
+    const y = window.scrollY + 150;
+    let activeHref = "#publicHome";
     sections.forEach(item => {
       const section = document.getElementById(item.id);
-      if (section && section.offsetTop <= y) activeId = item.id;
+      if (section && !section.hidden && section.offsetTop <= y) activeHref = item.href;
     });
     navLinks.forEach(link => {
-      const text = link.textContent.trim();
-      const item = sections.find(s => s.id === activeId);
-      const isMatch = !!item && item.links.some(l => text === l || text.startsWith(l + " "));
+      const isMatch = link.getAttribute("href") === activeHref;
       link.classList.toggle("active", isMatch);
+      if (isMatch) link.setAttribute("aria-current", "location");
+      else link.removeAttribute("aria-current");
     });
   };
   window.addEventListener("scroll", updateActiveNav, { passive: true });

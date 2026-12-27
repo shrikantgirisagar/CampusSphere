@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cookie&family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=Ga+Maamli&family=Inter:wght@400;500;600;700;800&family=Manrope:wght@400;500;600;700;800&family=Passion+One:wght@400;700;900&family=Playfair+Display:ital,wght@0,500..800;1,500..700&display=swap" rel="stylesheet">
   <script src="/js/icons.js?v=20261219_blue"></script>
-  <link rel="stylesheet" href="style.css?v=20261225_rn1">
+  <link rel="stylesheet" href="style.css?v=20261227_courses_s3">
   <script src="bgcode.js?v=20260916_24"></script>
   <link rel="icon" href="/favicon.ico" sizes="any">
   <link rel="icon" type="image/png" href="CampusSphere-logo.png?v=20261027_opt">
@@ -97,31 +97,33 @@
       </div>
 
       <!-- THREE SYLLABUS DOWNLOAD CARDS (First Year, Second Year, Third Year BCA) -->
-      <section class="syllabus-section" aria-label="Syllabus Download Cards">
+      <section class="syllabus-section courses-public-syllabus" aria-label="Syllabus Download Cards">
         <div class="syllabus-grid">
           
           <!-- Card 1: First Year BCA -->
           <article class="syllabus-card" data-year-level="1">
-            <div>
-              <span class="semester-tag">Semester I &amp; II • NEP Curriculum</span>
+            <div class="courses-card-top">
+              <span class="semester-tag">Semester I &amp; II</span>
               <div class="syllabus-card-header">
-                <svg class="syllabus-cap-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M22 10v6M2 10l10-5 10 5-10 5z"/>
-                  <path d="M6 12v5c0 2 2 3 6 3s6-1 6-3v-5"/>
-                </svg>
-                <div>
+                <span class="courses-card-icon-wrap" aria-hidden="true">
+                  <svg class="syllabus-cap-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M22 10v6M2 10l10-5 10 5-10 5z"/>
+                    <path d="M6 12v5c0 2 2 3 6 3s6-1 6-3v-5"/>
+                  </svg>
+                </span>
+                <div class="courses-card-heading">
                   <h2 class="syllabus-card-title">First Year BCA</h2>
-                  <small style="display:block; color:#64748b; font-size:12.5px; margin-top:3px;">RCUB NEP Curriculum • Semester I &amp; II</small>
+                  <small class="courses-card-desc">RCUB NEP Curriculum • Semester I &amp; II</small>
                 </div>
               </div>
             </div>
 
-            <div style="margin-top: auto;">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; font-size:12.5px;">
-                <span style="color:#64748b; font-weight:600;">Status:</span>
-                <span class="courses-sem-status" id="coursesStatusYear1">Available</span>
+            <div class="courses-card-footer">
+              <div class="courses-card-status-row">
+                <span class="courses-status-label">Status:</span>
+                <span class="courses-sem-status loading" id="coursesStatusYear1" aria-live="polite">Loading syllabus status...</span>
               </div>
-              <button type="button" class="syllabus-download-btn full-width" id="coursesBtnYear1" data-sem-id="coursesBtnSem1" data-action="download-courses-syllabus" data-year="1" data-label="First Year BCA" aria-label="Download Syllabus for First Year BCA">
+              <button type="button" class="syllabus-download-btn full-width" id="coursesBtnYear1" data-sem-id="coursesBtnSem1" data-action="download-courses-syllabus" data-year="1" data-label="First Year BCA" aria-label="Download Syllabus for First Year BCA" disabled title="Loading syllabus status...">
                 DOWNLOAD SYLLABUS
               </button>
             </div>
@@ -129,26 +131,28 @@
 
           <!-- Card 2: Second Year BCA -->
           <article class="syllabus-card" data-year-level="2">
-            <div>
-              <span class="semester-tag">Semester III &amp; IV • NEP Curriculum</span>
+            <div class="courses-card-top">
+              <span class="semester-tag">Semester III &amp; IV</span>
               <div class="syllabus-card-header">
-                <svg class="syllabus-cap-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M22 10v6M2 10l10-5 10 5-10 5z"/>
-                  <path d="M6 12v5c0 2 2 3 6 3s6-1 6-3v-5"/>
-                </svg>
-                <div>
+                <span class="courses-card-icon-wrap" aria-hidden="true">
+                  <svg class="syllabus-cap-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M22 10v6M2 10l10-5 10 5-10 5z"/>
+                    <path d="M6 12v5c0 2 2 3 6 3s6-1 6-3v-5"/>
+                  </svg>
+                </span>
+                <div class="courses-card-heading">
                   <h2 class="syllabus-card-title">Second Year BCA</h2>
-                  <small style="display:block; color:#64748b; font-size:12.5px; margin-top:3px;">RCUB NEP Curriculum • Semester III &amp; IV</small>
+                  <small class="courses-card-desc">RCUB NEP Curriculum • Semester III &amp; IV</small>
                 </div>
               </div>
             </div>
 
-            <div style="margin-top: auto;">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; font-size:12.5px;">
-                <span style="color:#64748b; font-weight:600;">Status:</span>
-                <span class="courses-sem-status" id="coursesStatusYear2">Available</span>
+            <div class="courses-card-footer">
+              <div class="courses-card-status-row">
+                <span class="courses-status-label">Status:</span>
+                <span class="courses-sem-status loading" id="coursesStatusYear2" aria-live="polite">Loading syllabus status...</span>
               </div>
-              <button type="button" class="syllabus-download-btn full-width" id="coursesBtnYear2" data-action="download-courses-syllabus" data-year="2" data-label="Second Year BCA" aria-label="Download Syllabus for Second Year BCA">
+              <button type="button" class="syllabus-download-btn full-width" id="coursesBtnYear2" data-action="download-courses-syllabus" data-year="2" data-label="Second Year BCA" aria-label="Download Syllabus for Second Year BCA" disabled title="Loading syllabus status...">
                 DOWNLOAD SYLLABUS
               </button>
             </div>
@@ -156,26 +160,28 @@
 
           <!-- Card 3: Third Year BCA -->
           <article class="syllabus-card" data-year-level="3">
-            <div>
-              <span class="semester-tag">Semester V &amp; VI • NEP Curriculum</span>
+            <div class="courses-card-top">
+              <span class="semester-tag">Semester V &amp; VI</span>
               <div class="syllabus-card-header">
-                <svg class="syllabus-cap-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M22 10v6M2 10l10-5 10 5-10 5z"/>
-                  <path d="M6 12v5c0 2 2 3 6 3s6-1 6-3v-5"/>
-                </svg>
-                <div>
+                <span class="courses-card-icon-wrap" aria-hidden="true">
+                  <svg class="syllabus-cap-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M22 10v6M2 10l10-5 10 5-10 5z"/>
+                    <path d="M6 12v5c0 2 2 3 6 3s6-1 6-3v-5"/>
+                  </svg>
+                </span>
+                <div class="courses-card-heading">
                   <h2 class="syllabus-card-title">Third Year BCA</h2>
-                  <small style="display:block; color:#64748b; font-size:12.5px; margin-top:3px;">RCUB NEP Curriculum • Semester V &amp; VI</small>
+                  <small class="courses-card-desc">RCUB NEP Curriculum • Semester V &amp; VI</small>
                 </div>
               </div>
             </div>
 
-            <div style="margin-top: auto;">
-              <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px; font-size:12.5px;">
-                <span style="color:#64748b; font-weight:600;">Status:</span>
-                <span class="courses-sem-status" id="coursesStatusYear3">Available</span>
+            <div class="courses-card-footer">
+              <div class="courses-card-status-row">
+                <span class="courses-status-label">Status:</span>
+                <span class="courses-sem-status loading" id="coursesStatusYear3" aria-live="polite">Loading syllabus status...</span>
               </div>
-              <button type="button" class="syllabus-download-btn full-width" id="coursesBtnYear3" data-sem-id="coursesBtnSem6" data-action="download-courses-syllabus" data-year="3" data-label="Third Year BCA" aria-label="Download Syllabus for Third Year BCA">
+              <button type="button" class="syllabus-download-btn full-width" id="coursesBtnYear3" data-sem-id="coursesBtnSem6" data-action="download-courses-syllabus" data-year="3" data-label="Third Year BCA" aria-label="Download Syllabus for Third Year BCA" disabled title="Loading syllabus status...">
                 DOWNLOAD SYLLABUS
               </button>
             </div>
@@ -259,7 +265,7 @@
     <span id="syllabusToastMsg">Downloading syllabus...</span>
   </div>
 
-  <script src="/js/courses.js"></script>
+  <script src="/js/courses.js?v=20261227_courses_s3"></script>
 </body>
 </html>
 

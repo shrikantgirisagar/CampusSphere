@@ -16,13 +16,25 @@ document.addEventListener("DOMContentLoaded", () => {
   const appWrap = document.getElementById("adminSyllabusApp");
 
   if (!token || !user || user.role !== "admin") {
-    if (authGate) authGate.style.display = "block";
-    if (appWrap) appWrap.style.display = "none";
+    if (authGate) {
+      authGate.classList.remove("hidden");
+      authGate.style.removeProperty("display");
+    }
+    if (appWrap) {
+      appWrap.classList.add("hidden");
+      appWrap.style.removeProperty("display");
+    }
     return;
   }
 
-  if (authGate) authGate.style.display = "none";
-  if (appWrap) appWrap.style.display = "block";
+  if (authGate) {
+    authGate.classList.add("hidden");
+    authGate.style.removeProperty("display");
+  }
+  if (appWrap) {
+    appWrap.classList.remove("hidden");
+    appWrap.style.removeProperty("display");
+  }
 
   // Navigation Menu Toggle on Mobile
   const menuToggle = document.getElementById("adminMenuToggle") || document.querySelector(".public-menu-toggle");

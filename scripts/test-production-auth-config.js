@@ -26,6 +26,22 @@ function report(name, ok, err = null) {
 async function runSuite() {
   console.log("=== CampusSphere Prompt 10: Production Auth, Secrets & Admin Configuration ===\n");
 
+  // Save original environment so test-only fixtures never leak across scenarios
+  const originalEnv = {
+    NODE_ENV: process.env.NODE_ENV,
+    CAMPUSSPHERE_SKIP_STARTUP: process.env.CAMPUSSPHERE_SKIP_STARTUP,
+    MONGODB_URI: process.env.MONGODB_URI,
+    SESSION_SECRET: process.env.SESSION_SECRET,
+    CAMPUSSPHERE_TEST_DATA_DIR: process.env.CAMPUSSPHERE_TEST_DATA_DIR
+  };
+  const restoreEnv = () => {
+    for (const [key, val] of Object.entries(originalEnv)) {
+      if (val === undefined) delete process.env[key];
+      else process.env[key] = val;
+    }
+  };
+
+  try {
   // Load server module in isolated non-startup unit-test mode (zero .env DB / file sync / port bind)
   process.env.NODE_ENV = "test";
   process.env.CAMPUSSPHERE_SKIP_STARTUP = "1";
@@ -394,11 +410,11 @@ async function runSuite() {
   } catch (e) { report("Production rejects localhost/loopback MONGODB_URI", false, e); }
 
   try {
-    const secretUri = "mongodb+srv://dbuser:do_not_leak_pw@cluster.example.invalid/CampusSphereProd";
+    const secretUri = "mongodb+srv://test_dbuser:do_not_leak_pw@cluster.example.invalid/CampusSphereProd";
     const r = validateMongoConfig({ NODE_ENV: "production", MONGODB_URI: secretUri });
     assert.strictEqual(r.valid, true);
     assert(!String(r.host || "").includes("do_not_leak_pw"));
-    assert(!String(r.host || "").includes("dbuser"));
+    assert(!String(r.host || "").includes("test_dbuser"));
     const startup = validateStartupConfig({ NODE_ENV: "production", SESSION_SECRET: prodStrongSecret, MONGODB_URI: secretUri, CORS_ORIGINS: prodValidCors }, { silent: true });
     assert.strictEqual(startup.valid, true);
     assert(!JSON.stringify(startup.summary).includes("do_not_leak_pw"));
@@ -451,26 +467,100 @@ async function runSuite() {
   // --------------------------------------------------------------------------
   console.log("\n--- Group 8: Startup Rejections & Test Sync Isolation ---");
 
+  function buildIsolatedSubprocessEnv(overrides = {}, removeKeys = []) {
+    const childEnv = { ...process.env, ...overrides };
+    for (const k of removeKeys) delete childEnv[k];
+    return childEnv;
+  }
+
+  // 8.1 Missing MONGODB_URI fails closed in production subprocess.
+  // Note: server.js:342-344 throws an uncaught Error before validateStartupConfig() (line 1115),
+  // so accept either the structured [FATAL] log or the exact early fail-closed error message.
   try {
-    execSync(`node -e "process.env.NODE_ENV='production'; process.env.CAMPUSSPHERE_SKIP_STARTUP='1'; process.env.SESSION_SECRET='${prodStrongSecret}'; process.env.CORS_ORIGINS='${prodValidCors}'; delete process.env.MONGODB_URI; require('./server.js');"`, {
-      cwd: path.resolve(__dirname, ".."), stdio: "pipe", timeout: 5000
+    execSync(`node -e "require('./server.js');"`, {
+      cwd: path.resolve(__dirname, ".."),
+      env: buildIsolatedSubprocessEnv({
+        NODE_ENV: "production",
+        CAMPUSSPHERE_SKIP_STARTUP: "1",
+        SESSION_SECRET: prodStrongSecret,
+        CORS_ORIGINS: prodValidCors
+      }, ["MONGODB_URI"]),
+      stdio: "pipe",
+      timeout: 5000
     });
     report("Production subprocess without MONGODB_URI exits non-zero", false, new Error("Unexpectedly succeeded"));
   } catch (err) {
     const combined = (err.stdout?.toString() || "") + (err.stderr?.toString() || "");
-    assert(err.status !== 0 && combined.includes("[FATAL]") && combined.includes("MONGODB_URI"));
-    report("Production subprocess without MONGODB_URI exits code 1 with [FATAL]", true);
+    const hasStructuredFatal = combined.includes("[FATAL]") && combined.includes("MONGODB_URI");
+    const hasEarlyFailClosed = combined.includes("MONGODB_URI is missing from environmental variables");
+    try {
+      assert(err.status !== 0, "Expected non-zero exit status");
+      assert(hasStructuredFatal || hasEarlyFailClosed, `Unexpected rejection output: ${combined.trim().slice(0, 200)}`);
+      report("Production subprocess without MONGODB_URI exits code 1 and fails closed", true);
+    } catch (assertErr) {
+      report("Production subprocess without MONGODB_URI exits code 1 and fails closed", false, assertErr);
+    }
+  }
+
+  // 8.1b Structured validateStartupConfig guard directly rejects missing MONGODB_URI
+  try {
+    const startupRes = validateStartupConfig(
+      { NODE_ENV: "production", SESSION_SECRET: prodStrongSecret, CORS_ORIGINS: prodValidCors },
+      { silent: true }
+    );
+    assert.strictEqual(startupRes.valid, false, "validateStartupConfig must reject missing MONGODB_URI in production");
+    assert(startupRes.errors.some(e => e.includes("MONGODB_URI")), "Expected error mentioning MONGODB_URI");
+    report("validateStartupConfig rejects missing MONGODB_URI in production", true);
+  } catch (e) {
+    report("validateStartupConfig rejects missing MONGODB_URI in production", false, e);
+  }
+
+  // 8.1c Loopback MONGODB_URI reaches validateStartupConfig() and exits with [FATAL]
+  try {
+    execSync(`node -e "require('./server.js');"`, {
+      cwd: path.resolve(__dirname, ".."),
+      env: buildIsolatedSubprocessEnv({
+        NODE_ENV: "production",
+        CAMPUSSPHERE_SKIP_STARTUP: "1",
+        SESSION_SECRET: prodStrongSecret,
+        MONGODB_URI: "mongodb://127.0.0.1:27017/CampusSphere",
+        CORS_ORIGINS: prodValidCors
+      }),
+      stdio: "pipe",
+      timeout: 5000
+    });
+    report("Production subprocess with loopback MONGODB_URI exits non-zero", false, new Error("Unexpectedly succeeded"));
+  } catch (err) {
+    const combined = (err.stdout?.toString() || "") + (err.stderr?.toString() || "");
+    try {
+      assert(err.status !== 0 && combined.includes("[FATAL]") && combined.includes("MONGODB_URI"));
+      report("Production subprocess with loopback MONGODB_URI exits code 1 with [FATAL]", true);
+    } catch (assertErr) {
+      report("Production subprocess with loopback MONGODB_URI exits code 1 with [FATAL]", false, assertErr);
+    }
   }
 
   try {
-    execSync(`node -e "process.env.NODE_ENV='production'; process.env.CAMPUSSPHERE_SKIP_STARTUP='1'; process.env.SESSION_SECRET='${prodStrongSecret}'; process.env.MONGODB_URI='${prodValidMongo}'; delete process.env.CORS_ORIGINS; require('./server.js');"`, {
-      cwd: path.resolve(__dirname, ".."), stdio: "pipe", timeout: 5000
+    execSync(`node -e "require('./server.js');"`, {
+      cwd: path.resolve(__dirname, ".."),
+      env: buildIsolatedSubprocessEnv({
+        NODE_ENV: "production",
+        CAMPUSSPHERE_SKIP_STARTUP: "1",
+        SESSION_SECRET: prodStrongSecret,
+        MONGODB_URI: prodValidMongo
+      }, ["CORS_ORIGINS"]),
+      stdio: "pipe",
+      timeout: 5000
     });
     report("Production subprocess without CORS_ORIGINS exits non-zero", false, new Error("Unexpectedly succeeded"));
   } catch (err) {
     const combined = (err.stdout?.toString() || "") + (err.stderr?.toString() || "");
-    assert(err.status !== 0 && combined.includes("[FATAL]") && combined.includes("CORS_ORIGINS"));
-    report("Production subprocess without CORS_ORIGINS exits code 1 with [FATAL]", true);
+    try {
+      assert(err.status !== 0 && combined.includes("[FATAL]") && combined.includes("CORS_ORIGINS"));
+      report("Production subprocess without CORS_ORIGINS exits code 1 with [FATAL]", true);
+    } catch (assertErr) {
+      report("Production subprocess without CORS_ORIGINS exits code 1 with [FATAL]", false, assertErr);
+    }
   }
 
   try {
@@ -482,14 +572,17 @@ async function runSuite() {
     const beforeMtime = fs.existsSync(path.resolve(__dirname, "../data/sanitized/database.json"))
       ? fs.statSync(path.resolve(__dirname, "../data/sanitized/database.json")).mtimeMs
       : 0;
-    await fileSyncService.syncFromMongoToFiles();
-    fileSyncService.triggerSync(0);
-    await new Promise(r => setTimeout(r, 80));
+    try {
+      await fileSyncService.syncFromMongoToFiles();
+      fileSyncService.triggerSync(0);
+      await new Promise(r => setTimeout(r, 80));
+    } finally {
+      if (origSkip === undefined) delete process.env.CAMPUSSPHERE_SKIP_STARTUP; else process.env.CAMPUSSPHERE_SKIP_STARTUP = origSkip;
+      if (origDir !== undefined) process.env.CAMPUSSPHERE_TEST_DATA_DIR = origDir;
+    }
     const afterMtime = fs.existsSync(path.resolve(__dirname, "../data/sanitized/database.json"))
       ? fs.statSync(path.resolve(__dirname, "../data/sanitized/database.json")).mtimeMs
       : 0;
-    if (origSkip === undefined) delete process.env.CAMPUSSPHERE_SKIP_STARTUP; else process.env.CAMPUSSPHERE_SKIP_STARTUP = origSkip;
-    if (origDir !== undefined) process.env.CAMPUSSPHERE_TEST_DATA_DIR = origDir;
     assert.strictEqual(beforeMtime, afterMtime, "fileSyncService must not touch data/sanitized/database.json in test mode");
     report("fileSyncService syncFromMongoToFiles & triggerSync no-op in test mode without isolated dir", true);
   } catch (e) { report("fileSyncService syncFromMongoToFiles & triggerSync no-op in test mode without isolated dir", false, e); }
@@ -499,6 +592,10 @@ async function runSuite() {
     assert(serverSrc.includes("if (!NO_RUNTIME_SIDE_EFFECTS && !IS_TEST_MODE)"), "server.js must skip dotenv.config() in test/skip-startup mode");
     report("server.js skips dotenv.config() in test and CAMPUSSPHERE_SKIP_STARTUP modes", true);
   } catch (e) { report("server.js skips dotenv.config() in test and CAMPUSSPHERE_SKIP_STARTUP modes", false, e); }
+
+  } finally {
+    restoreEnv();
+  }
 
   // --------------------------------------------------------------------------
   // Summary

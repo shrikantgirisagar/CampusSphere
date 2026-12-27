@@ -1169,7 +1169,7 @@ async function main() {
     // Case 4: Connection failure reported accurately with sanitized credentials
     const brokenClient = {
       connection: { readyState: 0 },
-      connect: async () => { throw new Error("connect failed for mongodb+srv://adminUser:topSecret99@cluster.example/db"); },
+      connect: async () => { throw new Error("connect failed for mongodb+srv://test_admin:topSecret99@cluster.example/db"); },
       disconnect: async () => {}
     };
     const resConnFail = await runDryRunAudit({ models: cleanModels, mongooseClient: brokenClient });

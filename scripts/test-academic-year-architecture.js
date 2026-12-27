@@ -271,13 +271,41 @@ async function runTestSuite() {
 
   try {
     const coursesJs = fs.readFileSync(path.join(__dirname, "../public/js/courses.js"), "utf8");
+    const coursesHtml = fs.readFileSync(path.join(__dirname, "../public/courses.html"), "utf8");
 
     assert(coursesJs.includes('document.getElementById("coursesToast") || document.getElementById("syllabusToast")'),
       "courses.js handles toast ID fallback safely");
-    assert(coursesJs.includes("item.academicYear"), "courses.js dynamically updates semester tags with academicYear");
+    assert(coursesJs.includes('fetch("/api/syllabus"'),
+      "courses.js fetches /api/syllabus");
+    assert(!/Academic Year:/i.test(coursesJs) && !/\.semester-tag[\s\S]{0,250}academicYear/i.test(coursesJs),
+      "courses.js does not dynamically append Academic Year labels to .semester-tag");
+    assert(
+      coursesJs.includes('document.getElementById("coursesStatusYear" + yr)') &&
+      coursesJs.includes("item.isUploaded"),
+      "courses.js updates syllabus availability status"
+    );
+    assert(
+      coursesJs.includes("async function handleCoursesPageDownload(") &&
+      coursesJs.includes('fetch("/api/syllabus/" + yearLevel + "/download"'),
+      "courses.js preserves syllabus download functionality"
+    );
 
-    pass("22. public/js/courses.js dynamically renders active academic years and fixes toast ID binding");
-  } catch (e) { fail("22. public/js/courses.js dynamic rendering", e); }
+    const semesterTagMatches = Array.from(
+      coursesHtml.matchAll(/<span\s+class="semester-tag"[^>]*>([\s\S]*?)<\/span>/g)
+    ).map(m => m[1].trim());
+    assert.strictEqual(semesterTagMatches.length, 3, "courses.html must contain exactly three .semester-tag labels");
+    assert.deepStrictEqual(
+      semesterTagMatches,
+      ["Semester I &amp; II", "Semester III &amp; IV", "Semester V &amp; VI"],
+      "courses.html must display all three permanent programme-level semester labels"
+    );
+    assert(semesterTagMatches.every(label => !/academic\s+year/i.test(label)),
+      "courses.html semester labels must not contain Academic Year text");
+    assert(semesterTagMatches.every(label => !label.includes("•")),
+      "courses.html semester labels must not contain '•' separators");
+
+    pass("22. public/courses.html & public/js/courses.js omit Academic Year card labels while preserving availability, download, and toast fallback");
+  } catch (e) { fail("22. public/courses.html & public/js/courses.js permanent course-card labels", e); }
 
   try {
     const scriptCode = fs.readFileSync(path.join(__dirname, "../public/script.js"), "utf8");

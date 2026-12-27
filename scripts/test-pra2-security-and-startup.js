@@ -108,7 +108,7 @@ async function main() {
   const origEnvUri = process.env.MONGODB_URI;
   let blockedExternalFallback = false;
   try {
-    process.env.MONGODB_URI = "mongodb+srv://prodUser:prodPass@cluster0.example.mongodb.net/CampusSphere";
+    process.env.MONGODB_URI = "mongodb+srv://test_prod_user:prodPass@cluster0.example.mongodb.net/CampusSphere";
     MongoMemoryServer.create = async () => {
       throw new Error("Simulated MMS failure");
     };

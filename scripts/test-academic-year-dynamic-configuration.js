@@ -334,7 +334,7 @@ async function runTests() {
     pass("16. Public syllabus selection does not use VALID_YEAR_CONFIG or equivalent fixed-year fallbacks");
   } catch (e) { fail("16. Fixed year fallbacks eliminated", e); }
 
-  // Test 17: Existing syllabus content and the 55-subject NEP catalog remain unchanged
+  // Test 17: Fallback SUBJECTS catalog matches authoritative 36-subject AcademicStore catalog (no hardcoded academicYear)
   try {
     const scriptContent = fs.readFileSync(path.join(ROOT, "public/script.js"), "utf8");
     const start = scriptContent.indexOf("const SUBJECTS = [");
@@ -343,27 +343,30 @@ async function runTests() {
     const subjectsCode = scriptContent.substring(start + "const SUBJECTS = ".length, end + 1);
     const SUBJECTS = eval(subjectsCode);
 
-    assert.strictEqual(SUBJECTS.length, 55, `public/script.js has exactly 55 subjects (got ${SUBJECTS.length})`);
+    assert.strictEqual(SUBJECTS.length, 36, `public/script.js has exactly 36 subjects (got ${SUBJECTS.length})`);
+    const uniqueIds = new Set(SUBJECTS.map(s => String(s.id || "").trim().toLowerCase()).filter(Boolean));
+    assert.strictEqual(uniqueIds.size, 36, `SUBJECTS contains 36 unique valid IDs (got ${uniqueIds.size})`);
+    assert(SUBJECTS.every(s => !("academicYear" in s)), "SUBJECTS entries must not hardcode academicYear");
 
     const yr1 = SUBJECTS.filter(s => s.courseYear === "1st Year");
     const yr2 = SUBJECTS.filter(s => s.courseYear === "2nd Year");
     const yr3 = SUBJECTS.filter(s => s.courseYear === "3rd Year");
 
     assert.strictEqual(yr1.length, 20, `1st Year has 20 subjects (got ${yr1.length})`);
-    assert.strictEqual(yr2.length, 19, `2nd Year has 19 subjects (got ${yr2.length})`);
-    assert.strictEqual(yr3.length, 16, `3rd Year has 16 subjects (got ${yr3.length})`);
+    assert.strictEqual(yr2.length, 14, `2nd Year has 14 subjects (got ${yr2.length})`);
+    assert.strictEqual(yr3.length, 2, `3rd Year has 2 subjects (got ${yr3.length})`);
 
     const cred1 = yr1.reduce((acc, s) => acc + (s.credits || 0), 0);
     const cred2 = yr2.reduce((acc, s) => acc + (s.credits || 0), 0);
     const cred3 = yr3.reduce((acc, s) => acc + (s.credits || 0), 0);
 
     assert.strictEqual(cred1, 53, `1st Year credits = 53 (got ${cred1})`);
-    assert.strictEqual(cred2, 50, `2nd Year credits = 50 (got ${cred2})`);
-    assert.strictEqual(cred3, 45, `3rd Year credits = 45 (got ${cred3})`);
-    assert.strictEqual(cred1 + cred2 + cred3, 148, `Total curriculum credits = 148 (got ${cred1 + cred2 + cred3})`);
+    assert.strictEqual(cred2, 37, `2nd Year credits = 37 (got ${cred2})`);
+    assert.strictEqual(cred3, 6, `3rd Year credits = 6 (got ${cred3})`);
+    assert.strictEqual(cred1 + cred2 + cred3, 96, `Total fallback catalog credits = 96 (got ${cred1 + cred2 + cred3})`);
 
-    pass("17. Existing syllabus content and the 55-subject NEP catalog remain unchanged");
-  } catch (e) { fail("17. 55-subject NEP catalog integrity", e); }
+    pass("17. Fallback SUBJECTS catalog matches authoritative 36-subject catalog without hardcoded academic years");
+  } catch (e) { fail("17. 36-subject authoritative catalog integrity", e); }
 
   // -----------------------------------------------------------------------------
   // TEST GROUP D — Administrative Workflow (Tests 18–21)

@@ -86,18 +86,38 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
     scriptJs.includes('signupEl.style.setProperty("display", "none", "important")');
   logTest('script.js logout() enforces display:none !important on both auth pages', logoutHidesBoth);
 
-  // 9. Check HTML triggers exist for all entry points
-  const headerLoginBtn = indexHtml.includes('class="home-auth-btn home-login-btn" data-open-login');
-  logTest('Header Login button exists with data-open-login trigger', headerLoginBtn);
+  // 9. Check HTML triggers exist for all current redesigned homepage entry points
+  // Replaces obsolete .home-auth-btn.home-login-btn (now used by About "Read More" link to about.html)
+  const headerLoginBtn = /<button[^>]*class="nav-login-btn"[^>]*data-open-login/.test(indexHtml);
+  logTest('Navbar Login button exists with class="nav-login-btn" and data-open-login trigger', headerLoginBtn);
 
-  const headerSignupBtn = indexHtml.includes('class="home-auth-btn home-signup-btn" data-open-signup');
-  logTest('Header Sign Up button exists with data-open-signup trigger', headerSignupBtn);
+  // Header Sign Up button and Hero CTA buttons (.home-signup-btn, .hero-primary-btn, .hero-secondary-btn)
+  // were removed in the homepage redesign; public signup stays reachable inside #loginPage via .auth-switch-btn.
+  const noHeaderSignupCollision = !indexHtml.includes('home-signup-btn') &&
+    /<a\s+href="about\.html"\s+class="home-auth-btn home-login-btn"/.test(indexHtml);
+  logTest('Homepage keeps About Read More separate from removed .home-signup-btn header button', noHeaderSignupCollision);
 
-  const heroSignupBtn = indexHtml.includes('class="hero-primary-btn" data-open-signup');
-  logTest('Hero Get Started button exists with data-open-signup trigger', heroSignupBtn);
+  const quickAccessLoginMatches = indexHtml.match(/<a\s+href="#login"\s+data-open-login\s+class="quick-access-card/g) || [];
+  const quickAccessResourcesCard = /<a\s+href="courses\.html"\s+class="quick-access-card/.test(indexHtml);
+  logTest('Quick Access section has 3 data-open-login service cards and 1 courses.html Resources card',
+    quickAccessLoginMatches.length === 3 && quickAccessResourcesCard,
+    `loginCards=${quickAccessLoginMatches.length}, resourcesCard=${quickAccessResourcesCard}`);
 
-  const heroLoginBtn = indexHtml.includes('class="hero-secondary-btn" data-open-login');
-  logTest('Hero Student Login button exists with data-open-login trigger', heroLoginBtn);
+  const portalSection = indexHtml.match(/id="about-campussphere"[\s\S]*?<\/section>/)?.[0] || '';
+  const footerSection = indexHtml.match(/id="public-footer"[\s\S]*?<\/footer>/)?.[0] || '';
+  const portalRoles = Array.from(portalSection.matchAll(/data-portal-login="([^"]+)"/g)).map(m => m[1]);
+  const footerPortalRoles = Array.from(footerSection.matchAll(/data-portal-login="([^"]+)"/g)).map(m => m[1]);
+  const expectedPortalRoles = ['student', 'faculty', 'admin', 'admin'];
+  logTest('Dedicated Portals and Footer both route 4 portal links via student/faculty/admin/admin (Head Admin uses admin)',
+    JSON.stringify(portalRoles) === JSON.stringify(expectedPortalRoles) &&
+    JSON.stringify(footerPortalRoles) === JSON.stringify(expectedPortalRoles),
+    `portals=[${portalRoles}], footer=[${footerPortalRoles}]`);
+
+  const loginSection = indexHtml.match(/id="loginPage"[\s\S]*?<\/main>/)?.[0] || '';
+  const loginTabRoles = Array.from(loginSection.matchAll(/class="role-tab[^"]*"[^>]*data-role="([^"]+)"/g)).map(m => m[1]);
+  logTest('Login card defines exactly 3 role tabs: student, faculty, admin (no separate Head Admin role tab)',
+    JSON.stringify(loginTabRoles) === JSON.stringify(['student', 'faculty', 'admin']),
+    `roles=[${loginTabRoles}]`);
 
   // Public signup supports Student (instant) and Faculty (pending Admin approval); Admin provisioning remains protected.
   const loginToSignupBtn = indexHtml.includes('data-open-signup>Create an Account');
@@ -303,16 +323,17 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
         state.homeVisible && !state.loginVisible && !state.signupVisible && state.bothNeverSimultaneouslyVisible,
         `homeVisible=${state.homeVisible}, loginDisplay=${state.loginDisplay}, signupDisplay=${state.signupDisplay}`);
 
-      // Action 1: Click Header Login button
-      console.log('--- Action 1: Click Header Login Button ---');
-      await evalInPage(`document.querySelector(".home-auth-btn.home-login-btn").click()`);
+      // Action 1: Click Navbar Login button (.nav-login-btn[data-open-login], NOT .home-auth-btn.home-login-btn)
+      console.log('--- Action 1: Click Navbar Login Button ---');
+      await evalInPage(`document.querySelector(".public-nav .nav-login-btn[data-open-login]").click()`);
       await new Promise(r => setTimeout(r, 300));
       state = await getAuthPageState();
-      logTest('Header Login Click: Login page visible, Signup page hidden (occupies 0 height)',
-        state.loginVisible && !state.signupVisible && state.signupHeight === 0 && state.bothNeverSimultaneouslyVisible,
-        `loginDisplay=${state.loginDisplay}, signupDisplay=${state.signupDisplay}, signupHeight=${state.signupHeight}, loginHeight=${state.loginHeight}`);
+      const afterLoginPath = await evalInPage(`window.location.pathname`);
+      logTest('Navbar Login Click: Login page visible, Signup page hidden (occupies 0 height), stays on / (not about.html)',
+        afterLoginPath === '/' && state.loginVisible && !state.signupVisible && state.signupHeight === 0 && state.bothNeverSimultaneouslyVisible,
+        `path=${afterLoginPath}, loginDisplay=${state.loginDisplay}, signupDisplay=${state.signupDisplay}, signupHeight=${state.signupHeight}, loginHeight=${state.loginHeight}`);
 
-      // Action 2: Click switch button in Login card: "Register as Student or Faculty"
+      // Action 2: Click switch button in Login card: "Create an Account"
       console.log('--- Action 2: Click Switch to Signup Button inside Login Card ---');
       await evalInPage(`document.querySelector("#loginPage .auth-switch-btn").click()`);
       await new Promise(r => setTimeout(r, 300));
@@ -321,7 +342,7 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
         state.signupVisible && !state.loginVisible && state.loginHeight === 0 && state.bothNeverSimultaneouslyVisible,
         `signupDisplay=${state.signupDisplay}, loginDisplay=${state.loginDisplay}, loginHeight=${state.loginHeight}, signupHeight=${state.signupHeight}`);
 
-      // Action 3: Click switch button in Signup card: "Sign In to Account"
+      // Action 3: Click switch button in Signup card: "Login to Account"
       console.log('--- Action 3: Click Switch to Login Button inside Signup Card ---');
       await evalInPage(`document.querySelector("#signupPage .auth-switch-btn").click()`);
       await new Promise(r => setTimeout(r, 300));
@@ -339,14 +360,18 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
         state.homeVisible && !state.loginVisible && !state.signupVisible && state.bothNeverSimultaneouslyVisible,
         `homeVisible=${state.homeVisible}, loginH=${state.loginHeight}, signupH=${state.signupHeight}`);
 
-      // Action 5: Click Hero "Get Started" button
-      console.log('--- Action 5: Click Hero "Get Started" (Sign Up) Button ---');
-      await evalInPage(`document.querySelector(".hero-primary-btn").click()`);
+      // Action 5: Verify Signup entry flow via Login -> Create an Account (replaces removed .hero-primary-btn)
+      console.log('--- Action 5: Verify Public Signup Flow from Homepage Login ---');
+      await evalInPage(`document.querySelector(".public-nav .nav-login-btn[data-open-login]").click()`);
+      await new Promise(r => setTimeout(r, 150));
+      await evalInPage(`document.querySelector("#loginPage .auth-switch-btn[data-open-signup]").click()`);
       await new Promise(r => setTimeout(r, 200));
       state = await getAuthPageState();
-      logTest('Hero Get Started Click: Signup page visible, Login page hidden',
-        state.signupVisible && !state.loginVisible && state.loginHeight === 0 && state.bothNeverSimultaneouslyVisible,
-        `signupDisplay=${state.signupDisplay}, loginDisplay=${state.loginDisplay}`);
+      const signupRoles = await evalInPage(`Array.from(document.querySelectorAll("#signupPage [data-page-signup-role]")).map(el => el.getAttribute("data-page-signup-role"))`);
+      logTest('Signup Flow: Signup page visible, Login hidden, exposes Student and Faculty registration tabs only',
+        state.signupVisible && !state.loginVisible && state.loginHeight === 0 &&
+        JSON.stringify(signupRoles) === JSON.stringify(['student', 'faculty']),
+        `signupDisplay=${state.signupDisplay}, loginDisplay=${state.loginDisplay}, signupRoles=[${signupRoles}]`);
 
       // Action 6: Click Back to Home button from Signup card
       console.log('--- Action 6: Click Back to Home from Signup Card ---');
@@ -357,25 +382,112 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
         state.homeVisible && !state.loginVisible && !state.signupVisible && state.bothNeverSimultaneouslyVisible,
         `homeVisible=${state.homeVisible}, loginH=${state.loginHeight}, signupH=${state.signupHeight}`);
 
-      // Action 7: Click Hero "Student Login" button
-      console.log('--- Action 7: Click Hero "Student Login" Button ---');
-      await evalInPage(`document.querySelector(".hero-secondary-btn").click()`);
-      await new Promise(r => setTimeout(r, 200));
-      state = await getAuthPageState();
-      logTest('Hero Student Login Click: Login page visible, Signup page hidden',
-        state.loginVisible && !state.signupVisible && state.signupHeight === 0 && state.bothNeverSimultaneouslyVisible,
-        `loginDisplay=${state.loginDisplay}, signupDisplay=${state.signupDisplay}`);
+      // Action 7: Verify Quick Access service card destinations (replaces removed .hero-secondary-btn)
+      console.log('--- Action 7: Quick Access Service Cards Navigation ---');
+      const qaLoginCount = await evalInPage(`document.querySelectorAll("#quick-access a.quick-access-card[data-open-login]").length`);
+      let qaAllOpenLogin = qaLoginCount === 3;
+      for (let i = 0; i < qaLoginCount; i++) {
+        await evalInPage(`window.CampusSpherePublic.showHome()`);
+        await new Promise(r => setTimeout(r, 80));
+        await evalInPage(`document.querySelectorAll("#quick-access a.quick-access-card[data-open-login]")[${i}].click()`);
+        await new Promise(r => setTimeout(r, 150));
+        const qaState = await getAuthPageState();
+        const qaPath = await evalInPage(`window.location.pathname`);
+        if (qaPath !== '/' || !qaState.loginVisible || qaState.signupVisible || qaState.signupHeight !== 0) {
+          qaAllOpenLogin = false;
+        }
+      }
+      const qaResourcesHref = await evalInPage(`document.querySelector('#quick-access a.quick-access-card:not([data-open-login])')?.getAttribute('href') || ''`);
+      logTest('Quick Access Cards: 3 login cards open Login isolated on /, Resources links to courses.html',
+        qaAllOpenLogin && qaResourcesHref === 'courses.html',
+        `loginCards=${qaLoginCount}, allOpenLogin=${qaAllOpenLogin}, resourcesHref=${qaResourcesHref}`);
 
-      // Action 8: Test Header Sign Up button click
-      console.log('--- Action 8: Click Header Sign Up Button directly from Login view ---');
+      // Action 8: Verify Dedicated Portal Cards, Footer Portal Links, and Role Tabs
+      console.log('--- Action 8: Dedicated Portals, Footer Links & Login Role Tabs ---');
+      const domLoginRoles = await evalInPage(`Array.from(document.querySelectorAll("#loginPage .role-tabs .role-tab")).map(el => el.getAttribute("data-role"))`);
+      logTest('Login DOM contains exactly 3 role tabs: student, faculty, admin',
+        JSON.stringify(domLoginRoles) === JSON.stringify(['student', 'faculty', 'admin']),
+        `roles=[${domLoginRoles}]`);
+
+      async function checkPortalLinks(selector, label) {
+        const expected = [
+          { idx: 0, name: 'Student Portal', role: 'student' },
+          { idx: 1, name: 'Faculty Portal', role: 'faculty' },
+          { idx: 2, name: 'Admin Portal', role: 'admin' },
+          { idx: 3, name: 'Head Admin Portal', role: 'admin' }
+        ];
+        const results = [];
+        for (const item of expected) {
+          await evalInPage(`window.CampusSpherePublic.showHome()`);
+          await new Promise(r => setTimeout(r, 80));
+          await evalInPage(`document.querySelectorAll("${selector}")[${item.idx}].click()`);
+          await new Promise(r => setTimeout(r, 150));
+          const info = await evalInPage(`(() => {
+            const activeTab = document.querySelector('#loginPage .role-tab.active');
+            return {
+              path: window.location.pathname,
+              activeRole: activeTab ? activeTab.getAttribute('data-role') : null,
+              ariaSelected: activeTab ? activeTab.getAttribute('aria-selected') : null
+            };
+          })()`);
+          const ps = await getAuthPageState();
+          const ok = info.path === '/' && ps.loginVisible && !ps.signupVisible &&
+            info.activeRole === item.role && info.ariaSelected === 'true';
+          results.push({ ...item, ok, gotRole: info.activeRole, path: info.path });
+        }
+        const allOk = results.every(r => r.ok);
+        logTest(`${label}: Student/Faculty/Admin/Head Admin map to student/faculty/admin/admin`,
+          allOk,
+          results.map(r => `${r.name}=${r.gotRole}`).join(', '));
+      }
+
+      await checkPortalLinks('#about-campussphere .portals-grid a[data-portal-login]', 'Dedicated Portal Cards');
+      await checkPortalLinks('#public-footer a[data-portal-login]', 'Footer Portal Links');
+
       await evalInPage(`window.CampusSpherePublic.showHome()`);
       await new Promise(r => setTimeout(r, 100));
-      await evalInPage(`document.querySelector(".home-auth-btn.home-signup-btn").click()`);
-      await new Promise(r => setTimeout(r, 200));
-      state = await getAuthPageState();
-      logTest('Header Sign Up Click: Signup page visible, Login page hidden',
-        state.signupVisible && !state.loginVisible && state.loginHeight === 0 && state.bothNeverSimultaneouslyVisible,
-        `signupDisplay=${state.signupDisplay}, loginDisplay=${state.loginDisplay}`);
+      const footerResourcesHref = await evalInPage(`document.querySelector('#public-footer a[href="courses.html"]')?.getAttribute('href') || ''`);
+      const aboutReadMoreHref = await evalInPage(`document.querySelector('.about-lead-card a.home-auth-btn.home-login-btn')?.getAttribute('href') || ''`);
+      logTest('Footer Academic Resources points to courses.html and About Read More remains separate at about.html',
+        footerResourcesHref === 'courses.html' && aboutReadMoreHref === 'about.html',
+        `footerResources=${footerResourcesHref}, aboutReadMore=${aboutReadMoreHref}`);
+
+      // Action 8b: Desktop Inline Navigation & Tablet/Mobile Drawer + Escape Handling
+      console.log('--- Action 8b: Responsive Navigation & Escape Drawer Close ---');
+      await sendCommand('Emulation.setDeviceMetricsOverride', { width: 1280, height: 800, deviceScaleFactor: 1, mobile: false });
+      await new Promise(r => setTimeout(r, 150));
+      const desktopNav = await evalInPage(`(() => {
+        const links = document.getElementById('publicNavLinks');
+        const toggle = document.querySelector('.public-menu-toggle');
+        const linksCs = links ? getComputedStyle(links) : null;
+        const toggleCs = toggle ? getComputedStyle(toggle) : null;
+        return {
+          linksVisible: linksCs && linksCs.display !== 'none' && links.getBoundingClientRect().width > 0,
+          toggleHidden: toggleCs && toggleCs.display === 'none'
+        };
+      })()`);
+      logTest('Desktop (1280x800): inline navigation visible and menu toggle hidden',
+        desktopNav.linksVisible && desktopNav.toggleHidden,
+        JSON.stringify(desktopNav));
+
+      await sendCommand('Emulation.setDeviceMetricsOverride', { width: 820, height: 1180, deviceScaleFactor: 1, mobile: true });
+      await new Promise(r => setTimeout(r, 150));
+      await evalInPage(`document.querySelector('.public-menu-toggle').click()`);
+      await new Promise(r => setTimeout(r, 150));
+      const drawerOpened = await evalInPage(`(() => ({
+        isOpen: !!document.querySelector('.public-nav.is-open'),
+        ariaExpanded: document.querySelector('.public-menu-toggle')?.getAttribute('aria-expanded')
+      }))()`);
+      await sendCommand('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
+      await sendCommand('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27 });
+      await new Promise(r => setTimeout(r, 150));
+      const drawerClosed = await evalInPage(`(() => ({
+        isOpen: !!document.querySelector('.public-nav.is-open'),
+        ariaExpanded: document.querySelector('.public-menu-toggle')?.getAttribute('aria-expanded')
+      }))()`);
+      logTest('Tablet/Mobile Drawer (820x1180): opens on toggle click and closes on Escape',
+        drawerOpened.isOpen && drawerOpened.ariaExpanded === 'true' && !drawerClosed.isOpen && drawerClosed.ariaExpanded === 'false',
+        `opened=${drawerOpened.isOpen}, closed=${!drawerClosed.isOpen}`);
 
       // Action 9: Hash-based direct navigation
       console.log('--- Action 9: Hash-Based Routing Verification ---');

@@ -73,42 +73,126 @@ document.addEventListener("DOMContentLoaded", () => {
     }, duration);
   }
 
-  // Query syllabus availability and dynamic academic year from server
+  // Track verified availability per year so downloads cannot run while loading or on error
+  const EXPECTED_YEARS = [1, 2, 3];
+  const syllabusState = { 1: "loading", 2: "loading", 3: "loading" };
+
+  function setCardStatus(yr, state, message, title = "") {
+    const statusEl = document.getElementById("coursesStatusYear" + yr);
+    const btn = document.getElementById("coursesBtnYear" + yr);
+    syllabusState[yr] = state;
+
+    if (statusEl) {
+      statusEl.textContent = message;
+      statusEl.className = state === "available"
+        ? "courses-sem-status"
+        : "courses-sem-status " + state;
+    }
+
+    if (btn) {
+      btn.disabled = state !== "available";
+      if (title) {
+        btn.title = title;
+      } else {
+        btn.removeAttribute("title");
+      }
+    }
+  }
+
+  function setAllCardsError() {
+    EXPECTED_YEARS.forEach(yr => {
+      setCardStatus(yr, "error", "Unable to Load Syllabus Status", "Syllabus status could not be verified");
+    });
+  }
+
+  EXPECTED_YEARS.forEach(yr => {
+    setCardStatus(yr, "loading", "Loading syllabus status...", "Loading syllabus status...");
+  });
+
+  // Query syllabus availability from server
   const fetchHeaders = token ? { "Authorization": "Bearer " + token } : {};
   fetch("/api/syllabus", { headers: fetchHeaders })
-    .then(r => r.json())
+    .then(async r => {
+      if (!r.ok) {
+        throw new Error("SYLLABUS_HTTP_ERROR");
+      }
+      let data;
+      try {
+        data = await r.json();
+      } catch (_) {
+        throw new Error("SYLLABUS_INVALID_JSON");
+      }
+      return data;
+    })
     .then(data => {
-      if (data.success && Array.isArray(data.syllabi)) {
-        data.syllabi.forEach(item => {
-          const yr = item.yearLevel;
-          const statusEl = document.getElementById("coursesStatusYear" + yr);
-          const btn = document.getElementById("coursesBtnYear" + yr);
-          const card = document.querySelector(`.syllabus-card[data-year-level="${yr}"]`);
-          if (card && item.academicYear) {
-            const semTag = card.querySelector(".semester-tag");
-            if (semTag) {
-              const semLabel = item.semesterLabel || (yr === 1 ? "Semester I & II" : (yr === 2 ? "Semester III & IV" : "Semester V & VI"));
-              semTag.textContent = `${semLabel} • Academic Year: ${item.academicYear}`;
-            }
+      if (!data || typeof data !== "object" || data.success !== true || !Array.isArray(data.syllabi)) {
+        throw new Error("SYLLABUS_INVALID_PAYLOAD");
+      }
+
+      const byYear = new Map();
+      const invalidYears = new Set();
+      data.syllabi.forEach(item => {
+        if (!item || typeof item !== "object" || !EXPECTED_YEARS.includes(item.yearLevel)) {
+          return;
+        }
+        if (typeof item.isUploaded !== "boolean" || byYear.has(item.yearLevel)) {
+          invalidYears.add(item.yearLevel);
+          return;
+        }
+        byYear.set(item.yearLevel, item);
+      });
+
+      let hasMissingOrInvalid = false;
+      EXPECTED_YEARS.forEach(yr => {
+        const item = invalidYears.has(yr) ? null : byYear.get(yr);
+        if (!item) {
+          hasMissingOrInvalid = true;
+          setCardStatus(yr, "error", "Unable to Load Syllabus Status", "Syllabus status could not be verified");
+          return;
+        }
+
+        const statusEl = document.getElementById("coursesStatusYear" + yr);
+        const btn = document.getElementById("coursesBtnYear" + yr);
+        if (statusEl && btn) {
+          if (item.isUploaded) {
+            const sizeLabel = (typeof item.formattedSize === "string" && item.formattedSize.trim())
+              ? item.formattedSize.trim()
+              : "PDF";
+            syllabusState[yr] = "available";
+            statusEl.textContent = "✓ Available (" + sizeLabel + ")";
+            statusEl.className = "courses-sem-status";
+            btn.disabled = false;
+            btn.removeAttribute("title");
+          } else {
+            syllabusState[yr] = "pending";
+            statusEl.innerHTML = (window.renderIcon ? renderIcon("hourglass", { size: 16, className: "cs-icon-inline" }) : "") + " Pending Upload";
+            statusEl.className = "courses-sem-status pending";
+            btn.disabled = true;
+            btn.title = "Syllabus not yet published by department";
           }
-          if (statusEl && btn) {
-            if (item.isUploaded) {
-              statusEl.textContent = "✓ Available (" + (item.formattedSize || "PDF") + ")";
-              statusEl.className = "courses-sem-status";
-              btn.disabled = false;
-            } else {
-              statusEl.innerHTML = (window.renderIcon ? renderIcon("hourglass", { size: 16, className: "cs-icon-inline" }) : "") + " Pending Upload";
-              statusEl.className = "courses-sem-status pending";
-              btn.disabled = true;
-              btn.title = "Syllabus not yet published by department";
-            }
-          }
-        });
+        }
+      });
+
+      if (hasMissingOrInvalid) {
+        showCoursesToast("Unable to verify all syllabus statuses. Please refresh and try again.", false, 4500);
       }
     })
-    .catch(() => {});
+    .catch(() => {
+      setAllCardsError();
+      showCoursesToast("Unable to load syllabus status right now. Please refresh and try again.", false, 4500);
+    });
 
   async function handleCoursesPageDownload(yearLevel, title) {
+    if (!EXPECTED_YEARS.includes(yearLevel) || syllabusState[yearLevel] !== "available") {
+      const msg = syllabusState[yearLevel] === "loading"
+        ? "Syllabus status is still loading. Please wait a moment."
+        : syllabusState[yearLevel] === "pending"
+          ? "Syllabus not yet published by department."
+          : "Unable to verify syllabus availability right now. Please refresh and try again.";
+      showCoursesToast(msg, false, 4000);
+      return;
+    }
+
     const currentToken = sessionStorage.getItem("portalAuthToken") || "";
     if (!currentToken) {
       showCoursesToast('<span>Please <a href="index.html#login" style="color:#60a5fa; text-decoration:underline; font-weight:700;">Login</a> to download official syllabus PDFs.</span>', true, 4500);

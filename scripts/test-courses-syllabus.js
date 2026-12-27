@@ -132,6 +132,7 @@ async function main() {
 
   const User = require("../models/User");
   const Syllabus = require("../models/Syllabus");
+  const AcademicYear = require("../models/AcademicYear");
 
   // Start isolated test server (zero .env DB / zero repo uploads mutation)
   process.env.PORT = String(TEST_PORT);
@@ -143,6 +144,7 @@ async function main() {
   console.log(`✓ Test server running at ${BASE_URL}\n`);
 
   await Syllabus.init();
+  await AcademicYear.init();
 
   // Create test accounts: Admin, Student, Faculty
   const timestamp = Date.now();
@@ -207,12 +209,25 @@ async function main() {
   );
 
   // -------------------------------------------------------------
-  // TEST SECTION 1: Unauthenticated Endpoint Security (401)
+  // TEST SECTION 1: Public Listing & Protected Endpoint Security
   // -------------------------------------------------------------
-  console.log("\n--- SECTION 1: Unauthenticated Endpoint Security ---");
+  console.log("\n--- SECTION 1: Public Listing & Protected Endpoint Security ---");
+  // GET /api/syllabus is intentionally public so visitors on courses.html can view availability
+  // and dynamic academic-year labels without authentication; no fabricated years when unconfigured.
   const unauthGetList = await request("GET", "/api/syllabus");
-  assert(unauthGetList.status === 401, "Unauthenticated GET /api/syllabus returns 401");
+  assert(
+    unauthGetList.status === 200 && unauthGetList.body?.success && Array.isArray(unauthGetList.body?.syllabi),
+    "Unauthenticated GET /api/syllabus returns 200 with public syllabus metadata"
+  );
+  assert(
+    unauthGetList.body?.syllabi?.length === 3 &&
+    !unauthGetList.body?.activeAcademicYear &&
+    unauthGetList.body?.selectedAcademicYear === "" &&
+    unauthGetList.body?.syllabi?.every(item => item.academicYear === "" && item.isUploaded === false),
+    "Unconfigured AcademicYear returns honest empty year state without hardcoded defaults"
+  );
 
+  // Protected operations must remain strictly authenticated (401)
   const unauthGetSingle = await request("GET", "/api/syllabus/1");
   assert(unauthGetSingle.status === 401, "Unauthenticated GET /api/syllabus/1 returns 401");
 
@@ -222,8 +237,48 @@ async function main() {
   const unauthUpload = await request("POST", "/api/syllabus");
   assert(unauthUpload.status === 401, "Unauthenticated POST /api/syllabus returns 401");
 
+  const unauthReplace = await request("PUT", "/api/syllabus/1");
+  assert(unauthReplace.status === 401, "Unauthenticated PUT /api/syllabus/1 returns 401");
+
   const unauthDelete = await request("DELETE", "/api/syllabus/1");
   assert(unauthDelete.status === 401, "Unauthenticated DELETE /api/syllabus/1 returns 401");
+
+  // Upload fails closed with 400 ACADEMIC_YEAR_REQUIRED when no AcademicYear is configured
+  const noYearPayload = createMultipartPayload({ yearLevel: "1" }, { filename: "no_year.pdf", buffer: validPdfBuffer });
+  const noYearUpload = await request("POST", "/api/syllabus", noYearPayload.body, adminToken, noYearPayload.headers);
+  assert(
+    noYearUpload.status === 400 && noYearUpload.body?.code === "ACADEMIC_YEAR_REQUIRED",
+    "Admin upload without configured AcademicYear fails closed with 400 ACADEMIC_YEAR_REQUIRED"
+  );
+  assert((await Syllabus.countDocuments({})) === 0, "Failed upload without AcademicYear leaves zero Syllabus records");
+
+  // Seed dynamic synthetic AcademicYear records (no hardcoded institutional year defaults)
+  const activeYearCode = "2090-91";
+  const altYearCode = "2091-92";
+  const archivedYearCode = "2089-90";
+  await AcademicYear.create([
+    {
+      yearCode: archivedYearCode,
+      title: "Synthetic Archived Year",
+      startDate: new Date("2089-06-01T00:00:00.000Z"),
+      endDate: new Date("2090-05-31T00:00:00.000Z"),
+      status: "archived"
+    },
+    {
+      yearCode: activeYearCode,
+      title: "Synthetic Active Year",
+      startDate: new Date("2090-06-01T00:00:00.000Z"),
+      endDate: new Date("2091-05-31T00:00:00.000Z"),
+      status: "active"
+    },
+    {
+      yearCode: altYearCode,
+      title: "Synthetic Alternate Year",
+      startDate: new Date("2091-06-01T00:00:00.000Z"),
+      endDate: new Date("2092-05-31T00:00:00.000Z"),
+      status: "upcoming"
+    }
+  ]);
 
   // -------------------------------------------------------------
   // TEST SECTION 2: Role-Based Access Control (RBAC)
@@ -264,22 +319,40 @@ async function main() {
   assert(facultyGet.status === 200, "Faculty can read GET /api/syllabus");
 
   // -------------------------------------------------------------
-  // TEST SECTION 3: Academic Structure Mapping
+  // TEST SECTION 3: Dynamic Academic Structure & Filtering
   // -------------------------------------------------------------
-  console.log("\n--- SECTION 3: Academic Structure Mapping ---");
+  console.log("\n--- SECTION 3: Dynamic Academic Structure & Filtering ---");
   const yearsData = studentGet.body.syllabi;
   const yr1 = yearsData.find(y => y.yearLevel === 1);
   const yr2 = yearsData.find(y => y.yearLevel === 2);
   const yr3 = yearsData.find(y => y.yearLevel === 3);
 
-  assert(yr1 && yr1.yearTitle === "First Year BCA" && yr1.academicYear === "2025–26", "Year 1 maps to First Year BCA (2025–26, Semester I & II)");
-  assert(yr2 && yr2.yearTitle === "Second Year BCA" && yr2.academicYear === "2026–27", "Year 2 maps to Second Year BCA (2026–27, Semester III & IV)");
-  assert(yr3 && yr3.yearTitle === "Third Year BCA" && yr3.academicYear === "2027–28", "Year 3 maps to Third Year BCA (2027–28, Semester V & VI)");
+  assert(
+    studentGet.body.activeAcademicYear === activeYearCode && studentGet.body.selectedAcademicYear === activeYearCode,
+    `GET /api/syllabus resolves dynamically to active AcademicYear (${activeYearCode})`
+  );
+  assert(yr1 && yr1.yearTitle === "First Year BCA" && yr1.academicYear === activeYearCode, "Year 1 maps to First Year BCA using active dynamic academic year");
+  assert(yr2 && yr2.yearTitle === "Second Year BCA" && yr2.academicYear === activeYearCode, "Year 2 maps to Second Year BCA using active dynamic academic year");
+  assert(yr3 && yr3.yearTitle === "Third Year BCA" && yr3.academicYear === activeYearCode, "Year 3 maps to Third Year BCA using active dynamic academic year");
+
+  const altGet = await request("GET", `/api/syllabus?academicYear=${encodeURIComponent(altYearCode)}`);
+  assert(altGet.status === 200 && altGet.body?.selectedAcademicYear === altYearCode, "GET /api/syllabus?academicYear=... selects requested dynamic year");
+
+  const emptyYearGet = await request("GET", "/api/syllabus?academicYear=");
+  assert(emptyYearGet.status === 400 && emptyYearGet.body?.code === "ACADEMIC_YEAR_REQUIRED", "Empty academicYear query parameter rejected with 400");
+
+  const unknownYearGet = await request("GET", "/api/syllabus?academicYear=unconfigured-9999");
+  assert(unknownYearGet.status === 400 && unknownYearGet.body?.code === "INVALID_ACADEMIC_YEAR", "Unconfigured academicYear query parameter rejected with 400");
 
   // Rejection of invalid year level (e.g. year 7 or 0)
   const invalidSemPayload = createMultipartPayload({ yearLevel: "7" }, { filename: "test.pdf", buffer: validPdfBuffer });
   const invalidSemUpload = await request("POST", "/api/syllabus", invalidSemPayload.body, adminToken, invalidSemPayload.headers);
   assert(invalidSemUpload.status === 400, "Invalid year upload rejected with 400 Bad Request");
+
+  // Missing file upload rejected with 400
+  const missingFilePayload = createMultipartPayload({ yearLevel: "1" }, null);
+  const missingFileUpload = await request("POST", "/api/syllabus", missingFilePayload.body, adminToken, missingFilePayload.headers);
+  assert(missingFileUpload.status === 400, "Upload missing PDF file rejected with 400 Bad Request");
 
   // -------------------------------------------------------------
   // TEST SECTION 4: File Type and Magic Bytes Security
@@ -313,23 +386,38 @@ async function main() {
   // TEST SECTION 5: Admin Upload, Replace, View, Download, Delete
   // -------------------------------------------------------------
   console.log("\n--- SECTION 5: Admin Full Lifecycle ---");
-  // 5a. Admin Upload Valid PDF for First Year BCA (Year 1)
+  // 5a. Admin Upload Valid PDF for First Year BCA (Year 1) in active dynamic year
   const validPayload = createMultipartPayload({ yearLevel: "1" }, { filename: "First_Year_BCA_Official_Syllabus.pdf", buffer: validPdfBuffer });
   const uploadRes = await request("POST", "/api/syllabus", validPayload.body, adminToken, validPayload.headers);
   assert(uploadRes.status === 200 && uploadRes.body?.success, "Admin uploads genuine PDF for First Year BCA successfully (200)");
   assert(uploadRes.body.syllabus?.originalFilename === "First_Year_BCA_Official_Syllabus.pdf", "Original filename preserved in response");
   assert(uploadRes.body.syllabus?.yearLevel === 1, "Correct yearLevel 1 in response");
-  assert(uploadRes.body.syllabus?.academicYear === "2025–26", "Correct academicYear 2025–26 in response");
+  assert(uploadRes.body.syllabus?.academicYear === activeYearCode, `Correct dynamic academicYear ${activeYearCode} in response`);
 
   // Verify DB record
-  const dbDoc = await Syllabus.findOne({ yearLevel: 1 });
-  assert(dbDoc !== null, "MongoDB record created for First Year BCA");
-  assert(dbDoc.storedFilename.endsWith(".pdf"), "Server-controlled storedFilename generated");
-  assert(fs.existsSync(dbDoc.storagePath), "Physical file exists on disk in uploads/syllabi directory");
+  const dbDoc = await Syllabus.findOne({ yearLevel: 1, academicYear: activeYearCode });
+  assert(dbDoc !== null, "MongoDB record created for First Year BCA in active dynamic year");
+  assert(dbDoc && dbDoc.storedFilename.endsWith(".pdf"), "Server-controlled storedFilename generated");
+  assert(dbDoc && fs.existsSync(dbDoc.storagePath), "Physical file exists on disk in uploads/syllabi directory");
 
   // Verify no binary is stored in MongoDB
-  const rawDoc = await Syllabus.findOne({ yearLevel: 1 }).lean();
-  assert(rawDoc.storagePath && !rawDoc.fileBuffer && !rawDoc.data && !rawDoc.buffer, "MongoDB stores file metadata only, no binary blobs");
+  const rawDoc = await Syllabus.findOne({ yearLevel: 1, academicYear: activeYearCode }).lean();
+  assert(rawDoc && rawDoc.storagePath && !rawDoc.fileBuffer && !rawDoc.data && !rawDoc.buffer, "MongoDB stores file metadata only, no binary blobs");
+
+  // 5a-2. Cross-year isolation & archived year read-only guard
+  const altYearPayload = createMultipartPayload({ yearLevel: "1", academicYear: altYearCode }, { filename: "Year1_Alt_Syllabus.pdf", buffer: validPdfBuffer });
+  const altUploadRes = await request("POST", "/api/syllabus", altYearPayload.body, adminToken, altYearPayload.headers);
+  assert(altUploadRes.status === 200 && altUploadRes.body?.syllabus?.academicYear === altYearCode, "Admin uploads separate syllabus PDF scoped to alternate dynamic year");
+  const altSingleGet = await request("GET", `/api/syllabus/1?academicYear=${encodeURIComponent(altYearCode)}`, null, studentToken);
+  assert(altSingleGet.status === 200 && altSingleGet.body?.syllabus?.originalFilename === "Year1_Alt_Syllabus.pdf", "Alternate year query returns only alternate year record");
+  const activeSingleGet = await request("GET", `/api/syllabus/1?academicYear=${encodeURIComponent(activeYearCode)}`, null, studentToken);
+  assert(activeSingleGet.status === 200 && activeSingleGet.body?.syllabus?.originalFilename === "First_Year_BCA_Official_Syllabus.pdf", "Active year query remains isolated from alternate year record");
+
+  const archivedUploadPayload = createMultipartPayload({ yearLevel: "1", academicYear: archivedYearCode }, { filename: "Archived_Attempt.pdf", buffer: validPdfBuffer });
+  const archivedUpload = await request("POST", "/api/syllabus", archivedUploadPayload.body, adminToken, archivedUploadPayload.headers);
+  assert(archivedUpload.status === 409 && archivedUpload.body?.code === "ARCHIVED_ACADEMIC_YEAR", "Upload to archived academic year is rejected with 409 ARCHIVED_ACADEMIC_YEAR");
+  const archivedDelete = await request("DELETE", `/api/syllabus/1?academicYear=${encodeURIComponent(archivedYearCode)}`, null, adminToken);
+  assert(archivedDelete.status === 409 && archivedDelete.body?.code === "ARCHIVED_ACADEMIC_YEAR", "Delete in archived academic year is rejected with 409 ARCHIVED_ACADEMIC_YEAR");
 
   // 5b. Authenticated Download by Student
   const studentDownload = await request("GET", "/api/syllabus/1/download", null, studentToken);
@@ -347,7 +435,7 @@ async function main() {
   const queryTokenDownload = await request("GET", `/api/syllabus/1/download?token=${encodeURIComponent(studentToken)}`);
   assert(queryTokenDownload.status === 401, "Direct link with ?token=... is rejected with 401 Unauthorized");
 
-  // 5e. Admin Replace Syllabus PDF
+  // 5e. Admin Replace Syllabus PDF (active year only; alternate year untouched)
   const replacePdfBuffer = Buffer.from(
     "%PDF-1.4\n% Replacement PDF\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n" +
     "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n" +
@@ -361,12 +449,14 @@ async function main() {
   assert(replaceRes.status === 200 && replaceRes.body?.success, "Admin replaces First Year BCA syllabus successfully (200)");
   assert(replaceRes.body.syllabus?.originalFilename === "First_Year_BCA_Revised_v2.pdf", "Updated originalFilename saved");
 
-  // Verify only 1 record exists in DB for yearLevel 1
-  const countYear1 = await Syllabus.countDocuments({ yearLevel: 1 });
-  assert(countYear1 === 1, "Exactly one database record exists for First Year BCA after replacement");
+  // Verify only 1 record exists in DB for yearLevel 1 within activeYearCode
+  const countYear1 = await Syllabus.countDocuments({ yearLevel: 1, academicYear: activeYearCode });
+  assert(countYear1 === 1, "Exactly one database record exists for First Year BCA in active year after replacement");
+  const altStillExists = await Syllabus.findOne({ yearLevel: 1, academicYear: altYearCode });
+  assert(altStillExists && altStillExists.originalFilename === "Year1_Alt_Syllabus.pdf", "Alternate year syllabus remains untouched after active year replacement");
 
   // Verify old physical file was unlinked and new file exists
-  const updatedDoc = await Syllabus.findOne({ yearLevel: 1 });
+  const updatedDoc = await Syllabus.findOne({ yearLevel: 1, academicYear: activeYearCode });
   assert(updatedDoc.storagePath !== oldStoragePath, "New server-controlled file path assigned");
   assert(fs.existsSync(updatedDoc.storagePath), "New replacement file exists on disk");
   assert(!fs.existsSync(oldStoragePath), "Old physical file was cleanly unlinked from disk");
@@ -375,14 +465,17 @@ async function main() {
   const uploadsDirectReq = await request("GET", "/uploads/syllabi/first-year/" + path.basename(updatedDoc.storagePath));
   assert(uploadsDirectReq.status === 403, "Direct unauthenticated access to /uploads is blocked with 403 Forbidden");
 
-  // 5g. Admin Delete Syllabus PDF
+  // 5g. Admin Delete Syllabus PDF (active year + alternate year cleanup)
   const deleteRes = await request("DELETE", "/api/syllabus/1", null, adminToken);
   assert(deleteRes.status === 200 && deleteRes.body?.success, "Admin deletes First Year BCA syllabus successfully (200)");
 
   // Verify DB record and file are removed
-  const deletedDoc = await Syllabus.findOne({ yearLevel: 1 });
+  const deletedDoc = await Syllabus.findOne({ yearLevel: 1, academicYear: activeYearCode });
   assert(deletedDoc === null, "MongoDB record for First Year BCA deleted");
   assert(!fs.existsSync(updatedDoc.storagePath), "Physical file deleted from disk on syllabus removal");
+
+  const altDeleteRes = await request("DELETE", `/api/syllabus/1?academicYear=${encodeURIComponent(altYearCode)}`, null, adminToken);
+  assert(altDeleteRes.status === 200 && altDeleteRes.body?.success, "Admin deletes alternate year syllabus record cleanly (200)");
 
   // -------------------------------------------------------------
   // TEST SECTION 6: UI Files & Responsiveness Verification
@@ -397,9 +490,16 @@ async function main() {
   assert(coursesHtml.includes("coursesAdminBanner"), "courses.html contains admin banner element");
   assert(!coursesHtml.includes("_Syllabus.txt"), "courses.html dummy text download completely removed");
 
-  const adminHtml = fs.readFileSync(path.join(__dirname, "../admin-courses-syllabus.html"), "utf8");
+  const adminHtml = fs.existsSync(path.join(__dirname, "../public/admin-courses-syllabus.html"))
+    ? fs.readFileSync(path.join(__dirname, "../public/admin-courses-syllabus.html"), "utf8")
+    : fs.readFileSync(path.join(__dirname, "../admin-courses-syllabus.html"), "utf8");
   assert(adminHtml.includes("Courses &amp; Syllabus Management") || adminHtml.includes("COURSES &amp; SYLLABUS MANAGEMENT"), "admin-courses-syllabus.html header title verified");
-  assert(adminHtml.includes("openSyllabusUploadModal"), "admin-courses-syllabus.html references openSyllabusUploadModal");
+  const adminJs = fs.readFileSync(path.join(__dirname, "../public/js/admin-courses-syllabus.js"), "utf8");
+  assert(
+    adminHtml.includes("openSyllabusUploadModal") ||
+    (adminHtml.includes("/js/admin-courses-syllabus.js") && adminJs.includes("openSyllabusUploadModal")),
+    "admin-courses-syllabus.html loads external script wiring openSyllabusUploadModal"
+  );
   assert(adminHtml.includes("adminAuthGate"), "admin-courses-syllabus.html contains admin authentication gate");
 
   const scriptJs = fs.existsSync(path.join(__dirname, "../public/script.js")) ? fs.readFileSync(path.join(__dirname, "../public/script.js"), "utf8") : fs.readFileSync(path.join(__dirname, "../script.js"), "utf8");
@@ -424,6 +524,7 @@ async function main() {
   console.log("\n--- SECTION 7: Cleanup Test Artifacts ---");
   await User.deleteMany({ username: { $in: [adminUsername, studentUsername, facultyUsername] } });
   await Syllabus.deleteMany({ $or: [{ yearLevel: { $in: [1, 2, 3] } }, { semester: { $in: [1, 2, 3, 4, 5, 6] } }] });
+  await AcademicYear.deleteMany({ yearCode: { $in: [activeYearCode, altYearCode, archivedYearCode] } });
   console.log("✓ Cleaned up test database accounts and records");
 }
 

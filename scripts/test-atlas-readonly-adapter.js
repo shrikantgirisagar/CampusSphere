@@ -1131,7 +1131,7 @@ async function main() {
       const scrubbed = createScrubbedMongoError({
         code: 50,
         codeName: "MaxTimeMSExpired",
-        message: "Failed against mongodb+srv://admin:TopSecret@cluster.mongodb.net/db for user@campus.edu"
+        message: "Failed against mongodb+srv://test_admin:TopSecret@cluster.mongodb.net/db for user@campus.edu"
       });
       assert.strictEqual(scrubbed.code, 50);
       assert.strictEqual(scrubbed.codeName, "MaxTimeMSExpired");
