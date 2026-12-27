@@ -10111,7 +10111,7 @@ body.courses-page-body {
   color: #0A2540;
   font-family: var(--font-reading);
   font-size: 18px;
-  font-weight: 500;
+  font-weight: 700;
   letter-spacing: -0.015em;
   line-height: 1.3;
 }
@@ -10232,7 +10232,7 @@ body.courses-page-body {
   color: #0A2540;
   font-family: var(--font-reading);
   font-size: 17px;
-  font-weight: 500;
+  font-weight: 700;
   letter-spacing: -0.015em;
   line-height: 1.3;
 }
@@ -10312,7 +10312,7 @@ body.courses-page-body {
   color: #0A2540;
   font-family: var(--font-ui);
   font-size: clamp(20px, 2.5vw, 26px);
-  font-weight: 600;
+  font-weight: 700;
   letter-spacing: -0.02em;
   line-height: 1.25;
 }
@@ -10521,7 +10521,7 @@ body.courses-page-body {
   color: #0A2540;
   font-family: var(--font-reading);
   font-size: 17px;
-  font-weight: 500;
+  font-weight: 700;
   letter-spacing: -0.015em;
   line-height: 1.3;
 }
@@ -12062,7 +12062,7 @@ p {
   font-family: var(--font-reading);
   font-size: 24px;
   color: #0f172a;
-  font-weight: 500;
+  font-weight: 700;
   margin: 0 0 16px;
 }
 
@@ -12090,7 +12090,7 @@ p {
 .about-stat-number {
   font-family: var(--font-ui);
   font-size: 30px;
-  font-weight: 600;
+  font-weight: 700;
   font-variant-numeric: tabular-nums;
   color: #2563eb;
   line-height: 1.2;
@@ -12248,7 +12248,7 @@ p {
 .about-dev-copy h3 {
   font-family: var(--font-heading);
   font-size: 26px;
-  font-weight: 600;
+  font-weight: 700;
   margin: 0 0 6px;
   color: #ffffff;
 }
@@ -12314,7 +12314,7 @@ p {
 .about-cta-card h3 {
   font-family: var(--font-reading);
   font-size: 24px;
-  font-weight: 500;
+  font-weight: 700;
   color: #1e3a8a;
   margin: 0 0 10px;
 }
@@ -12458,6 +12458,10 @@ p {
   margin: 0 0 16px;
 }
 
+.about-headline-lead strong {
+  font-weight: 700;
+}
+
 .about-headline-lead span {
   background: linear-gradient(135deg, #102A56 0%, #2563EB 55%, #3B82F6 100%);
   -webkit-background-clip: text;
@@ -12521,7 +12525,7 @@ p {
 .about-module-card h3 {
   font-family: var(--font-reading);
   font-size: 20px;
-  font-weight: 500;
+  font-weight: 700;
   color: #0f172a;
   margin: 0;
 }
@@ -12586,7 +12590,7 @@ p {
 .about-statement-card h3 {
   font-family: var(--font-reading);
   font-size: 22px;
-  font-weight: 500;
+  font-weight: 700;
   color: #0f172a;
   margin: 0 0 14px;
   display: flex;
@@ -12617,7 +12621,7 @@ p {
 .about-benefits-card h3 {
   font-family: var(--font-reading);
   font-size: 24px;
-  font-weight: 500;
+  font-weight: 700;
   color: #0f172a;
   margin: 0 0 20px;
   display: flex;
@@ -17914,7 +17918,7 @@ h5 .cs-icon,
 #publicHome #students-faculty-count .hero-stat-card .student-stat-label {
   font-family: "DM Sans", sans-serif;
   font-size: 13px;
-  font-weight: 500;
+  font-weight: 700;
   line-height: 1.35;
   color: #475569;
   margin: 0;
