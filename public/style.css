@@ -1,7 +1,7 @@
 /* =========================================================
    CAMPUSSPHERE
    style.css — Premium Blue SaaS Design System
-   Typography: Playfair Display • Ga Maamli • Cookie • Inter
+   Typography: Playfair Display • Aclonica • Cookie • Inter
    ========================================================= */
 
 :root {
@@ -136,20 +136,20 @@
 
   /* =========================================================
      PREMIUM TYPOGRAPHY SYSTEM
-     Playfair Display • Ga Maamli • Cookie • Inter
+     Playfair Display • Aclonica • Cookie • Inter
      ========================================================= */
-  --font-title-display: "Ga Maamli", "Playfair Display", Georgia, serif;
+  --font-title-display: "Aclonica", "Playfair Display", Georgia, serif;
   --font-subtitle-script: "Cookie", Georgia, cursive;
-  --font-brand: "Ga Maamli", "Playfair Display", Georgia, serif;
+  --font-brand: "Aclonica", "Playfair Display", Georgia, serif;
   --font-heading: "Playfair Display", Georgia, "Times New Roman", serif;
-  --font-ui: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-reading: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-ui: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-reading: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 
   /* Standardized Three-Font Hierarchy Tokens */
-  --font-college-heading: "Passion One", sans-serif;
+  --font-college-heading: "Carter One", Georgia, serif;
   --font-card-heading: "Manrope", sans-serif;
   --font-card-body: "DM Sans", sans-serif;
-  --font-campussphere-heading: "Aclonica", sans-serif;
+  --font-campussphere-heading: "Aclonica", "Playfair Display", Georgia, serif;
 
   --font-weight-regular: 400;
   --font-weight-medium: 500;
@@ -329,7 +329,7 @@ select {
    2. DM Sans (400/500/600): Navigation, controls, body content, forms, tables, reading
    ========================================================================== */
 
-/* 1. CampusSphere Display Title (Ga Maamli) & Brand Marks */
+/* 1. CampusSphere Display Title (Aclonica) & Brand Marks */
 .side-brand b,
 .auth-brand-title,
 .showcase-brand-header h1,
@@ -8738,13 +8738,14 @@ body.courses-page-body {
 .institution-college-name,
 .institution-copy strong {
   display: block;
-  font-family: var(--cs-font-heading);
-  font-size: clamp(14px, 1.25vw, 17px);
-  font-weight: 700;
-  letter-spacing: -0.01em;
+  font-family: var(--font-college-heading);
+  font-size: clamp(8.5px, 2.7vw, 17px);
+  font-weight: 400;
+  letter-spacing: -0.015em;
   color: var(--cs-navy, #0A2540) !important;
   text-transform: uppercase;
   line-height: 1.25;
+  white-space: nowrap;
 }
 
 .institution-portal-identity {
@@ -9556,7 +9557,7 @@ body.courses-page-body {
   }
 
   #publicHome .home-hero .home-hero-subtitle {
-    font-size: clamp(16.5px, 1.65vw, 19.5px);
+    font-size: clamp(25px, 2.5vw, 31px);
   }
 
   #publicHome .home-hero .hero-visual-stage {
@@ -9592,7 +9593,7 @@ body.courses-page-body {
   }
 
   #publicHome .home-hero .home-hero-subtitle {
-    font-size: clamp(16px, 1.75vw, 18.5px);
+    font-size: clamp(24px, 2.6vw, 29px);
   }
 
   #publicHome .home-hero .home-hero-description {
@@ -9669,7 +9670,7 @@ body.courses-page-body {
   }
 
   #publicHome .home-hero .home-hero-subtitle {
-    font-size: clamp(16px, 2.8vw, 19px);
+    font-size: clamp(24px, 4vw, 30px);
   }
 
   .home-hero-description {
@@ -11051,12 +11052,15 @@ body.courses-page-body {
 }
 
 @media (max-width: 900px) {
-  .institution-brand {
-    max-width: 100%;
+  .institution-header-inner:has(.institution-actions) {
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
   }
 
+  .institution-brand,
   .institution-header-inner:has(.institution-actions) .institution-brand {
-    max-width: calc(100% - 300px);
+    max-width: 100%;
   }
 
   .home-auth-btn {
@@ -11638,7 +11642,7 @@ body.courses-page-body {
   }
 
   .institution-header-inner:has(.institution-actions) .institution-brand {
-    max-width: calc(100% - 210px);
+    max-width: 100%;
   }
 
   .institution-brand-logo {
@@ -11649,8 +11653,9 @@ body.courses-page-body {
 
   .institution-college-name,
   .institution-copy strong {
-    font-size: clamp(13px, 2.7vw, 16.5px);
+    font-size: clamp(8.5px, 2.7vw, 16.5px);
     word-spacing: normal;
+    white-space: nowrap;
   }
 
   .institution-portal-identity {
@@ -11771,7 +11776,7 @@ body.courses-page-body {
 
 @media (max-width: 600px) {
   .institution-header-inner {
-    width: calc(100% - 20px);
+    width: calc(100% - 16px);
     flex-direction: column;
     justify-content: center;
     align-items: center;
@@ -11783,26 +11788,27 @@ body.courses-page-body {
   .institution-brand,
   .institution-header-inner:has(.institution-actions) .institution-brand {
     max-width: 100%;
-    gap: clamp(7px, 2.2vw, 10px);
+    gap: clamp(6px, 1.8vw, 10px);
     margin: 0 auto;
     text-align: left;
   }
 
   .institution-brand-logo {
-    width: clamp(32px, 9.5vw, 40px);
-    height: clamp(32px, 9.5vw, 40px);
+    width: clamp(28px, 8vw, 38px);
+    height: clamp(28px, 8vw, 38px);
   }
 
   .institution-college-name,
   .institution-copy strong {
     max-width: 100%;
-    font-size: clamp(11.5px, 3.95vw, 16.5px);
+    font-size: clamp(8.5px, 2.7vw, 16.5px);
     line-height: 1.2;
-    letter-spacing: -0.01em;
+    letter-spacing: -0.02em;
     word-spacing: normal;
     text-align: left;
-    text-wrap: balance;
-    overflow-wrap: break-word;
+    white-space: nowrap;
+    text-wrap: nowrap;
+    overflow-wrap: normal;
   }
 
   .institution-actions {
@@ -17528,16 +17534,17 @@ h5 .cs-icon,
 
 /* ============================================================================
    GLOBAL TYPOGRAPHY STANDARDIZATION & THREE-FONT HIERARCHY
-   A. College Name in Shared Header  -> Passion One (--font-college-heading)
+   A. College Name in Shared Header  -> Carter One  (--font-college-heading)
    B. All Card Body Headings         -> Manrope     (--font-card-heading)
    C. All Card Body Text             -> DM Sans     (--font-card-body)
    Typography-only rules: zero changes to sizes, weights, colors, or layout.
    ============================================================================ */
 
-/* A. College Name in Shared Header — Passion One */
+/* A. College Name in Shared Header — Carter One */
 .institution-college-name,
 .institution-copy strong {
   font-family: var(--font-college-heading);
+  font-weight: 400;
 }
 
 /* B. All Card Body Headings — Manrope */
@@ -17716,12 +17723,15 @@ h5 .cs-icon,
   font-family: var(--font-card-body);
 }
 
-/* CampusSphere Heading (Homepage, About Page & All Portals' Navigation Bar) — Aclonica */
+/* CampusSphere Brand Title (Homepage, About, Auth, Mockup & All Portals' Sidebar) — Aclonica */
 .hero-title,
 .side-brand b,
+.auth-brand-title,
+.showcase-brand-header h1,
 .about-hero-banner h1 .brand-campus,
 .about-hero-banner h1 .brand-sphere {
   font-family: var(--font-campussphere-heading) !important;
+  font-weight: 400 !important;
 }
 
 /* ============================================================================
@@ -17998,11 +18008,11 @@ h5 .cs-icon,
 /* Stage 1: Scoped Sora + DM Sans typography & HTML/CSS/SVG laptop mockup (#publicHome only) */
 #publicHome {
   --font-heading: "Sora", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-title-display: "Sora", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-campussphere-heading: "Sora", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-college-heading: "Sora", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-title-display: "Aclonica", "Playfair Display", Georgia, serif;
+  --font-campussphere-heading: "Aclonica", "Playfair Display", Georgia, serif;
+  --font-college-heading: "Carter One", Georgia, serif;
   --font-card-heading: "Sora", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-subtitle-script: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-subtitle-script: "Cookie", Georgia, cursive;
   --font-ui: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-reading: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-card-body: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
@@ -18013,9 +18023,9 @@ h5 .cs-icon,
 
 #publicHome .hero-title,
 #publicHome .home-hero-copy h1 {
-  font-family: "Sora", "DM Sans", sans-serif !important;
-  font-weight: 800;
-  letter-spacing: -0.03em;
+  font-family: var(--font-title-display) !important;
+  font-weight: 400;
+  letter-spacing: 0.02em;
   line-height: 1.08;
   color: #0B1F42;
 }
@@ -18028,11 +18038,11 @@ h5 .cs-icon,
 }
 
 #publicHome .home-hero-subtitle {
-  font-family: "Sora", "DM Sans", sans-serif;
-  font-size: clamp(17px, 1.7vw, 21px);
-  font-weight: 600;
-  line-height: 1.35;
-  letter-spacing: -0.015em;
+  font-family: var(--font-subtitle-script);
+  font-size: clamp(26px, 2.8vw, 34px);
+  font-weight: 400;
+  line-height: 1.25;
+  letter-spacing: 0.01em;
   color: #1E3A8A;
   margin: 0 0 14px;
 }
@@ -18046,20 +18056,21 @@ h5 .cs-icon,
 
 #publicHome .institution-college-name,
 #publicHome .institution-copy strong {
-  font-family: "Sora", "DM Sans", sans-serif;
-  font-weight: 700;
-  letter-spacing: -0.01em;
+  font-family: var(--font-college-heading);
+  font-weight: 400;
+  letter-spacing: -0.015em;
+  white-space: nowrap;
 }
 
 @media (max-width: 899px) {
   #publicHome .home-hero .home-hero-subtitle {
-    font-size: clamp(16px, 2.8vw, 19px);
+    font-size: clamp(24px, 4vw, 30px);
   }
 }
 
 @media (max-width: 540px) {
   #publicHome .home-hero .home-hero-subtitle {
-    font-size: clamp(15px, 4.2vw, 17.5px);
+    font-size: clamp(22px, 5.8vw, 27px);
   }
   #publicHome .home-hero .hero-title,
   #publicHome .home-hero .home-hero-copy h1 {
@@ -18200,9 +18211,10 @@ h5 .cs-icon,
 }
 
 #publicHome .home-hero .mock-brand-name {
-  font-family: "Sora", "DM Sans", sans-serif;
+  font-family: var(--font-title-display);
   font-size: 1.68cqw;
-  font-weight: 700;
+  font-weight: 400;
+  letter-spacing: 0.02em;
   line-height: 1.15;
   color: #FFFFFF;
   white-space: nowrap;
@@ -18964,20 +18976,20 @@ h5 .cs-icon,
    Scoped strictly to #publicHome — sibling pages & portals unaffected.
    ============================================================================ */
 
-/* Desktop Inline Navigation (>= 1024px) */
+/* Desktop Inline Navigation (>= 1024px) — Shared across Home, Courses & About */
 @media (min-width: 1024px) {
-  #publicHome .public-nav-inner {
+  :is(#publicHome, body.public-courses-page, body.about-page-body) .public-nav-inner {
     width: min(1240px, calc(100% - 48px));
     min-height: 56px;
     padding: 8px 0;
     gap: 16px;
   }
 
-  #publicHome .public-menu-toggle {
+  :is(#publicHome, body.public-courses-page, body.about-page-body) .public-menu-toggle {
     display: none;
   }
 
-  #publicHome .public-nav-links {
+  :is(#publicHome, body.public-courses-page, body.about-page-body) .public-nav-links {
     display: flex;
     flex-direction: row;
     align-items: center;
@@ -18991,7 +19003,7 @@ h5 .cs-icon,
     flex-wrap: nowrap;
   }
 
-  #publicHome .public-nav-link {
+  :is(#publicHome, body.public-courses-page, body.about-page-body) .public-nav-link {
     display: inline-flex;
     align-items: center;
     min-height: 36px;
@@ -19007,13 +19019,13 @@ h5 .cs-icon,
     transition: color 0.16s ease, background-color 0.16s ease, border-color 0.16s ease;
   }
 
-  #publicHome .public-nav-link:hover {
+  :is(#publicHome, body.public-courses-page, body.about-page-body) .public-nav-link:hover {
     color: #1D4ED8;
     background: #EFF6FF;
     border-color: #DBEAFE;
   }
 
-  #publicHome .public-nav-link.active {
+  :is(#publicHome, body.public-courses-page, body.about-page-body) .public-nav-link.active {
     color: #1D4ED8;
     background: #EFF6FF;
     border-color: #BFDBFE;
@@ -19021,17 +19033,17 @@ h5 .cs-icon,
   }
 }
 
-/* Tablet/Mobile Drawer Navigation (< 1024px) */
+/* Tablet/Mobile Drawer Navigation (< 1024px) — Shared across Home, Courses & About */
 @media (max-width: 1023px) {
-  #publicHome .public-nav-inner {
+  :is(#publicHome, body.public-courses-page, body.about-page-body) .public-nav-inner {
     width: calc(100% - 28px);
   }
 
-  #publicHome .public-nav.is-open .public-nav-links {
+  :is(#publicHome, body.public-courses-page, body.about-page-body) .public-nav.is-open .public-nav-links {
     width: min(300px, 100%);
   }
 
-  #publicHome .public-nav-link {
+  :is(#publicHome, body.public-courses-page, body.about-page-body) .public-nav-link {
     font-family: "DM Sans", sans-serif;
   }
 }
@@ -19379,7 +19391,7 @@ h5 .cs-icon,
 
 @media (prefers-reduced-motion: reduce) {
   #publicHome .home-back-to-top,
-  #publicHome .public-nav-link,
+  :is(#publicHome, body.public-courses-page, body.about-page-body) .public-nav-link,
   #publicHome .step-card {
     transition: none !important;
   }
@@ -19752,6 +19764,62 @@ h5 .cs-icon,
   .courses-page .courses-public-syllabus .syllabus-card::before,
   .courses-page .courses-public-syllabus .syllabus-download-btn {
     transition: none !important;
+  }
+}
+
+/* ============================================================================
+   COURSES & ABOUT PAGES — CONSISTENT THREE-FONT SYSTEM
+   1. Aclonica   -> CampusSphere brand title elements (.brand-campus, .brand-sphere)
+   2. Carter One -> Header college name only (.institution-college-name)
+   3. DM Sans    -> All remaining headings, cards, navigation, controls, footer & body
+   Scoped strictly to public/courses.html and public/about.html;
+   zero impact on homepage, portals, or admin-courses-syllabus.html.
+   ============================================================================ */
+
+body.public-courses-page,
+body.about-page-body {
+  --font-heading: var(--font-ui);
+  --font-card-heading: var(--font-ui);
+  --cs-font-heading: var(--font-ui);
+  --campus-font-heading: var(--font-ui);
+  font-family: var(--font-ui);
+}
+
+/* ============================================================================
+   INSTITUTION HEADER — MOBILE TWO-LINE BALANCED COLLEGE NAME
+   Desktop & Tablet (> 600px): Single line preserved.
+   Mobile (<= 600px): Exact two centered lines beside logo.
+   Scoped to index.html, courses.html & about.html.
+   ============================================================================ */
+
+.college-name-line {
+  display: inline;
+}
+
+@media (max-width: 600px) {
+  :is(#publicHome, body.public-courses-page, body.about-page-body) .institution-brand {
+    align-items: center;
+    gap: clamp(8px, 2.4vw, 12px);
+    max-width: 100%;
+  }
+
+  :is(#publicHome, body.public-courses-page, body.about-page-body) .institution-copy {
+    align-items: center;
+    text-align: center;
+  }
+
+  :is(#publicHome, body.public-courses-page, body.about-page-body) .institution-college-name {
+    font-size: clamp(11.5px, 3.45vw, 16.5px);
+    line-height: 1.24;
+    letter-spacing: -0.01em;
+    text-align: center;
+    white-space: normal;
+    text-wrap: wrap;
+  }
+
+  :is(#publicHome, body.public-courses-page, body.about-page-body) .college-name-line {
+    display: block;
+    white-space: nowrap;
   }
 }
 
