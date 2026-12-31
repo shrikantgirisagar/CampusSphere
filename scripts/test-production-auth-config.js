@@ -704,6 +704,201 @@ async function runSuite() {
     serverApp.set("trust proxy", origTrustProxySetting);
   }
 
+  // --------------------------------------------------------------------------
+  // TEST GROUP 10: Step 2H-C — Secure Cookie Proxy Handling & CORS Origin: null
+  // --------------------------------------------------------------------------
+  console.log("\n--- Group 10: Secure Cookie & CORS Origin: null Hardening ---");
+  const express = require("express");
+  const origSessionCookieSecure = process.env.SESSION_COOKIE_SECURE;
+
+  async function checkSecureCookieViaExpress(trustProxyVal, headers = {}, simulateTlsSocket = false) {
+    const miniApp = express();
+    miniApp.set("trust proxy", serverApp.parseTrustProxy(trustProxyVal));
+    miniApp.get("/cookie-check", (req, res) => {
+      if (simulateTlsSocket && req.socket) {
+        req.socket.encrypted = true;
+      }
+      res.json({
+        secureCookie: serverApp.shouldUseSecureCookie(req),
+        reqSecure: Boolean(req.secure)
+      });
+    });
+    const ts = http.createServer((req, res) => {
+      if (simulateTlsSocket && req.socket) {
+        req.socket.encrypted = true;
+      }
+      return miniApp(req, res);
+    });
+    await new Promise(resolve => ts.listen(0, "127.0.0.1", resolve));
+    const port = ts.address().port;
+    try {
+      return await new Promise((resolve, reject) => {
+        const req = http.request({ host: "127.0.0.1", port, path: "/cookie-check", method: "GET", headers }, res => {
+          let raw = "";
+          res.on("data", c => { raw += c; });
+          res.on("end", () => resolve(JSON.parse(raw)));
+        });
+        req.on("error", reject);
+        req.end();
+      });
+    } finally {
+      await new Promise(resolve => ts.close(resolve));
+    }
+  }
+
+  async function requestCors(reqPath, method = "GET", headers = {}) {
+    const ts = http.createServer((req, res) => serverApp(req, res));
+    await new Promise(resolve => ts.listen(0, "127.0.0.1", resolve));
+    const port = ts.address().port;
+    try {
+      return await new Promise((resolve, reject) => {
+        const req = http.request({ host: "127.0.0.1", port, path: reqPath, method, headers }, res => {
+          let raw = "";
+          res.on("data", c => { raw += c; });
+          res.on("end", () => {
+            let body = null;
+            try { body = JSON.parse(raw); } catch (_) {}
+            resolve({ statusCode: res.statusCode, headers: res.headers, body });
+          });
+        });
+        req.on("error", reject);
+        req.end();
+      });
+    } finally {
+      await new Promise(resolve => ts.close(resolve));
+    }
+  }
+
+  try {
+    delete process.env.SESSION_COOKIE_SECURE;
+
+    // 10.1 Direct HTTP with spoofed X-Forwarded-Proto: https does NOT mark cookie Secure
+    try {
+      const r = await checkSecureCookieViaExpress("0", { "X-Forwarded-Proto": "https" });
+      assert.strictEqual(r.reqSecure, false);
+      assert.strictEqual(r.secureCookie, false);
+      report("Direct HTTP with spoofed X-Forwarded-Proto: https does NOT mark session cookie Secure", true);
+    } catch (e) { report("Direct HTTP with spoofed X-Forwarded-Proto: https does NOT mark session cookie Secure", false, e); }
+
+    // 10.2 Direct HTTPS socket marks cookie Secure
+    try {
+      const r = await checkSecureCookieViaExpress("0", {}, true);
+      assert.strictEqual(r.reqSecure, true);
+      assert.strictEqual(r.secureCookie, true);
+      report("Direct HTTPS (TLS socket) marks session cookie Secure", true);
+    } catch (e) { report("Direct HTTPS (TLS socket) marks session cookie Secure", false, e); }
+
+    // 10.3 Trusted proxy (TRUST_PROXY=1) reporting HTTPS marks cookie Secure
+    try {
+      const r = await checkSecureCookieViaExpress("1", { "X-Forwarded-Proto": "https", "X-Forwarded-For": "203.0.113.10" });
+      assert.strictEqual(r.reqSecure, true);
+      assert.strictEqual(r.secureCookie, true);
+      report("Trusted proxy (TRUST_PROXY=1) reporting HTTPS marks session cookie Secure", true);
+    } catch (e) { report("Trusted proxy (TRUST_PROXY=1) reporting HTTPS marks session cookie Secure", false, e); }
+
+    // 10.4 Trusted proxy (TRUST_PROXY=1) reporting HTTP does NOT mark cookie Secure
+    try {
+      const r = await checkSecureCookieViaExpress("1", { "X-Forwarded-Proto": "http", "X-Forwarded-For": "203.0.113.10" });
+      assert.strictEqual(r.reqSecure, false);
+      assert.strictEqual(r.secureCookie, false);
+      report("Trusted proxy (TRUST_PROXY=1) reporting HTTP does NOT mark session cookie Secure", true);
+    } catch (e) { report("Trusted proxy (TRUST_PROXY=1) reporting HTTP does NOT mark session cookie Secure", false, e); }
+
+    // 10.5 Untrusted proxy supplying spoofed HTTPS header does NOT mark cookie Secure
+    try {
+      const r = await checkSecureCookieViaExpress("0", { "X-Forwarded-Proto": "https", "X-Forwarded-For": "198.51.100.7" });
+      assert.strictEqual(r.reqSecure, false);
+      assert.strictEqual(r.secureCookie, false);
+      report("Untrusted proxy with spoofed X-Forwarded-Proto: https does NOT mark session cookie Secure", true);
+    } catch (e) { report("Untrusted proxy with spoofed X-Forwarded-Proto: https does NOT mark session cookie Secure", false, e); }
+
+    // 10.6 Explicit SESSION_COOKIE_SECURE=true still forces Secure on HTTP
+    try {
+      process.env.SESSION_COOKIE_SECURE = "true";
+      const r = await checkSecureCookieViaExpress("0", {});
+      assert.strictEqual(r.secureCookie, true);
+      report("Explicit SESSION_COOKIE_SECURE=true forces Secure cookie in non-production", true);
+    } catch (e) { report("Explicit SESSION_COOKIE_SECURE=true forces Secure cookie in non-production", false, e); }
+    finally { delete process.env.SESSION_COOKIE_SECURE; }
+
+    // 10.7 Production unconditionally marks cookie Secure even on HTTP with SESSION_COOKIE_SECURE=false
+    try {
+      const prodOut = execSync(
+        `node -e "const app = require('./server.js'); console.log(String(app.shouldUseSecureCookie({ secure: false, headers: { 'x-forwarded-proto': 'http' } })));"`,
+        {
+          cwd: path.resolve(__dirname, ".."),
+          env: buildIsolatedSubprocessEnv({
+            NODE_ENV: "production",
+            CAMPUSSPHERE_SKIP_STARTUP: "1",
+            SESSION_COOKIE_SECURE: "false",
+            SESSION_SECRET: prodStrongSecret,
+            MONGODB_URI: prodValidMongo,
+            CORS_ORIGINS: prodValidCors
+          }),
+          stdio: "pipe",
+          timeout: 5000
+        }
+      ).toString().trim();
+      assert.strictEqual(prodOut, "true");
+      report("Production unconditionally enforces Secure cookies even when SESSION_COOKIE_SECURE=false on HTTP", true);
+    } catch (e) { report("Production unconditionally enforces Secure cookies even when SESSION_COOKIE_SECURE=false on HTTP", false, e); }
+
+    // 10.8 Origin: null returns HTTP 403 (not 500)
+    try {
+      const r = await requestCors("/manifest.json", "GET", { Origin: "null" });
+      assert.strictEqual(r.statusCode, 403);
+      assert.strictEqual(r.body?.success, false);
+      assert.strictEqual(r.body?.message, "CORS request blocked: origin not allowed.");
+      assert.strictEqual(r.headers["access-control-allow-origin"], undefined);
+      report("CORS Origin: null returns HTTP 403 with standard CORS rejection message", true);
+    } catch (e) { report("CORS Origin: null returns HTTP 403 with standard CORS rejection message", false, e); }
+
+    // 10.9 Preflight OPTIONS with Origin: null returns HTTP 403
+    try {
+      const r = await requestCors("/api/auth/login", "OPTIONS", {
+        Origin: "null",
+        "Access-Control-Request-Method": "POST"
+      });
+      assert.strictEqual(r.statusCode, 403);
+      assert.strictEqual(r.headers["access-control-allow-origin"], undefined);
+      report("CORS preflight OPTIONS with Origin: null returns HTTP 403", true);
+    } catch (e) { report("CORS preflight OPTIONS with Origin: null returns HTTP 403", false, e); }
+
+    // 10.10 Disallowed origin returns HTTP 403
+    try {
+      const r = await requestCors("/manifest.json", "GET", { Origin: "https://evil.example" });
+      assert.strictEqual(r.statusCode, 403);
+      assert.strictEqual(r.body?.success, false);
+      assert.strictEqual(r.body?.message, "CORS request blocked: origin not allowed.");
+      assert.strictEqual(r.headers["access-control-allow-origin"], undefined);
+      report("CORS disallowed origin returns HTTP 403", true);
+    } catch (e) { report("CORS disallowed origin returns HTTP 403", false, e); }
+
+    // 10.11 Configured allowed origin succeeds with credentialed CORS headers
+    try {
+      const allowedOrigin = (process.env.CORS_ORIGINS || "http://localhost:3000")
+        .split(",")
+        .map(o => o.trim())
+        .find(o => o && o !== "*") || "http://localhost:3000";
+      const r = await requestCors("/manifest.json", "GET", { Origin: allowedOrigin });
+      assert.strictEqual(r.statusCode, 200);
+      assert.strictEqual(r.headers["access-control-allow-origin"], allowedOrigin);
+      assert.strictEqual(r.headers["access-control-allow-credentials"], "true");
+      report("CORS allowed origin succeeds with matching Allow-Origin and Allow-Credentials", true);
+    } catch (e) { report("CORS allowed origin succeeds with matching Allow-Origin and Allow-Credentials", false, e); }
+
+    // 10.12 Request without Origin header (same-origin / non-browser) succeeds
+    try {
+      const r = await requestCors("/manifest.json", "GET", {});
+      assert.strictEqual(r.statusCode, 200);
+      report("CORS request without Origin header succeeds", true);
+    } catch (e) { report("CORS request without Origin header succeeds", false, e); }
+  } finally {
+    if (origSessionCookieSecure === undefined) delete process.env.SESSION_COOKIE_SECURE;
+    else process.env.SESSION_COOKIE_SECURE = origSessionCookieSecure;
+    serverApp.set("trust proxy", origTrustProxySetting);
+  }
+
   } finally {
     restoreEnv();
   }

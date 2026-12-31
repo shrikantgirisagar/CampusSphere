@@ -4,7 +4,7 @@
    - Versioned Safe Static Asset Caching (Never caches /api)
    ============================================================================ */
 
-const CACHE_NAME = "campussphere-static-v38";
+const CACHE_NAME = "campussphere-static-v40";
 const STATIC_ASSETS = [
   "/",
   "/index.html",
@@ -45,8 +45,16 @@ self.addEventListener("activate", (event) => {
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
 
-  // Strictly skip non-GET, cross-origin, and all API endpoints
-  if (event.request.method !== "GET" || url.origin !== self.location.origin || url.pathname.startsWith("/api/")) {
+  // Strictly skip non-GET, cross-origin, all API endpoints, and all Head Admin routes/assets
+  if (
+    event.request.method !== "GET" ||
+    url.origin !== self.location.origin ||
+    url.pathname.startsWith("/api/") ||
+    url.pathname === "/head-admin" ||
+    url.pathname.startsWith("/head-admin/") ||
+    url.pathname === "/css/head-admin-login.css" ||
+    url.pathname === "/js/head-admin-login.js"
+  ) {
     return;
   }
 

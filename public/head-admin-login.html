@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light">
+  <meta name="supported-color-schemes" content="light">
+  <title>Head Admin Login | CampusSphere</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Aclonica&family=Carter+One&family=Cookie&family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&display=swap" rel="stylesheet">
+  <script src="/js/icons.js?v=20261226_s6"></script>
+  <link rel="stylesheet" href="/css/head-admin-login.css?v=20261231_hap5">
+  <link rel="icon" href="/favicon.ico" sizes="any">
+  <link rel="icon" type="image/png" href="/CampusSphere-logo.png?v=20261027_opt">
+  <link rel="shortcut icon" type="image/png" href="/CampusSphere-logo.png?v=20261027_opt">
+  <link rel="apple-touch-icon" href="/CampusSphere-logo.png?v=20261027_opt">
+  <link rel="manifest" href="/manifest.json">
+</head>
+<body class="ha-login-body">
+  <header class="ha-institution-header">
+    <div class="ha-institution-inner">
+      <a class="ha-institution-brand" href="/" aria-label="BHARATESH COLLEGE OF COMPUTER APPLICATIONS - CampusSphere home">
+        <img src="/CampusSphere-logo.png?v=20261027_opt" alt="CampusSphere Logo" class="ha-institution-logo" width="44" height="44">
+        <strong class="ha-college-name">
+          <span class="ha-college-line">BHARATESH COLLEGE OF</span>
+          <span class="ha-college-line">COMPUTER APPLICATIONS</span>
+        </strong>
+      </a>
+    </div>
+  </header>
+
+  <main class="ha-main">
+    <section class="ha-auth-card" aria-labelledby="haLoginHeading">
+      <!-- Left Institutional Identity Panel -->
+      <aside class="ha-showcase-panel" aria-label="CampusSphere Head Admin Overview">
+        <div class="ha-showcase-brand">
+          <div class="ha-showcase-logo-wrap">
+            <img src="/CampusSphere-logo.png?v=20261027_opt" alt="" width="56" height="56">
+          </div>
+          <div class="ha-showcase-brand-copy">
+            <span class="ha-showcase-title">Campus<span class="ha-brand-accent">Sphere</span></span>
+            <p class="ha-tagline">The Digital Academic Campus of Bharatesh BCA</p>
+          </div>
+        </div>
+
+        <div class="ha-showcase-badge">
+          <cs-icon name="shield-check" size="16"></cs-icon>
+          <span>Restricted Institutional Access</span>
+        </div>
+
+        <ul class="ha-highlights" aria-label="Key governance controls">
+          <li class="ha-highlight-item">
+            <span class="ha-highlight-icon" aria-hidden="true"><cs-icon name="lock" size="18"></cs-icon></span>
+            <div>
+              <strong>Server-Verified Authorization</strong>
+              <p>Access is validated strictly against designated Head Admin credentials on the server.</p>
+            </div>
+          </li>
+          <li class="ha-highlight-item">
+            <span class="ha-highlight-icon" aria-hidden="true"><cs-icon name="check-circle-2" size="18"></cs-icon></span>
+            <div>
+              <strong>Institutional Governance</strong>
+              <p>Dedicated sign-in for authorized placement oversight, progression approvals, and governance.</p>
+            </div>
+          </li>
+          <li class="ha-highlight-item">
+            <span class="ha-highlight-icon" aria-hidden="true"><cs-icon name="shield" size="18"></cs-icon></span>
+            <div>
+              <strong>Persistent HttpOnly Sessions</strong>
+              <p>Session state is managed securely server-side with automatic CSRF and revocation checks.</p>
+            </div>
+          </li>
+        </ul>
+      </aside>
+
+      <!-- Right Login Form Panel -->
+      <div class="ha-form-panel">
+        <div class="ha-top-bar">
+          <a href="/#login" class="ha-back-link">
+            <span aria-hidden="true">&larr;</span>
+            <span>Return to General Login</span>
+          </a>
+        </div>
+
+        <div class="ha-mobile-brand">
+          <img src="/CampusSphere-logo.png?v=20261027_opt" alt="CampusSphere Logo" width="40" height="40">
+          <div>
+            <div class="ha-brand-title">Campus<span>Sphere</span></div>
+            <p class="ha-tagline ha-tagline-mobile">The Digital Academic Campus of Bharatesh BCA</p>
+          </div>
+        </div>
+
+        <div class="ha-heading-block">
+          <span class="ha-kicker">Head Admin Access</span>
+          <h1 id="haLoginHeading">Head Admin Login</h1>
+          <p class="ha-subtitle">Sign in with an authorized Head Admin account to continue.</p>
+        </div>
+
+        <!-- Temporary Service / Database Outage Notice -->
+        <div id="haServiceAlert" class="ha-alert ha-alert-warn" role="alert" aria-live="polite" hidden>
+          <span class="ha-alert-icon" aria-hidden="true"><cs-icon name="alert-triangle" size="18"></cs-icon></span>
+          <div class="ha-alert-content">
+            <p id="haServiceAlertText">Authentication service is temporarily unavailable. Please try again shortly.</p>
+            <button type="button" id="haRetrySessionBtn" class="ha-retry-btn">Retry Connection</button>
+          </div>
+        </div>
+
+        <!-- Neutral Info Notice (e.g., signed in to another portal) -->
+        <div id="haSessionInfo" class="ha-alert ha-alert-info" role="status" aria-live="polite" hidden>
+          <span class="ha-alert-icon" aria-hidden="true"><cs-icon name="info" size="18"></cs-icon></span>
+          <p id="haSessionInfoText"></p>
+        </div>
+
+        <!-- Verified Authenticated Head Admin Panel -->
+        <div id="haAuthenticatedView" class="ha-authenticated-card" hidden>
+          <div class="ha-auth-ok-icon" aria-hidden="true">
+            <cs-icon name="shield-check" size="30"></cs-icon>
+          </div>
+          <h2>Head Admin Session Verified</h2>
+          <p id="haAuthenticatedName" class="ha-auth-user-label"></p>
+          <p class="ha-auth-note">
+            Your designated Head Admin session is active and verified by the server.
+          </p>
+          <div class="ha-auth-actions">
+            <a href="/head-admin" class="ha-btn-primary">Open Head Admin Portal</a>
+            <button type="button" id="haSignOutBtn" class="ha-btn-secondary">Sign Out</button>
+          </div>
+        </div>
+
+        <!-- Dedicated Head Admin Login Form -->
+        <form id="haLoginForm" class="ha-form" novalidate>
+          <div id="haLoginMessage" class="ha-alert ha-alert-error" role="alert" aria-live="polite" hidden></div>
+
+          <div class="ha-field">
+            <label for="haUsername">Head Admin Username</label>
+            <div class="ha-input-wrap">
+              <span class="ha-input-icon" aria-hidden="true"><cs-icon name="user" size="18"></cs-icon></span>
+              <input
+                id="haUsername"
+                name="username"
+                type="text"
+                placeholder="Enter your username"
+                required
+                autocomplete="username"
+                spellcheck="false"
+                autocapitalize="none"
+                aria-describedby="haUsernameError"
+              >
+            </div>
+            <div id="haUsernameError" class="ha-field-error" role="alert" aria-live="polite"></div>
+          </div>
+
+          <div class="ha-field">
+            <label for="haPassword">Password</label>
+            <div class="ha-input-wrap">
+              <span class="ha-input-icon" aria-hidden="true"><cs-icon name="lock" size="18"></cs-icon></span>
+              <input
+                id="haPassword"
+                name="password"
+                type="password"
+                placeholder="Enter your password"
+                required
+                maxlength="128"
+                autocomplete="current-password"
+                aria-describedby="haPasswordError"
+              >
+              <button
+                type="button"
+                id="haTogglePassword"
+                class="ha-eye-btn"
+                aria-label="Show password"
+                title="Show password"
+                aria-pressed="false"
+                aria-controls="haPassword"
+              >
+                <svg id="haEyeIcon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path>
+                  <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+              </button>
+            </div>
+            <div id="haPasswordError" class="ha-field-error" role="alert" aria-live="polite"></div>
+          </div>
+
+          <button type="submit" id="haLoginSubmitBtn" class="ha-btn-primary ha-submit-btn">
+            <span id="haSubmitLabel">Sign In as Head Admin</span>
+            <span class="ha-submit-arrow" aria-hidden="true">&rarr;</span>
+          </button>
+        </form>
+
+        <div class="ha-footer-links">
+          <a href="/#login">General Portal Login</a>
+          <span class="ha-dot" aria-hidden="true">&middot;</span>
+          <a href="/">CampusSphere Home</a>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/js/auth.js?v=20261227_persist1"></script>
+  <script src="/js/head-admin-login.js?v=20261231_hap5"></script>
+</body>
+</html>

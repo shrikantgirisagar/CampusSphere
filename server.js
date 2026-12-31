@@ -505,7 +505,7 @@ const corsOptions = {
   origin: function (origin, callback) {
     // When credentials: true, Origin "null" is strictly disallowed
     if (origin === "null") {
-      return callback(new Error("Origin null is not permitted when credentials are enabled"));
+      return callback(new Error("Not allowed by CORS"));
     }
     // Allow same-origin or non-browser/curl requests without Origin header
     if (!origin) return callback(null, true);
@@ -735,6 +735,10 @@ app.get(["/about", "/about.html"], (req, res) => {
   res.set("Cache-Control", "no-cache, no-store, must-revalidate");
   res.sendFile(path.join(PUBLIC_DIR, "about.html"));
 });
+app.get(["/head-admin/login", "/head-admin/login.html"], (req, res) => {
+  res.set("Cache-Control", "no-cache, no-store, must-revalidate");
+  res.sendFile(path.join(PUBLIC_DIR, "head-admin-login.html"));
+});
 app.get(["/students", "/students.html"], (req, res) => {
   res.redirect("/#students-faculty-count");
 });
@@ -942,12 +946,18 @@ function validateUserFields({ name, username, email, role, subject, subjects }) 
   return "";
 }
 
+// Upper bound enforced before scrypt hashing to prevent excessive CPU/memory work
+const MAX_PASSWORD_LENGTH = 128;
+
 function validatePasswordStrength(password) {
   if (!password || typeof password !== "string") {
     return "Password is required and must be a string.";
   }
   if (password.length < 10) {
     return "Password must contain at least 10 characters.";
+  }
+  if (password.length > MAX_PASSWORD_LENGTH) {
+    return `Password cannot exceed ${MAX_PASSWORD_LENGTH} characters.`;
   }
   if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
     return "Password must contain at least one letter and one number.";
@@ -1236,12 +1246,21 @@ function validateStartupConfig(env = process.env, options = { silent: false }) {
     ? path.resolve(env.UPLOAD_DIR)
     : path.resolve(__dirname, "uploads");
 
+  // 7. Head Admin Allowlist Presence (count only — never log usernames)
+  const headAdminCount = new Set(
+    String(env.HEAD_ADMIN_USERNAMES || "")
+      .split(",")
+      .map(u => u.trim().toLowerCase())
+      .filter(Boolean)
+  ).size;
+
   const summary = {
     NODE_ENV: nodeEnv || "(unset - defaults to development)",
     SESSION_SECRET: sessionSecretStatus,
     MONGODB_HOST: mongoHost,
     CORS_ORIGINS_COUNT: corsCount,
     TRUST_PROXY: trustProxy,
+    HEAD_ADMIN_CONFIGURED: headAdminCount > 0 ? `Yes (${headAdminCount} configured)` : "No (fail-closed)",
     VAPID_KEYS_CONFIGURED: vapidPresent ? "Yes" : "No",
     UPLOAD_DIR: uploadDir
   };
@@ -1255,6 +1274,7 @@ function validateStartupConfig(env = process.env, options = { silent: false }) {
     console.log(` MongoDB Host     : ${summary.MONGODB_HOST}`);
     console.log(` CORS Origins     : ${summary.CORS_ORIGINS_COUNT} configured`);
     console.log(` Trust Proxy      : ${summary.TRUST_PROXY}`);
+    console.log(` Head Admin Users : ${summary.HEAD_ADMIN_CONFIGURED}`);
     console.log(` Push VAPID Keys  : ${summary.VAPID_KEYS_CONFIGURED}`);
     console.log(` Upload Directory : ${summary.UPLOAD_DIR}`);
     console.log("==================================================");
@@ -1324,7 +1344,7 @@ function shouldUseSecureCookie(req) {
   if (explicit === "true") return true;
   if (explicit === "false" && !IS_PRODUCTION_ENV) return false;
   if (IS_PRODUCTION_ENV) return true;
-  if (req && (req.secure || String(req.headers?.["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase() === "https")) {
+  if (req && req.secure) {
     return true;
   }
   return false;
@@ -1576,7 +1596,17 @@ async function authenticateRequest(req, res, next) {
       const expectedVersion = typeof dbUser.tokenVersion === "number" ? dbUser.tokenVersion : 0;
       const providedVersion = typeof sessionDoc.tokenVersion === "number" ? sessionDoc.tokenVersion : 0;
       if (providedVersion !== expectedVersion) {
-        await AuthSession.deleteMany({ userId: dbUser.id }).catch(() => {});
+        if (providedVersion < expectedVersion) {
+          await AuthSession.deleteMany({
+            userId: dbUser.id,
+            $or: [
+              { tokenVersion: { $lt: expectedVersion } },
+              { tokenVersion: { $exists: false } }
+            ]
+          }).catch(() => {});
+        } else {
+          await AuthSession.deleteOne({ sessionIdHash }).catch(() => {});
+        }
         clearSessionCookie(req, res);
         req.user = null;
         req.authMethod = "none";
@@ -2682,6 +2712,52 @@ app.post("/api/users/migrate", rateLimitExpensive, requireAuth(["admin"]), async
       return res.status(400).json({ success: false, message: "Migration batch exceeds maximum allowed limit of 1000 users." });
     }
 
+    // Batch preflight: reject before any writes if a non-Head Admin attempts to create a new student/faculty with a reserved Head Admin username
+    const reservedHeadAdminUsernames = placementService.getConfiguredHeadAdminUsernames();
+    if (reservedHeadAdminUsernames.size > 0 && !placementService.isDesignatedHeadAdmin(req.user)) {
+      const candidateReserved = [];
+      for (const role of ["student", "faculty"]) {
+        const list = Array.isArray(incoming[role]) ? incoming[role] : [];
+        for (const item of list) {
+          if (!item || typeof item !== "object") continue;
+          if (item.role !== undefined && String(item.role).trim().toLowerCase() === "admin") {
+            return res.status(403).json({
+              success: false,
+              code: "ROLE_ESCALATION_PROHIBITED",
+              message: "Forbidden: Client-supplied administrator role escalation is prohibited."
+            });
+          }
+          const candidateUsername = normalizeUsername(item.username);
+          if (candidateUsername && /^[A-Za-z0-9_.-]{4,30}$/.test(candidateUsername)) {
+            if (reservedHeadAdminUsernames.has(candidateUsername.toLowerCase())) {
+              candidateReserved.push(candidateUsername);
+            }
+          }
+        }
+      }
+      if (candidateReserved.length > 0) {
+        const uniqueLower = Array.from(new Set(candidateReserved.map(u => u.toLowerCase())));
+        const existingDocs = await User.find({
+          $or: [
+            { usernameLower: { $in: uniqueLower } },
+            { username: { $in: uniqueLower.map(u => new RegExp(`^${escapeRegex(u)}$`, "i")) } }
+          ]
+        }).select("username usernameLower role").lean();
+        const existingSet = new Set();
+        existingDocs.forEach(doc => {
+          if (doc.usernameLower) existingSet.add(String(doc.usernameLower).toLowerCase());
+          if (doc.username) existingSet.add(String(doc.username).toLowerCase());
+        });
+        if (uniqueLower.some(u => !existingSet.has(u))) {
+          return res.status(403).json({
+            success: false,
+            code: "HEAD_ADMIN_REQUIRED",
+            message: "Forbidden: Only a designated Head Admin can create an account with a reserved Head Admin username."
+          });
+        }
+      }
+    }
+
     let added = 0;
     let updated = 0;
 
@@ -2838,6 +2914,15 @@ app.post("/api/users/migrate", rateLimitExpensive, requireAuth(["admin"]), async
   }
 });
 
+function isReservedHeadAdminAccount(userDoc) {
+  if (!userDoc || typeof userDoc !== "object") return false;
+  if (String(userDoc.role || "").trim().toLowerCase() !== "admin") return false;
+  const allowlist = placementService.getConfiguredHeadAdminUsernames();
+  if (allowlist.size === 0) return false;
+  const uname = String(userDoc.username || "").trim().toLowerCase();
+  return Boolean(uname && allowlist.has(uname));
+}
+
 app.post("/api/users", rateLimitRegistration, async (req, res) => {
   try {
     if (hasMongoOperators(req.body)) {
@@ -2860,6 +2945,20 @@ app.post("/api/users", rateLimitRegistration, async (req, res) => {
           message: `Forbidden: Only administrators can create ${targetRole} accounts.`
         });
       }
+    }
+
+    // Reserve usernames listed in HEAD_ADMIN_USERNAMES exclusively for designated Head Admins
+    const candidateNormalizedUsername = normalizeUsername(username).toLowerCase();
+    if (
+      candidateNormalizedUsername &&
+      placementService.getConfiguredHeadAdminUsernames().has(candidateNormalizedUsername) &&
+      !placementService.isDesignatedHeadAdmin(req.user)
+    ) {
+      return res.status(403).json({
+        success: false,
+        code: "HEAD_ADMIN_REQUIRED",
+        message: "Forbidden: Only a designated Head Admin can create an account with a reserved Head Admin username."
+      });
     }
 
     const validation = validateUserFields({ name, username, email, role: targetRole, subject, subjects });
@@ -3155,6 +3254,15 @@ app.put("/api/users/:role/:username", requireAuth(), async (req, res) => {
     }
     if (!user) return res.status(404).json({ success: false, message: "Account not found." });
 
+    // Designated Head Admin account protection: Regular Admins cannot modify Head Admin accounts
+    if (isReservedHeadAdminAccount(user) && !placementService.isDesignatedHeadAdmin(req.user)) {
+      return res.status(403).json({
+        success: false,
+        code: "HEAD_ADMIN_REQUIRED",
+        message: "Forbidden: Only a designated Head Admin can modify a designated Head Admin account."
+      });
+    }
+
     // Official placement tampering protection on generic profile updates (must go through Head Admin reconciliation)
     if (
       req.body &&
@@ -3257,6 +3365,16 @@ app.put("/api/users/:role/:username", requireAuth(), async (req, res) => {
     }
 
     if (nextUsername.toLowerCase() !== user.username.toLowerCase()) {
+      if (
+        placementService.getConfiguredHeadAdminUsernames().has(nextUsername.toLowerCase()) &&
+        !placementService.isDesignatedHeadAdmin(req.user)
+      ) {
+        return res.status(403).json({
+          success: false,
+          code: "HEAD_ADMIN_REQUIRED",
+          message: "Forbidden: Only a designated Head Admin can assign a reserved Head Admin username."
+        });
+      }
       const takenUser = await User.findOne({
         $or: [
           { usernameLower: nextUsername.toLowerCase() },
@@ -3802,6 +3920,9 @@ app.put("/api/users/:role/:username", requireAuth(), async (req, res) => {
       if (!isAdmin) {
         if (!currentPassword) {
           return res.status(400).json({ success: false, message: "Current password is required to change password." });
+        }
+        if (typeof currentPassword !== "string" || currentPassword.length > MAX_PASSWORD_LENGTH) {
+          return res.status(400).json({ success: false, message: `Current password cannot exceed ${MAX_PASSWORD_LENGTH} characters.` });
         }
         if (!user.passwordHash || !(await verifyPassword(currentPassword, user.passwordHash))) {
           return res.status(400).json({ success: false, message: "Current password is incorrect." });
@@ -4647,6 +4768,15 @@ app.patch("/api/users/:role/:username/status", rateLimitExpensive, requireAuth([
       return res.status(404).json({ success: false, message: "Account not found." });
     }
 
+    // Designated Head Admin account protection: Regular Admins cannot suspend/deactivate/change status of Head Admins
+    if (isReservedHeadAdminAccount(targetUser) && !placementService.isDesignatedHeadAdmin(req.user)) {
+      return res.status(403).json({
+        success: false,
+        code: "HEAD_ADMIN_REQUIRED",
+        message: "Forbidden: Only a designated Head Admin can change the status of a designated Head Admin account."
+      });
+    }
+
     const currentStatus = getEffectiveAccountStatus(targetUser);
     if (targetRole === "student" && (cleanTargetStatus === "graduated" || currentStatus === "graduated")) {
       if (!placementService.isDesignatedHeadAdmin(req.user)) {
@@ -4956,6 +5086,15 @@ app.delete("/api/users/:role/:username", requireAuth(["admin"]), async (req, res
 
     if (!targetUser) return res.status(404).json({ success: false, message: "Account not found." });
 
+    // Designated Head Admin account protection: Regular Admins cannot delete Head Admin accounts
+    if (isReservedHeadAdminAccount(targetUser) && !placementService.isDesignatedHeadAdmin(req.user)) {
+      return res.status(403).json({
+        success: false,
+        code: "HEAD_ADMIN_REQUIRED",
+        message: "Forbidden: Only a designated Head Admin can delete a designated Head Admin account."
+      });
+    }
+
     const effectiveTargetStatus = getEffectiveAccountStatus(targetUser);
     if (targetRole === "student" && effectiveTargetStatus === "graduated") {
       return res.status(409).json({
@@ -5182,13 +5321,27 @@ app.post("/api/auth/login", rateLimitLogin, async (req, res) => {
       return res.status(400).json({ success: false, message: "Invalid request: MongoDB operators not allowed." });
     }
 
-    const { role, username, password } = req.body || {};
+    const { role, username, password, portal } = req.body || {};
     if (typeof role !== "string" || typeof username !== "string" || typeof password !== "string") {
       return res.status(400).json({ success: false, message: "Invalid input types: expected string values." });
     }
+    if (portal !== undefined && typeof portal !== "string") {
+      return res.status(400).json({ success: false, message: "Invalid input types: expected string values." });
+    }
+    const isHeadAdminPortalLogin = typeof portal === "string" && portal.trim().toLowerCase() === "head_admin";
 
     if (!validRole(role) || !username.trim() || !password) {
       return res.status(400).json({ success: false, message: "Role, username and password are required." });
+    }
+    if (password.length > MAX_PASSWORD_LENGTH) {
+      return res.status(400).json({ success: false, message: `Password cannot exceed ${MAX_PASSWORD_LENGTH} characters.` });
+    }
+    if (isHeadAdminPortalLogin && role !== "admin") {
+      return res.status(403).json({
+        success: false,
+        code: "HEAD_ADMIN_REQUIRED",
+        message: "Access denied: This login is restricted to authorized Head Admin accounts."
+      });
     }
 
     const normUsername = normalizeUsername(username).toLowerCase();
@@ -5298,6 +5451,15 @@ app.post("/api/auth/login", rateLimitLogin, async (req, res) => {
           : (isRejectedFac
             ? "Your faculty registration was rejected by the administrator. Please contact the college office for assistance."
             : "This account is currently inactive or disabled. Please contact the administrator.")
+      });
+    }
+
+    // Dedicated Head Admin login gate: reject non-designated Admins BEFORE issuing any session token or cookie
+    if (isHeadAdminPortalLogin && !placementService.isDesignatedHeadAdmin(user)) {
+      return res.status(403).json({
+        success: false,
+        code: "HEAD_ADMIN_REQUIRED",
+        message: "Access denied: This login is restricted to authorized Head Admin accounts."
       });
     }
 
@@ -5420,6 +5582,16 @@ app.post("/api/auth/register-faculty", rateLimitRegistration, async (req, res) =
       return res.status(400).json({ success: false, message: "Profile picture must be a string." });
     }
 
+    // Reserve HEAD_ADMIN_USERNAMES before DB lookups, password hashing, or duplicate checks (prevents squatting and existence oracle)
+    const normUser = normalizeUsername(username);
+    if (normUser && placementService.getConfiguredHeadAdminUsernames().has(normUser.toLowerCase())) {
+      return res.status(403).json({
+        success: false,
+        code: "HEAD_ADMIN_REQUIRED",
+        message: "Forbidden: Reserved Head Admin usernames cannot be used for faculty registration."
+      });
+    }
+
     if (profilePic !== undefined && profilePic !== "" && !isValidImageUrl(profilePic)) {
       return res.status(400).json({ success: false, message: "Invalid profile picture URL format." });
     }
@@ -5486,7 +5658,6 @@ app.post("/api/auth/register-faculty", rateLimitRegistration, async (req, res) =
     }
 
     const primarySubject = facultySubjects.length > 0 ? facultySubjects[0] : "";
-    const normUser = normalizeUsername(username);
     const normEmail = normalizeEmail(email);
 
     const validation = validateUserFields({
@@ -14917,6 +15088,149 @@ app.use("/api", (req, res) => {
   res.status(404).json({ success: false, message: "API endpoint not found." });
 });
 
+// ============================================================================
+// HAP-3: PROTECTED HEAD ADMIN PORTAL SHELL (Stored Outside public/)
+// Never mounted via express.static(); every HTML/CSS/JS resource independently
+// enforces persistent session + active designated Head Admin authorization.
+// ============================================================================
+const HEAD_ADMIN_PROTECTED_DIR = path.join(__dirname, "protected", "head-admin");
+
+function setHeadAdminNoStoreHeaders(res) {
+  res.set({
+    "Cache-Control": "no-store, private",
+    "Pragma": "no-cache",
+    "Expires": "0",
+    "X-Content-Type-Options": "nosniff",
+    "Vary": "Cookie, Authorization"
+  });
+}
+
+function renderHeadAdminStatusHtml({ title, heading, message, linkHref, linkLabel }) {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light">
+  <title>${title}</title>
+  <style>
+    :root { color-scheme: light !important; }
+    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px 16px; background: #f1f6fd; color: #172b4d; font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    .card { width: 100%; max-width: 460px; background: #ffffff; border: 1px solid #dbe5f2; border-radius: 16px; padding: 32px 26px; text-align: center; box-shadow: 0 18px 40px rgba(16, 42, 86, 0.08); }
+    h1 { margin: 0 0 10px; font-size: 21px; color: #102a56; }
+    p { margin: 0 0 22px; font-size: 14px; line-height: 1.55; color: #526685; }
+    a { display: inline-flex; align-items: center; justify-content: center; min-height: 44px; padding: 10px 20px; border-radius: 10px; background: #102a56; color: #ffffff; text-decoration: none; font-size: 14px; font-weight: 700; }
+    a:hover, a:focus-visible { background: #1d4ed8; outline: none; }
+  </style>
+</head>
+<body>
+  <main class="card" role="alert">
+    <h1>${heading}</h1>
+    <p>${message}</p>
+    <a href="${linkHref}">${linkLabel}</a>
+  </main>
+</body>
+</html>`;
+}
+
+function sendHeadAdminAccessDenied(res, isHtml, message) {
+  setHeadAdminNoStoreHeaders(res);
+  if (isHtml) {
+    return res.status(403).type("html").send(
+      renderHeadAdminStatusHtml({
+        title: "Access Denied | CampusSphere",
+        heading: "Head Admin Access Required",
+        message: message || "Your current account is not authorized to access the CampusSphere Head Admin Portal.",
+        linkHref: "/head-admin/login",
+        linkLabel: "Go to Head Admin Login"
+      })
+    );
+  }
+  return res.status(403).json({
+    success: false,
+    code: "HEAD_ADMIN_REQUIRED",
+    message: message || "Forbidden: Only a designated Head Admin is authorized to access this resource."
+  });
+}
+
+function sendHeadAdminServiceUnavailable(res, isHtml) {
+  setHeadAdminNoStoreHeaders(res);
+  if (isHtml) {
+    return res.status(503).type("html").send(
+      renderHeadAdminStatusHtml({
+        title: "Service Unavailable | CampusSphere",
+        heading: "Service Temporarily Unavailable",
+        message: "The authentication or database service is temporarily unavailable. Your session has not been cleared. Please try again shortly.",
+        linkHref: "/head-admin",
+        linkLabel: "Retry"
+      })
+    );
+  }
+  return sendAuthServiceUnavailable(res);
+}
+
+function protectHeadAdminResource(filename, contentType, { isHtml = false } = {}) {
+  const filePath = path.join(HEAD_ADMIN_PROTECTED_DIR, filename);
+  return async (req, res) => {
+    setHeadAdminNoStoreHeaders(res);
+
+    // Fail closed with safe HTTP 503 (never clear session cookie) when MongoDB is disconnected
+    if (mongoose.connection.readyState !== 1) {
+      return sendHeadAdminServiceUnavailable(res, isHtml);
+    }
+
+    const authHeader = req.headers["authorization"] || req.headers["x-auth-token"];
+    const cookies = parseCookies(req.headers?.cookie);
+    const hasCredential = Boolean(authHeader || cookies[SESSION_COOKIE_NAME]);
+    if (!hasCredential) {
+      if (isHtml) {
+        return res.redirect(302, "/head-admin/login");
+      }
+      return res.status(401).json({
+        success: false,
+        message: "Authentication required to access this resource."
+      });
+    }
+
+    // Reuse existing session/Bearer authentication middleware (handles expiry, revocation, status, 503)
+    return authenticateRequest(req, res, () => {
+      if (!req.user) {
+        if (isHtml) {
+          return res.redirect(302, "/head-admin/login");
+        }
+        return res.status(401).json({
+          success: false,
+          message: "Authentication required to access this resource."
+        });
+      }
+      if (String(req.user.role || "").trim().toLowerCase() !== "admin") {
+        return sendHeadAdminAccessDenied(res, isHtml, "Access forbidden: Requires Head Admin authorization.");
+      }
+      if (getEffectiveAccountStatus(req.user) !== "active") {
+        return sendHeadAdminAccessDenied(res, isHtml, "Access forbidden: Active Head Admin account required.");
+      }
+      const allowlist = placementService.getConfiguredHeadAdminUsernames();
+      if (allowlist.size === 0 || !placementService.isDesignatedHeadAdmin(req.user)) {
+        return sendHeadAdminAccessDenied(res, isHtml, "Forbidden: Only a designated Head Admin is authorized to access this resource.");
+      }
+
+      setHeadAdminNoStoreHeaders(res);
+      res.set("Content-Type", contentType);
+      return res.sendFile(filePath);
+    });
+  };
+}
+
+app.get(["/head-admin", "/head-admin/"], protectHeadAdminResource("index.html", "text/html; charset=utf-8", { isHtml: true }));
+app.get("/head-admin/head-admin.css", protectHeadAdminResource("head-admin.css", "text/css; charset=utf-8"));
+app.get("/head-admin/head-admin.js", protectHeadAdminResource("head-admin.js", "application/javascript; charset=utf-8"));
+
+// Block any other /head-admin/* path from falling through to the public SPA index.html
+app.use("/head-admin", (req, res) => {
+  setHeadAdminNoStoreHeaders(res);
+  return res.status(404).json({ success: false, message: "Not found." });
+});
+
 // SPA fallback: any non-API GET request serves index.html for navigation routes.
 // File requests (containing extensions or dotfiles) that do not exist in public/ return 404.
 app.get(/.*/, (req, res) => {
@@ -15097,6 +15411,9 @@ app.filterDailyAttendanceFallback = filterDailyAttendanceFallback;
 app.resolveAttendanceQueryYear = resolveAttendanceQueryYear;
 app.resolveExpectedAcademicYearId = resolveExpectedAcademicYearId;
 app.parseTrustProxy = parseTrustProxy;
+app.shouldUseSecureCookie = shouldUseSecureCookie;
+app.validatePasswordStrength = validatePasswordStrength;
+app.MAX_PASSWORD_LENGTH = MAX_PASSWORD_LENGTH;
 app.isValidImageUrl = isValidImageUrl;
 app.detectImageMimeFromBuffer = detectImageMimeFromBuffer;
 app.isValidPdfBuffer = isValidPdfBuffer;

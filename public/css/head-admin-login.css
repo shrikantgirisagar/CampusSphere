@@ -1,0 +1,737 @@
+/* ============================================================================
+   CampusSphere — Dedicated Head Admin Login Styles
+   Light-mode institutional design system (scoped exclusively to /head-admin/login)
+   Typography: Aclonica (CampusSphere) • Cookie (Tagline) • Carter One (Header) • DM Sans (UI)
+   ============================================================================ */
+
+:root {
+  color-scheme: light !important;
+  --ha-bg: #f1f6fd;
+  --ha-surface: #ffffff;
+  --ha-navy: #102a56;
+  --ha-navy-deep: #0b1f42;
+  --ha-royal: #2563eb;
+  --ha-royal-hover: #1d4ed8;
+  --ha-text: #172b4d;
+  --ha-text-secondary: #526685;
+  --ha-text-muted: #64748b;
+  --ha-border: #dbe5f2;
+  --ha-border-strong: #c2d4ec;
+  --ha-error-bg: #fef2f2;
+  --ha-error-border: #fecaca;
+  --ha-error-text: #b91c1c;
+  --ha-warn-bg: #fffbeb;
+  --ha-warn-border: #fde68a;
+  --ha-warn-text: #92400e;
+  --ha-info-bg: #eff6ff;
+  --ha-info-border: #bfdbfe;
+  --ha-info-text: #1e40af;
+  --ha-success-bg: #f0fdf4;
+  --ha-success-border: #bbf7d0;
+  --ha-success-text: #166534;
+  --ha-font-ui: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root,
+  html,
+  body {
+    color-scheme: light !important;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  min-height: 100%;
+  background: radial-gradient(circle at 85% 10%, #dbeafe 0%, #f1f6fd 48%, #f8fbff 100%);
+  color: var(--ha-text);
+  font-family: var(--ha-font-ui);
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+.ha-login-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+}
+
+/* Institutional Header (Carter One exclusively for college name) */
+.ha-institution-header {
+  width: 100%;
+  background: #ffffff;
+  border-bottom: 1px solid var(--ha-border);
+  box-shadow: 0 1px 3px rgba(16, 42, 86, 0.04);
+}
+
+.ha-institution-inner {
+  max-width: 1200px;
+  margin: 0 auto;
+  padding: 12px 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ha-institution-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  text-decoration: none;
+  color: var(--ha-navy);
+  min-width: 0;
+}
+
+.ha-institution-logo {
+  width: 44px;
+  height: 44px;
+  object-fit: contain;
+  flex-shrink: 0;
+  border-radius: 10px;
+}
+
+.ha-college-name {
+  font-family: "Carter One", Georgia, serif;
+  font-weight: 400;
+  font-size: clamp(14px, 1.8vw, 20px);
+  line-height: 1.25;
+  letter-spacing: 0.02em;
+  color: var(--ha-navy);
+  text-align: center;
+}
+
+.ha-college-line {
+  display: inline;
+}
+
+/* Main Auth Container */
+.ha-main {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px 20px 44px;
+}
+
+.ha-auth-card {
+  width: 100%;
+  max-width: 980px;
+  background: var(--ha-surface);
+  border: 1px solid var(--ha-border);
+  border-radius: 20px;
+  box-shadow: 0 20px 48px rgba(16, 42, 86, 0.09), 0 4px 12px rgba(16, 42, 86, 0.04);
+  display: grid;
+  grid-template-columns: minmax(0, 1.02fr) minmax(0, 1fr);
+  overflow: hidden;
+}
+
+/* Left Showcase Panel */
+.ha-showcase-panel {
+  background: linear-gradient(155deg, var(--ha-navy-deep) 0%, var(--ha-navy) 54%, var(--ha-royal) 100%);
+  color: #ffffff;
+  padding: 44px 38px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 28px;
+}
+
+.ha-showcase-brand {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.ha-showcase-logo-wrap {
+  width: 68px;
+  height: 68px;
+  flex-shrink: 0;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.96);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.16);
+}
+
+.ha-showcase-logo-wrap img {
+  width: 50px;
+  height: 50px;
+  object-fit: contain;
+}
+
+.ha-showcase-brand-copy {
+  min-width: 0;
+}
+
+.ha-showcase-title {
+  display: block;
+  font-family: "Aclonica", Georgia, serif;
+  font-weight: 400;
+  font-size: 28px;
+  line-height: 1.15;
+  color: #ffffff;
+  letter-spacing: 0.01em;
+}
+
+.ha-brand-accent {
+  color: #93c5fd;
+}
+
+.ha-tagline {
+  margin: 6px 0 0;
+  font-family: "Cookie", Georgia, cursive;
+  font-size: 22px;
+  line-height: 1.25;
+  color: #e0eeff;
+}
+
+.ha-showcase-badge {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  font-size: 13px;
+  font-weight: 600;
+  color: #f8fbff;
+}
+
+.ha-highlights {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.ha-highlight-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+}
+
+.ha-highlight-icon {
+  width: 36px;
+  height: 36px;
+  flex-shrink: 0;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.13);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #dbeafe;
+}
+
+.ha-highlight-item strong {
+  display: block;
+  font-size: 14px;
+  font-weight: 700;
+  color: #ffffff;
+  margin-bottom: 3px;
+}
+
+.ha-highlight-item p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: rgba(235, 244, 255, 0.88);
+}
+
+/* Right Form Panel */
+.ha-form-panel {
+  padding: 36px 40px 34px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  background: var(--ha-surface);
+}
+
+.ha-top-bar {
+  margin-bottom: 20px;
+}
+
+.ha-back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 40px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--ha-border);
+  background: #f8fbff;
+  color: var(--ha-navy);
+  text-decoration: none;
+  font-size: 13px;
+  font-weight: 600;
+  transition: background-color 0.15s ease, border-color 0.15s ease;
+}
+
+.ha-back-link:hover,
+.ha-back-link:focus-visible {
+  background: #eff6ff;
+  border-color: var(--ha-border-strong);
+  outline: none;
+}
+
+.ha-mobile-brand {
+  display: none;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.ha-mobile-brand img {
+  width: 40px;
+  height: 40px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.ha-brand-title {
+  font-family: "Aclonica", Georgia, serif;
+  font-weight: 400;
+  font-size: 21px;
+  line-height: 1.15;
+  color: var(--ha-navy);
+}
+
+.ha-brand-title span {
+  color: var(--ha-royal);
+}
+
+.ha-tagline-mobile {
+  font-size: 18px;
+  color: var(--ha-text-secondary);
+  margin: 3px 0 0;
+}
+
+.ha-heading-block {
+  margin-bottom: 22px;
+}
+
+.ha-kicker {
+  display: inline-block;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--ha-royal);
+  letter-spacing: 0.04em;
+  margin-bottom: 6px;
+}
+
+.ha-heading-block h1 {
+  margin: 0 0 6px;
+  font-family: var(--ha-font-ui);
+  font-size: 26px;
+  font-weight: 700;
+  line-height: 1.25;
+  color: var(--ha-navy);
+}
+
+.ha-subtitle {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ha-text-secondary);
+}
+
+/* Alerts */
+.ha-alert {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  margin-bottom: 16px;
+  border: 1px solid transparent;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ha-alert p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.ha-alert-icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.ha-alert-error {
+  background: var(--ha-error-bg);
+  border-color: var(--ha-error-border);
+  color: var(--ha-error-text);
+  font-weight: 500;
+}
+
+.ha-alert-warn {
+  background: var(--ha-warn-bg);
+  border-color: var(--ha-warn-border);
+  color: var(--ha-warn-text);
+}
+
+.ha-alert-info {
+  background: var(--ha-info-bg);
+  border-color: var(--ha-info-border);
+  color: var(--ha-info-text);
+}
+
+.ha-alert-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.ha-retry-btn {
+  margin-top: 10px;
+  min-height: 40px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid #d97706;
+  background: #ffffff;
+  color: #92400e;
+  font-family: var(--ha-font-ui);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.ha-retry-btn:hover,
+.ha-retry-btn:focus-visible {
+  background: #fef3c7;
+  outline: none;
+}
+
+/* Form */
+.ha-form {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.ha-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ha-field label {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ha-navy);
+}
+
+.ha-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.ha-input-icon {
+  position: absolute;
+  left: 13px;
+  color: var(--ha-text-muted);
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+}
+
+.ha-input-wrap input {
+  width: 100%;
+  min-height: 46px;
+  padding: 11px 44px 11px 42px;
+  border: 1px solid var(--ha-border-strong);
+  border-radius: 10px;
+  background: #ffffff;
+  color: var(--ha-text);
+  font-family: var(--ha-font-ui);
+  font-size: 15px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ha-input-wrap input:focus {
+  outline: none;
+  border-color: var(--ha-royal);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+.ha-input-wrap input.ha-input-error {
+  border-color: var(--ha-error-text);
+  box-shadow: 0 0 0 3px rgba(185, 28, 28, 0.1);
+}
+
+.ha-input-wrap input:disabled {
+  background: #f1f5f9;
+  color: var(--ha-text-muted);
+  cursor: not-allowed;
+}
+
+.ha-eye-btn {
+  position: absolute;
+  right: 4px;
+  width: 40px;
+  height: 40px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--ha-text-muted);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.ha-eye-btn:hover,
+.ha-eye-btn:focus-visible {
+  background: #eff6ff;
+  color: var(--ha-navy);
+  outline: none;
+}
+
+.ha-field-error {
+  font-size: 12.5px;
+  color: var(--ha-error-text);
+  min-height: 0;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+/* Buttons */
+.ha-btn-primary {
+  min-height: 46px;
+  padding: 11px 20px;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: linear-gradient(135deg, var(--ha-navy) 0%, var(--ha-royal) 100%);
+  color: #ffffff;
+  font-family: var(--ha-font-ui);
+  font-size: 15px;
+  font-weight: 700;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  transition: opacity 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ha-btn-primary:hover:not(:disabled),
+.ha-btn-primary:focus-visible:not(:disabled) {
+  box-shadow: 0 8px 20px rgba(37, 99, 235, 0.28);
+  outline: none;
+}
+
+.ha-btn-primary:disabled {
+  opacity: 0.7;
+  cursor: not-allowed;
+}
+
+.ha-btn-secondary {
+  min-height: 44px;
+  padding: 10px 18px;
+  border: 1px solid var(--ha-border-strong);
+  border-radius: 10px;
+  background: #ffffff;
+  color: var(--ha-navy);
+  font-family: var(--ha-font-ui);
+  font-size: 14px;
+  font-weight: 600;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ha-btn-secondary:hover,
+.ha-btn-secondary:focus-visible {
+  background: #eff6ff;
+  outline: none;
+}
+
+.ha-submit-btn {
+  width: 100%;
+  margin-top: 4px;
+}
+
+/* Verified Session State */
+.ha-authenticated-card {
+  border: 1px solid var(--ha-success-border);
+  background: var(--ha-success-bg);
+  border-radius: 14px;
+  padding: 24px 20px;
+  text-align: center;
+  margin-bottom: 12px;
+}
+
+.ha-auth-ok-icon {
+  width: 56px;
+  height: 56px;
+  margin: 0 auto 12px;
+  border-radius: 14px;
+  background: #dcfce7;
+  color: var(--ha-success-text);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.ha-authenticated-card h2 {
+  margin: 0 0 6px;
+  font-size: 19px;
+  font-weight: 700;
+  color: var(--ha-success-text);
+}
+
+.ha-auth-user-label {
+  margin: 0 0 10px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--ha-navy);
+  overflow-wrap: anywhere;
+}
+
+.ha-auth-note {
+  margin: 0 0 18px;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--ha-text-secondary);
+}
+
+.ha-auth-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: center;
+}
+
+/* Footer Links */
+.ha-footer-links {
+  margin-top: 22px;
+  padding-top: 16px;
+  border-top: 1px solid var(--ha-border);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  font-size: 13px;
+}
+
+.ha-footer-links a {
+  color: var(--ha-text-secondary);
+  text-decoration: none;
+  font-weight: 600;
+  min-height: 40px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+}
+
+.ha-footer-links a:hover,
+.ha-footer-links a:focus-visible {
+  color: var(--ha-royal);
+  outline: none;
+}
+
+.ha-dot {
+  color: var(--ha-text-muted);
+}
+
+/* Responsive Breakpoints */
+@media (max-width: 900px) {
+  .ha-auth-card {
+    max-width: 520px;
+    grid-template-columns: 1fr;
+  }
+
+  .ha-showcase-panel {
+    display: none;
+  }
+
+  .ha-mobile-brand {
+    display: flex;
+  }
+
+  .ha-form-panel {
+    padding: 28px 26px 26px;
+  }
+}
+
+@media (max-width: 640px) {
+  .ha-institution-inner {
+    padding: 10px 14px;
+  }
+
+  .ha-institution-logo {
+    width: 38px;
+    height: 38px;
+  }
+
+  .ha-college-name {
+    font-size: 13.5px;
+    line-height: 1.2;
+  }
+
+  .ha-college-line {
+    display: block;
+  }
+
+  .ha-main {
+    padding: 18px 12px 32px;
+    align-items: flex-start;
+  }
+
+  .ha-auth-card {
+    border-radius: 16px;
+  }
+
+  .ha-form-panel {
+    padding: 22px 18px 22px;
+  }
+
+  .ha-heading-block h1 {
+    font-size: 23px;
+  }
+
+  .ha-input-wrap input {
+    font-size: 16px;
+  }
+
+  .ha-auth-actions {
+    flex-direction: column;
+  }
+
+  .ha-auth-actions .ha-btn-primary,
+  .ha-auth-actions .ha-btn-secondary {
+    width: 100%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition: none !important;
+  }
+}

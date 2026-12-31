@@ -52,6 +52,12 @@ async function runStaticAssetIntegrityTests() {
   const htmlFiles = fs.readdirSync(publicDir).filter(f => f.endsWith(".html"));
   assert(htmlFiles.length >= 4, `Found ${htmlFiles.length} HTML files in public/`);
 
+  // Explicit Express virtual routes whose HTML files live outside public/<route>
+  const expressVirtualRoutes = {
+    "/head-admin": "protected/head-admin/index.html",
+    "/head-admin/login": "public/head-admin-login.html"
+  };
+
   for (const htmlFile of htmlFiles) {
     const htmlContent = fs.readFileSync(path.join(publicDir, htmlFile), "utf8");
     const linkRegex = /(?:src|href)\s*=\s*["']([^"']+)["']/gi;
@@ -69,6 +75,14 @@ async function runStaticAssetIntegrityTests() {
       // Clean query strings and hashes
       const cleanPath = rawLink.split("?")[0].split("#")[0];
       if (!cleanPath) continue;
+
+      // Validate explicit Express virtual routes strictly against their mapped target file
+      if (Object.prototype.hasOwnProperty.call(expressVirtualRoutes, cleanPath)) {
+        const mappedRel = expressVirtualRoutes[cleanPath];
+        const mappedExists = fs.existsSync(path.join(rootDir, mappedRel));
+        assert(mappedExists, `[${htmlFile}] Express route '${rawLink}' resolves to disk at: ${mappedRel}`);
+        continue;
+      }
 
       // Handle root-relative or relative paths
       const relPath = cleanPath.startsWith("/") ? cleanPath.slice(1) : cleanPath;
