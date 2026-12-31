@@ -13,6 +13,7 @@ const mongoose = require("mongoose");
 
 const User = require("../models/User");
 const AcademicYear = require("../models/AcademicYear");
+const AuthSession = require("../models/AuthSession");
 const AcademicStore = require("../models/AcademicStore");
 const Attendance = require("../models/Attendance");
 const Timetable = require("../models/Timetable");
@@ -29,6 +30,7 @@ const Notice = require("../models/Notice");
 const ALL_MODELS = [
   { name: "User", model: User },
   { name: "AcademicYear", model: AcademicYear },
+  { name: "AuthSession", model: AuthSession, requiredIndexes: [{ key: { userId: 1, expiresAt: 1 } }] },
   { name: "AcademicStore", model: AcademicStore },
   { name: "Attendance", model: Attendance },
   { name: "Timetable", model: Timetable },
@@ -56,10 +58,10 @@ function getSchemaDeclaredIndexes(Model) {
     Model.schema.eachPath((pathname, schemaType) => {
       if (schemaType && schemaType.options && schemaType.options.unique) {
         const key = { [pathname]: 1 };
-        const sig = `${canonicalKey(key)}|1`;
+        const sig = `${canonicalKey(key)}|1||`;
         if (!seen.has(sig)) {
           seen.add(sig);
-          declared.push({ key, unique: true, partialFilterExpression: null });
+          declared.push({ key, unique: true, partialFilterExpression: null, expireAfterSeconds: null });
         }
       }
     });
@@ -68,10 +70,11 @@ function getSchemaDeclaredIndexes(Model) {
     for (const [key, opts] of Model.schema.indexes()) {
       const unique = Boolean(opts && opts.unique);
       const partial = opts && opts.partialFilterExpression ? opts.partialFilterExpression : null;
-      const sig = `${canonicalKey(key)}|${unique ? "1" : "0"}|${partial ? JSON.stringify(partial) : ""}`;
+      const expireAfterSeconds = (opts && typeof opts.expireAfterSeconds === "number") ? opts.expireAfterSeconds : null;
+      const sig = `${canonicalKey(key)}|${unique ? "1" : "0"}|${partial ? JSON.stringify(partial) : ""}|${expireAfterSeconds === null ? "" : expireAfterSeconds}`;
       if (!seen.has(sig)) {
         seen.add(sig);
-        declared.push({ key, unique, partialFilterExpression: partial });
+        declared.push({ key, unique, partialFilterExpression: partial, expireAfterSeconds });
       }
     }
   }
@@ -105,21 +108,25 @@ async function runReadOnlyIndexReview(conn = mongoose.connection) {
         name: idx.name,
         key: idx.key,
         unique: Boolean(idx.unique),
-        partialFilterExpression: idx.partialFilterExpression || null
+        partialFilterExpression: idx.partialFilterExpression || null,
+        expireAfterSeconds: typeof idx.expireAfterSeconds === "number" ? idx.expireAfterSeconds : null
       }));
 
       const declared = getSchemaDeclaredIndexes(target.model);
+      const explicitRequired = Array.isArray(target.requiredIndexes) ? target.requiredIndexes : [];
       for (const exp of declared) {
         const expSig = canonicalKey(exp.key);
+        const isExplicit = explicitRequired.some(reqIdx => canonicalKey(reqIdx.key) === expSig);
         const found = liveIndexes.find(live => {
           if (canonicalKey(live.key) !== expSig) return false;
           if (exp.unique && !live.unique) return false;
           if (exp.partialFilterExpression && !live.partialFilterExpression) return false;
+          if (exp.expireAfterSeconds !== null && live.expireAfterSeconds !== exp.expireAfterSeconds) return false;
           return true;
         });
         if (!found) {
           colSummary.missingDeclaredIndexes.push(exp);
-          if (exp.unique || exp.partialFilterExpression) {
+          if (exp.unique || exp.partialFilterExpression || exp.expireAfterSeconds !== null || isExplicit) {
             summary.missingCriticalCount++;
           }
         }

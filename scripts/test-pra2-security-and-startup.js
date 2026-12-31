@@ -151,6 +151,7 @@ async function main() {
   const app = require("../server");
   const User = require("../models/User");
   const AcademicYear = require("../models/AcademicYear");
+  const AuthSession = require("../models/AuthSession");
   const Timetable = require("../models/Timetable");
   const Mark = require("../models/Mark");
   const Attendance = require("../models/Attendance");
@@ -175,7 +176,7 @@ async function main() {
     // Explicitly create schema indexes first on empty test DB using non-destructive createIndexes,
     // plus an out-of-schema legacy index on timetables to verify PRA-2-B preservation!
     const allCriticalModels = [
-      User, AcademicYear, Attendance, Timetable, Mark,
+      User, AcademicYear, AuthSession, Attendance, Timetable, Mark,
       StudentAdvancementRequest, ProgressionBatch, Syllabus,
       StudentLifecycleLedger, PushSubscription, AcademicStore
     ];

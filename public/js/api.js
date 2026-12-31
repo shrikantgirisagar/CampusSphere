@@ -22,20 +22,14 @@
   const API_BASE_URL = typeof window !== "undefined" && window.API_BASE_URL ? window.API_BASE_URL : "";
 
   function getStoredAuthToken() {
-    try {
-      return sessionStorage.getItem("portalAuthToken") || "";
-    } catch (_) {
-      return "";
-    }
+    // Persistent browser sessions use HttpOnly server-managed cookies (no secrets in browser storage)
+    return "";
   }
 
-  function setStoredAuthToken(token) {
+  function setStoredAuthToken(_token) {
     try {
-      if (token) {
-        sessionStorage.setItem("portalAuthToken", token);
-      } else {
-        sessionStorage.removeItem("portalAuthToken");
-      }
+      sessionStorage.removeItem("portalAuthToken");
+      localStorage.removeItem("portalAuthToken");
     } catch (_) {}
   }
 
@@ -75,6 +69,7 @@
 
   async function authenticatedFetch(url, options = {}) {
     const optionsCopy = { ...options };
+    optionsCopy.credentials = optionsCopy.credentials || "include";
     optionsCopy.headers = getAuthHeaders(optionsCopy.headers || {});
 
     let response;
@@ -84,15 +79,13 @@
       throw new Error("Unable to connect to the server. Please check your connection and try again.");
     }
 
-    if (response && response.headers) {
-      const refreshed = response.headers.get("x-refreshed-token");
-      if (refreshed) {
-        setStoredAuthToken(refreshed);
-      }
+    if (response.status === 503) {
+      // Temporary server/database outage: never expire or redirect an active persistent session
+      return response;
     }
 
     if (response.status === 401) {
-      if (getStoredAuthToken() || (typeof window !== "undefined" && window.currentUser)) {
+      if (typeof window !== "undefined" && window.currentUser) {
         if (typeof window.handleSessionExpired === "function") {
           window.handleSessionExpired("Your session has expired. Please log in again.");
         }

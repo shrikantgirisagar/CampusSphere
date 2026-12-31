@@ -1053,6 +1053,297 @@ async function main() {
       "34. Semester 6 manual exclusion keeps student active in 6th Semester with pending request and valid JWT while selected peer auto-graduates and remains correctable"
     );
 
+    // -------------------------------------------------------------------------
+    // Step 2G-G: Placement & Progression Error-Response Sanitization Checks
+    // -------------------------------------------------------------------------
+    console.log("\n--- Step 2G-G: Placement & Progression Error-Response Sanitization ---");
+    const placementService = require("../services/placementService");
+    const origReconcile = placementService.reconcileStudentPlacement;
+    const origPreview = progressionService.previewSemesterAdvancementBatch;
+    const origExecute = progressionService.executeSemesterAdvancementBatch;
+    const origResolveTransition = progressionService.resolveSemesterTransitionForPlacement;
+    const gLeakTerms = [
+      "progressionbatches",
+      "operationId_1",
+      "secret-mongo-01",
+      "27017",
+      "MONGO_INTERNAL_CODE",
+      "FORGED_CODE",
+      "forged_untrusted_msg",
+      "secretSchemaPath",
+      "raw_transition_secret"
+    ];
+    const hasGLeak = (obj) => gLeakTerms.some(t => JSON.stringify(obj || {}).includes(t));
+
+    // Operational placement validation error preserved (400 INVALID_RECONCILIATION_ACTION)
+    const opPlaceRes = await request("POST", "/api/users/student/r4f_s6_keep/official-placement/reconcile", {
+      action: "bogus_action",
+      reason: "Test validation"
+    }, headToken);
+    check(
+      opPlaceRes.status === 400 && opPlaceRes.json?.code === "INVALID_RECONCILIATION_ACTION" &&
+      String(opPlaceRes.json?.message || "").includes("Invalid reconciliation action"),
+      "35a. Operational placement validation error preserves 400 INVALID_RECONCILIATION_ACTION",
+      `got ${opPlaceRes.status} ${JSON.stringify(opPlaceRes.json)}`
+    );
+
+    // Operational progression validation error preserved (400 INVALID_SEMESTER)
+    const opProgRes = await request("POST", "/api/admin/progression/batches/preview", {
+      sourceSemester: "99th Semester"
+    }, headToken);
+    check(
+      opProgRes.status === 400 && opProgRes.json?.code === "INVALID_SEMESTER" &&
+      String(opProgRes.json?.message || "").includes("Invalid sourceSemester"),
+      "35b. Operational progression validation error preserves 400 INVALID_SEMESTER",
+      `got ${opProgRes.status} ${JSON.stringify(opProgRes.json)}`
+    );
+
+    try {
+      // Duplicate-key E11000 -> safe 409 CONFLICT
+      placementService.reconcileStudentPlacement = async () => {
+        const e = new Error("E11000 duplicate key error collection: CampusSphere.progressionbatches index: operationId_1");
+        e.code = 11000;
+        throw e;
+      };
+      const dupG = await request("POST", "/api/users/student/r4f_s6_keep/official-placement/reconcile", {
+        action: "verify_official_placement", reason: "Dup test"
+      }, headToken);
+      check(
+        dupG.status === 409 && dupG.json?.code === "CONFLICT" && !hasGLeak(dupG.json),
+        "35c. Duplicate-key E11000 sanitized to safe 409 CONFLICT without raw DB details",
+        `got ${dupG.status} ${JSON.stringify(dupG.json)}`
+      );
+
+      // MongoNetworkError -> safe 503 SERVICE_UNAVAILABLE
+      progressionService.previewSemesterAdvancementBatch = async () => {
+        const e = new Error("failed to connect to server secret-mongo-01.internal:27017");
+        e.name = "MongoNetworkError";
+        throw e;
+      };
+      const netG = await request("POST", "/api/admin/progression/batches/preview", {
+        sourceSemester: "1st Semester"
+      }, headToken);
+      check(
+        netG.status === 503 && netG.json?.code === "SERVICE_UNAVAILABLE" && !hasGLeak(netG.json),
+        "35d. MongoNetworkError sanitized to safe 503 SERVICE_UNAVAILABLE without host/port details",
+        `got ${netG.status} ${JSON.stringify(netG.json)}`
+      );
+
+      // Mongoose ValidationError & CastError -> safe 400 INVALID_REQUEST
+      progressionService.previewSemesterAdvancementBatch = async () => {
+        const e = new Error("Validation failed at secretSchemaPath");
+        e.name = "ValidationError";
+        throw e;
+      };
+      const valG = await request("POST", "/api/admin/progression/batches/preview", {
+        sourceSemester: "1st Semester"
+      }, headToken);
+      placementService.reconcileStudentPlacement = async () => {
+        const e = new Error("Cast to ObjectId failed at secretSchemaPath");
+        e.name = "CastError";
+        throw e;
+      };
+      const castG = await request("POST", "/api/users/student/r4f_s6_keep/official-placement/reconcile", {
+        action: "verify_official_placement", reason: "Cast test"
+      }, headToken);
+      check(
+        valG.status === 400 && valG.json?.code === "INVALID_REQUEST" && !hasGLeak(valG.json) &&
+        castG.status === 400 && castG.json?.code === "INVALID_REQUEST" && !hasGLeak(castG.json),
+        "35e. Mongoose ValidationError and CastError sanitized to safe 400 INVALID_REQUEST",
+        `val=${valG.status}/${valG.json?.code} cast=${castG.status}/${castG.json?.code}`
+      );
+
+      // Unexpected error with raw error.code -> generic 500 without leaking raw code or message
+      placementService.reconcileStudentPlacement = async () => {
+        const e = new Error("Internal driver crash on secret-mongo-01");
+        e.code = "MONGO_INTERNAL_CODE";
+        throw e;
+      };
+      const rawCodeG = await request("POST", "/api/users/student/r4f_s6_keep/official-placement/reconcile", {
+        action: "verify_official_placement", reason: "Raw code test"
+      }, headToken);
+      check(
+        rawCodeG.status === 500 && rawCodeG.json?.code === "RECONCILIATION_FAILED" &&
+        rawCodeG.json?.message === "Unable to reconcile official student placement." && !hasGLeak(rawCodeG.json),
+        "35f. Unexpected error with raw error.code returns generic 500 RECONCILIATION_FAILED without raw code/message",
+        `got ${rawCodeG.status} ${JSON.stringify(rawCodeG.json)}`
+      );
+
+      // Non-operational error carrying numeric status < 500 is NOT trusted
+      progressionService.previewSemesterAdvancementBatch = async () => {
+        const e = new Error("forged_untrusted_msg");
+        e.status = 403;
+        e.code = "FORGED_CODE";
+        throw e;
+      };
+      const forgedG = await request("POST", "/api/admin/progression/batches/preview", {
+        sourceSemester: "1st Semester"
+      }, headToken);
+      check(
+        forgedG.status === 500 && forgedG.json?.code === "BATCH_PREVIEW_FAILED" && !hasGLeak(forgedG.json),
+        "35g. Non-operational error with forged status < 500 is not trusted and returns generic 500",
+        `got ${forgedG.status} ${JSON.stringify(forgedG.json)}`
+      );
+
+      // Null / primitive thrown value does not crash error helper
+      progressionService.previewSemesterAdvancementBatch = async () => { throw null; };
+      const nullG = await request("POST", "/api/admin/progression/batches/preview", {
+        sourceSemester: "1st Semester"
+      }, headToken);
+      check(
+        nullG.status === 500 && nullG.json?.code === "BATCH_PREVIEW_FAILED" && !hasGLeak(nullG.json),
+        "35h. Null thrown value handled safely as generic 500",
+        `got ${nullG.status} ${JSON.stringify(nullG.json)}`
+      );
+
+      // Operational 503 TRANSACTIONS_REQUIRED preserves structured contract
+      progressionService.executeSemesterAdvancementBatch = async () => {
+        const e = new Error("Semester batch advancement requires a transaction-capable MongoDB deployment.");
+        e.status = 503;
+        e.code = "TRANSACTIONS_REQUIRED";
+        e.isOperational = true;
+        e.atomicTransactionsSupported = false;
+        throw e;
+      };
+      const txG = await request("POST", "/api/admin/progression/batches/execute", {
+        sourceSemester: "1st Semester", operationId: "op-2gg-tx-check"
+      }, headToken);
+      check(
+        txG.status === 503 && txG.json?.code === "TRANSACTIONS_REQUIRED" && txG.json?.atomicTransactionsSupported === false,
+        "35i. Operational 503 TRANSACTIONS_REQUIRED contract preserved",
+        `got ${txG.status} ${JSON.stringify(txG.json)}`
+      );
+
+      // GET /api/advancement-requests/my sanitizes thrown DB/runtime errors inside eligibility (keeps HTTP 200 contract)
+      progressionService.resolveSemesterTransitionForPlacement = async () => {
+        const e = new Error("raw_transition_secret failed at secret-mongo-01:27017");
+        e.code = "MONGO_INTERNAL_CODE";
+        throw e;
+      };
+      const myErrRes = await request("GET", "/api/advancement-requests/my", null, r4fS6Keep.token);
+      check(
+        myErrRes.status === 200 &&
+        myErrRes.json?.success === true &&
+        myErrRes.json?.eligibility?.canSubmit === false &&
+        myErrRes.json?.eligibility?.code === "TRANSITION_UNAVAILABLE" &&
+        myErrRes.json?.eligibility?.message === "Unable to resolve next-semester transition right now. Please try again later." &&
+        !hasGLeak(myErrRes.json),
+        "35j. GET /api/advancement-requests/my sanitizes raw transition error inside HTTP 200 eligibility",
+        `got ${myErrRes.status} ${JSON.stringify(myErrRes.json?.eligibility)}`
+      );
+    } finally {
+      placementService.reconcileStudentPlacement = origReconcile;
+      progressionService.previewSemesterAdvancementBatch = origPreview;
+      progressionService.executeSemesterAdvancementBatch = origExecute;
+      progressionService.resolveSemesterTransitionForPlacement = origResolveTransition;
+    }
+
+    // -------------------------------------------------------------------------
+    // Step 2G-I Finding A: Progression preview nested transitionError sanitization
+    // -------------------------------------------------------------------------
+    console.log("\n--- Step 2G-I Finding A: Preview transitionError Sanitization ---");
+    const origGetActiveYear = academicYearService.getActiveAcademicYear;
+    const SAFE_AY_UNAVAILABLE = "Unable to verify active academic year configuration. Please try again later.";
+    const SAFE_MULTI_AY = "Data integrity error: Multiple academic years are marked active. Please contact administrator.";
+    const pLeakTerms = [
+      "academicyears",
+      "secret-mongo-01",
+      "27017",
+      "MONGO_INTERNAL_CODE",
+      "internal_cache_secret",
+      "raw_string_secret",
+      "raw_multi_ay_detail"
+    ];
+    const hasPLeak = (obj) => pLeakTerms.some(t => JSON.stringify(obj || {}).includes(t));
+
+    try {
+      // 1. MongoDB-style error with sensitive message and raw code (both GET & POST preview)
+      academicYearService.getActiveAcademicYear = async () => {
+        const e = new Error("MongoNetworkError on secret-mongo-01:27017 collection academicyears");
+        e.code = "MONGO_INTERNAL_CODE";
+        throw e;
+      };
+      const prevGetDb = await request("GET", "/api/admin/progression/batches/preview?sourceSemester=1st%20Semester", null, headToken);
+      const prevPostDb = await request("POST", "/api/admin/progression/batches/preview", { sourceSemester: "1st Semester" }, headToken);
+      check(
+        prevGetDb.status === 200 &&
+        prevGetDb.json?.preview?.transitionReady === false &&
+        prevGetDb.json?.preview?.transitionError?.code === "ACTIVE_ACADEMIC_YEAR_UNAVAILABLE" &&
+        prevGetDb.json?.preview?.transitionError?.message === SAFE_AY_UNAVAILABLE &&
+        !hasPLeak(prevGetDb.json) &&
+        prevPostDb.status === 200 &&
+        prevPostDb.json?.preview?.transitionReady === false &&
+        prevPostDb.json?.preview?.transitionError?.code === "ACTIVE_ACADEMIC_YEAR_UNAVAILABLE" &&
+        prevPostDb.json?.preview?.transitionError?.message === SAFE_AY_UNAVAILABLE &&
+        !hasPLeak(prevPostDb.json),
+        "36a. GET/POST preview sanitize MongoDB-style activeYear error inside nested transitionError",
+        `get=${JSON.stringify(prevGetDb.json?.preview?.transitionError)} post=${JSON.stringify(prevPostDb.json?.preview?.transitionError)}`
+      );
+
+      // 2. Unexpected ordinary runtime error
+      academicYearService.getActiveAcademicYear = async () => {
+        throw new Error("Cannot read internal_cache_secret");
+      };
+      const prevRuntime = await request("POST", "/api/admin/progression/batches/preview", { sourceSemester: "1st Semester" }, headToken);
+      check(
+        prevRuntime.status === 200 &&
+        prevRuntime.json?.preview?.transitionReady === false &&
+        prevRuntime.json?.preview?.transitionError?.code === "ACTIVE_ACADEMIC_YEAR_UNAVAILABLE" &&
+        prevRuntime.json?.preview?.transitionError?.message === SAFE_AY_UNAVAILABLE &&
+        !hasPLeak(prevRuntime.json),
+        "36b. Preview sanitizes ordinary runtime Error inside nested transitionError",
+        `got ${JSON.stringify(prevRuntime.json?.preview?.transitionError)}`
+      );
+
+      // 3. Null and primitive thrown values
+      academicYearService.getActiveAcademicYear = async () => { throw null; };
+      const prevNull = await request("POST", "/api/admin/progression/batches/preview", { sourceSemester: "1st Semester" }, headToken);
+      academicYearService.getActiveAcademicYear = async () => { throw "raw_string_secret"; };
+      const prevStr = await request("POST", "/api/admin/progression/batches/preview", { sourceSemester: "1st Semester" }, headToken);
+      check(
+        prevNull.status === 200 &&
+        prevNull.json?.preview?.transitionError?.code === "ACTIVE_ACADEMIC_YEAR_UNAVAILABLE" &&
+        prevNull.json?.preview?.transitionError?.message === SAFE_AY_UNAVAILABLE &&
+        prevStr.status === 200 &&
+        prevStr.json?.preview?.transitionError?.code === "ACTIVE_ACADEMIC_YEAR_UNAVAILABLE" &&
+        prevStr.json?.preview?.transitionError?.message === SAFE_AY_UNAVAILABLE &&
+        !hasPLeak(prevStr.json),
+        "36c. Preview handles null and primitive throws safely inside nested transitionError",
+        `null=${JSON.stringify(prevNull.json?.preview?.transitionError)} str=${JSON.stringify(prevStr.json?.preview?.transitionError)}`
+      );
+
+      // 4. Approved MULTIPLE_ACTIVE_YEARS preserves code with fixed safe message (ignores raw message)
+      academicYearService.getActiveAcademicYear = async () => {
+        const e = new Error("raw_multi_ay_detail on secret-mongo-01");
+        e.code = "MULTIPLE_ACTIVE_YEARS";
+        throw e;
+      };
+      const prevMulti = await request("POST", "/api/admin/progression/batches/preview", { sourceSemester: "1st Semester" }, headToken);
+      check(
+        prevMulti.status === 200 &&
+        prevMulti.json?.preview?.transitionReady === false &&
+        prevMulti.json?.preview?.transitionError?.code === "MULTIPLE_ACTIVE_YEARS" &&
+        prevMulti.json?.preview?.transitionError?.message === SAFE_MULTI_AY &&
+        !hasPLeak(prevMulti.json),
+        "36d. Preview preserves MULTIPLE_ACTIVE_YEARS code with fixed safe message",
+        `got ${JSON.stringify(prevMulti.json?.preview?.transitionError)}`
+      );
+    } finally {
+      academicYearService.getActiveAcademicYear = origGetActiveYear;
+    }
+
+    // 5. Restored successful preview response remains unchanged
+    const prevOk = await request("GET", "/api/admin/progression/batches/preview?sourceSemester=1st%20Semester", null, headToken);
+    check(
+      prevOk.status === 200 &&
+      prevOk.json?.success === true &&
+      prevOk.json?.preview?.currentSemester === "1st Semester" &&
+      prevOk.json?.preview?.targetSemester === "2nd Semester" &&
+      Array.isArray(prevOk.json?.preview?.eligibleStudents),
+      "36e. Successful batch preview response structure remains unchanged after stub restoration",
+      `got ${prevOk.status} ${JSON.stringify(prevOk.json?.preview?.transitionError)}`
+    );
+
   } finally {
     await new Promise(resolve => serverInstance.close(resolve));
     await mongoose.disconnect();

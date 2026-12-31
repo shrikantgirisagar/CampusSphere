@@ -3,7 +3,7 @@
 
 document.addEventListener("DOMContentLoaded", () => {
   // Set dynamic current year in footer
-  const yearEl = document.getElementById("aboutCopyrightYear");
+  const yearEl = document.getElementById("aboutCurrentYear");
   if (yearEl) yearEl.textContent = String(new Date().getFullYear());
 
   // Navigation Menu Toggle on Mobile (Matches Homepage Behavior)

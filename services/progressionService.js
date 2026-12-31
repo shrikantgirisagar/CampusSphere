@@ -67,6 +67,9 @@ function createServiceError(status, code, message, extra = null) {
   const err = new Error(message);
   err.status = status;
   err.code = code;
+  if ((status >= 400 && status < 500) || (status === 503 && code === "TRANSACTIONS_REQUIRED")) {
+    err.isOperational = true;
+  }
   if (extra && typeof extra === "object") {
     Object.assign(err, extra);
   }
@@ -684,12 +687,22 @@ async function previewSemesterAdvancementBatch({ sourceSemester, targetAcademicY
 
   // Fallback check against active year when no pending requests or all failed on academic-year rule
   const activeYearDoc = await academicYearService.getActiveAcademicYear().catch(err => ({ _err: err }));
-  if (activeYearDoc && activeYearDoc._err) {
+  if (activeYearDoc && Object.prototype.hasOwnProperty.call(activeYearDoc, "_err")) {
+    const rawErr = activeYearDoc._err;
+    const safeErr = rawErr !== null && typeof rawErr === "object" ? rawErr : null;
     transitionReady = false;
-    transitionError = {
-      code: activeYearDoc._err.code || "INVALID_ACADEMIC_YEAR_CONFIGURATION",
-      message: activeYearDoc._err.message
-    };
+    if (safeErr && safeErr.code === "MULTIPLE_ACTIVE_YEARS") {
+      transitionError = {
+        code: "MULTIPLE_ACTIVE_YEARS",
+        message: "Data integrity error: Multiple academic years are marked active. Please contact administrator."
+      };
+    } else {
+      console.error("Preview batch active academic year lookup error:", rawErr);
+      transitionError = {
+        code: "ACTIVE_ACADEMIC_YEAR_UNAVAILABLE",
+        message: "Unable to verify active academic year configuration. Please try again later."
+      };
+    }
   } else if (!activeYearDoc) {
     transitionReady = false;
     transitionError = {

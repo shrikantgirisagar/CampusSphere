@@ -4,22 +4,22 @@
    - Versioned Safe Static Asset Caching (Never caches /api)
    ============================================================================ */
 
-const CACHE_NAME = "campussphere-static-v36";
+const CACHE_NAME = "campussphere-static-v38";
 const STATIC_ASSETS = [
   "/",
   "/index.html",
   "/courses.html",
   "/about.html",
-  "/style.css",
-  "/script.js",
-  "/js/home-stats.js",
-  "/js/icons.js",
-  "/bgcode.js",
+  "/style.css?v=20261227_r1",
+  "/script.js?v=20261227_1b",
+  "/js/home-stats.js?v=20261226_s6",
+  "/js/icons.js?v=20261226_s6",
+  "/bgcode.js?v=20260916_24",
   "/manifest.json",
   "/favicon.ico",
   "/CampusSpheree.png",
   "/CampusSphere.png",
-  "/CampusSphere-logo.png"
+  "/CampusSphere-logo.png?v=20261027_opt"
 ];
 
 self.addEventListener("install", (event) => {

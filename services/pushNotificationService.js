@@ -108,6 +108,7 @@ function makePushError(message, statusCode = 400, code = "INVALID_PUSH_SUBSCRIPT
   const err = new Error(message);
   err.statusCode = statusCode;
   err.code = code;
+  err.isOperational = true;
   return err;
 }
 

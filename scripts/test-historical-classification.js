@@ -1135,7 +1135,7 @@ async function main() {
       connect: async (uri, opts) => { capturedConnOpts = opts; ownedClient.connection.readyState = 1; },
       disconnect: async () => { disconnectCount++; ownedClient.connection.readyState = 0; }
     };
-    const resOwned = await runDryRunAudit({ models: cleanModels, mongooseClient: ownedClient, mongoUri: "mongodb://user:secretpass@localhost:27017/db" });
+    const resOwned = await runDryRunAudit({ models: cleanModels, mongooseClient: ownedClient, mongoUri: "mongodb://test_user:test_pass@localhost:27017/db" });
     assert.strictEqual(resOwned.success, true);
     assert.strictEqual(capturedConnOpts.autoIndex, false);
     assert.strictEqual(capturedConnOpts.autoCreate, false);

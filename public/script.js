@@ -679,20 +679,14 @@ function bindCredentialsPhotoEvents() {
 
 
 function getStoredAuthToken() {
-  try {
-    return sessionStorage.getItem("portalAuthToken") || "";
-  } catch (_) {
-    return "";
-  }
+  // Persistent browser sessions use HttpOnly server-managed cookies (zero secrets in Web Storage)
+  return "";
 }
 
-function setStoredAuthToken(token) {
+function setStoredAuthToken(_token) {
   try {
-    if (token) {
-      sessionStorage.setItem("portalAuthToken", token);
-    } else {
-      sessionStorage.removeItem("portalAuthToken");
-    }
+    sessionStorage.removeItem("portalAuthToken");
+    localStorage.removeItem("portalAuthToken");
   } catch (_) {}
 }
 
@@ -719,7 +713,7 @@ function handleSessionExpired(customMessage) {
   if (isSessionExpiring) return;
   isSessionExpiring = true;
 
-  const wasAuthenticated = !!currentUser || !!getStoredAuthToken() || !!sessionStorage.getItem("portalUser");
+  const wasAuthenticated = !!currentUser || !!sessionStorage.getItem("portalUser");
 
   // 1. Stop treating the user as authenticated
   currentUser = null;
@@ -813,6 +807,7 @@ if (typeof window !== "undefined") {
 
 async function authenticatedFetch(url, options = {}) {
   const optionsCopy = { ...options };
+  optionsCopy.credentials = optionsCopy.credentials || "include";
   optionsCopy.headers = getAuthHeaders(optionsCopy.headers || {});
 
   let response;
@@ -822,15 +817,13 @@ async function authenticatedFetch(url, options = {}) {
     throw new Error("Unable to connect to the server. Please check your connection and try again.");
   }
 
-  if (response && response.headers) {
-    const refreshed = response.headers.get("x-refreshed-token");
-    if (refreshed && typeof setStoredAuthToken === "function") {
-      setStoredAuthToken(refreshed);
-    }
+  if (response.status === 503) {
+    // Temporary database/service outage: keep the user's persistent session intact and never redirect to login
+    return response;
   }
 
   if (response.status === 401) {
-    if (getStoredAuthToken() || currentUser) {
+    if (currentUser) {
       handleSessionExpired("Your session has expired. Please log in again.");
     }
   }
@@ -1025,7 +1018,7 @@ async function hydrateUsersFromServer(optionsOrForce = false) {
           }
           const nextUserSnap = JSON.stringify(currentUser);
           if (nextUserSnap !== prevUserSnap) {
-            sessionStorage.setItem("portalUser", nextUserSnap);
+            try { sessionStorage.removeItem("portalUser"); } catch (_) {}
           }
           if ($("userName") && $("userName").textContent !== currentUser.name) {
             $("userName").textContent = currentUser.name;
@@ -1147,7 +1140,7 @@ async function createUserOnServer(userData, options = {}) {
     const cleanUser = sanitizeClientUser(data.user);
     currentUser = cleanUser;
     try {
-      sessionStorage.setItem("portalUser", JSON.stringify(cleanUser));
+      sessionStorage.removeItem("portalUser");
     } catch (_) {}
   }
 
@@ -1284,6 +1277,7 @@ async function loginOnServer(role, username, password) {
   try {
     response = await fetch(`${API_BASE_URL}/api/auth/login`, {
       method: "POST",
+      credentials: "include",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ role, username, password })
     });
@@ -1324,9 +1318,8 @@ async function loginOnServer(role, username, password) {
     throw new Error((data && data.message) || getStatusErrorMessage(response.status, "Unable to log in."));
   }
 
-  if (data.token) {
-    setStoredAuthToken(data.token);
-  }
+  // Persistent session is managed via HttpOnly cookie; purge any legacy tokens in Web Storage
+  setStoredAuthToken("");
   return data.user;
 }
 
@@ -3185,7 +3178,11 @@ if ($("loginForm")) $("loginForm").addEventListener("submit", async e => {
         const knownIndex = roleList.findIndex(u => u.username.toLowerCase() === user.username.toLowerCase());
         if (knownIndex >= 0) roleList[knownIndex] = user;
         else roleList.push(user);
-        sessionStorage.setItem("portalUser", JSON.stringify(user));
+        try {
+          sessionStorage.removeItem("portalUser");
+          sessionStorage.removeItem("portalAuthToken");
+          localStorage.removeItem("portalAuthToken");
+        } catch (_) {}
 
         try {
           await hydrateUsersFromServer();
@@ -5553,7 +5550,6 @@ function initStudentProfilePage() {
 
       saveUsers();
       saveAcademicData();
-      sessionStorage.setItem("portalUser", JSON.stringify(currentUser));
 
       // Update topbar UI and profile avatar
       if ($("userName")) $("userName").textContent = currentUser.name;
@@ -5812,7 +5808,6 @@ function initFacultyProfilePage() {
       }
 
       saveUsers();
-      sessionStorage.setItem("portalUser", JSON.stringify(currentUser));
 
       // Update topbar UI and profile avatar
       if ($("userName")) $("userName").textContent = currentUser.name;
@@ -6070,7 +6065,6 @@ function initAdminProfilePage() {
       }
 
       saveUsers();
-      sessionStorage.setItem("portalUser", JSON.stringify(currentUser));
 
       // Update topbar UI and profile avatar
       if ($("userName")) $("userName").textContent = currentUser.name;
@@ -6236,7 +6230,6 @@ function bindEditProfileEvents() {
 
         saveUsers();
         currentUser = sanitizeClientUser(updated);
-        sessionStorage.setItem("portalUser", JSON.stringify(currentUser));
 
         $("userName").textContent = currentUser.name;
         updateUserAvatarUI();
@@ -6341,7 +6334,6 @@ function bindFacultyEditProfileEvents() {
           }
 
           saveUsers();
-          sessionStorage.setItem("portalUser", JSON.stringify(currentUser));
 
           closeFacultyEditProfileModal();
           $("userName").textContent = currentUser.name;
@@ -11729,7 +11721,6 @@ function facultyDashboard() {
     activeSubjectId = allFacultySubjects.length ? allFacultySubjects[0].id : "";
     if (currentUser && activeSubjectId && currentUser.subject !== activeSubjectId) {
       currentUser.subject = activeSubjectId;
-      sessionStorage.setItem("portalUser", JSON.stringify(currentUser));
     }
   }
 
@@ -12506,19 +12497,17 @@ async function logout() {
     } catch (_) {}
   } else {
     try {
-      const token = getStoredAuthToken();
-      if (token) {
-        await fetch(`${API_BASE_URL}/api/auth/logout`, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${token}`
-          }
-        }).catch(() => {});
-      }
+      await fetch(`${API_BASE_URL}/api/auth/logout`, {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" }
+      }).catch(() => {});
     } catch (_) {}
-    sessionStorage.removeItem("portalUser");
-    setStoredAuthToken("");
+    try {
+      sessionStorage.removeItem("portalUser");
+      sessionStorage.removeItem("portalAuthToken");
+      localStorage.removeItem("portalAuthToken");
+    } catch (_) {}
     currentUser = null;
   }
 
@@ -13184,7 +13173,6 @@ function bindSubjectEvents() {
             // Update current logged-in user session if they are affected
             if (currentUser && currentUser.subject === originalId) {
               currentUser.subject = id;
-              sessionStorage.setItem("portalUser", JSON.stringify(currentUser));
             }
           }
         }
@@ -13664,7 +13652,7 @@ async function cascadeDivisionSync({ action, courseYear, oldDivision, newDivisio
       });
     }
     if (sessionChanged) {
-      sessionStorage.setItem("portalUser", JSON.stringify(currentUser));
+      // Session identity is validated from the server HttpOnly cookie
     }
   }
 
@@ -14480,7 +14468,6 @@ function switchFacultyActiveSubject(subjectId) {
 
     setStoredFacultyUiSubject(currentUser.username, subjectId);
     currentUser.subject = subjectId;
-    sessionStorage.setItem("portalUser", JSON.stringify(currentUser));
 
     resetAttendanceFilters();
     activeTimetableSemester = getSemesterForSubject(subjectId);
@@ -14555,49 +14542,135 @@ function updateFacultySubjectSwitcher() {
 try { bindSubjectEvents(); } catch (e) { }
 try { bindDivisionEvents(); } catch (e) { }
 
-// Purge any legacy client-side localStorage caches so all data resides solely in MongoDB
+// Purge any legacy client-side storage caches so auth & data rely solely on server validation
 try {
   localStorage.removeItem("smartPortalUsers");
   localStorage.removeItem("smartPortalAcademic");
+  localStorage.removeItem("portalAuthToken");
+  sessionStorage.removeItem("portalAuthToken");
+  sessionStorage.removeItem("portalUser");
 } catch (_) { }
 
-const saved = sessionStorage.getItem("portalUser");
-const savedToken = getStoredAuthToken();
-if (saved && savedToken) {
+currentUser = null;
+
+// Ensure protected portal container stays hidden until the server verifies the persistent cookie session
+if ($("app")) {
+  $("app").classList.add("hidden");
+}
+
+async function restorePersistentSession(options = {}) {
+  const { fromBFCache = false } = options || {};
+  let res;
   try {
-    currentUser = sanitizeClientUser(JSON.parse(saved));
-    sessionStorage.setItem("portalUser", JSON.stringify(currentUser));
+    res = await fetch(`${API_BASE_URL}/api/auth/session`, {
+      method: "GET",
+      credentials: "include",
+      cache: "no-store"
+    });
   } catch (err) {
-    console.error("Session restore error:", err);
-    sessionStorage.removeItem("portalUser");
-    setStoredAuthToken("");
-    currentUser = null;
+    // Network error: do not treat as logout or clear active session state
+    console.warn("Persistent session check unavailable:", err && err.message ? err.message : err);
+    return "unavailable";
   }
-} else {
-  sessionStorage.removeItem("portalUser");
-  setStoredAuthToken("");
+
+  if (res.status === 503) {
+    // Temporary MongoDB/service outage: preserve session cookie & do not redirect to login
+    console.warn("Authentication service temporarily unavailable (HTTP 503).");
+    if (typeof showToast === "function") {
+      showToast("Authentication service is temporarily unavailable. Please try again shortly.", "error");
+    }
+    return "unavailable";
+  }
+
+  if (!res.ok) {
+    console.warn("Persistent session check returned HTTP", res.status);
+    return "unavailable";
+  }
+
+  let data = null;
+  try {
+    data = await res.json();
+  } catch (_) {
+    return "unavailable";
+  }
+
+  if (data && data.authenticated && data.user) {
+    currentUser = sanitizeClientUser(data.user);
+    if (typeof window !== "undefined") window.currentUser = currentUser;
+    // Only hydrate and open portal if we are not already showing it for the same active user
+    if (!fromBFCache || ($("app") && $("app").classList.contains("hidden"))) {
+      if ($("publicHome")) {
+        $("publicHome").classList.add("hidden");
+        $("publicHome").style.setProperty("display", "none", "important");
+      }
+      if ($("loginPage")) {
+        $("loginPage").classList.add("hidden");
+        $("loginPage").style.setProperty("display", "none", "important");
+      }
+      if ($("signupPage")) {
+        $("signupPage").classList.add("hidden");
+        $("signupPage").style.setProperty("display", "none", "important");
+      }
+      document.querySelectorAll(".bg-orb").forEach(el => { el.style.display = "none"; });
+      try {
+        await hydrateUsersFromServer();
+        await hydrateAcademicDataFromServer();
+      } catch (hErr) {
+        console.warn("Session hydration warning:", hErr);
+      }
+      if (currentUser && $("sidebarNav")) {
+        openPortal();
+      }
+    }
+    return true;
+  }
+
+  // Confirmed unauthenticated (HTTP 200 authenticated: false) — hide protected portal and clear stale state
   currentUser = null;
-}
-
-if (currentUser && getStoredAuthToken()) {
-  hydrateAcademicDataFromServer();
-}
-
-// ============================================================================
-// APP BOOTSTRAP & SESSION RESTORATION (DIRECT FROM MONGODB)
-// ============================================================================
-hydrateUsersFromServer();
-
-if (currentUser && getStoredAuthToken() && $("sidebarNav")) {
-  openPortal();
-}
-
-window.addEventListener("pageshow", () => {
-  if (!currentUser) {
-    closeSignupModal();
-    resetLoginForm();
+  if (typeof window !== "undefined") window.currentUser = null;
+  try {
+    sessionStorage.removeItem("portalUser");
+    sessionStorage.removeItem("portalAuthToken");
+    localStorage.removeItem("portalAuthToken");
+  } catch (_) {}
+  if ($("app") && !$("app").classList.contains("hidden")) {
+    $("app").classList.add("hidden");
+    if ($("sidebarNav")) $("sidebarNav").innerHTML = "";
+    if ($("content")) $("content").innerHTML = "";
+    if (typeof window.CampusSpherePublic?.showHome === "function") {
+      window.CampusSpherePublic.showHome();
+    }
   }
-});
+  return false;
+}
+
+// Detect standalone Admin Syllabus Console so dashboard-wide bootstrap, polling, and auto-sync do not run there
+const IS_STANDALONE_SYLLABUS_PAGE = Boolean(
+  typeof document !== "undefined" &&
+  document.getElementById("adminSyllabusApp") &&
+  !document.getElementById("app") &&
+  !document.getElementById("publicHome")
+);
+
+// ============================================================================
+// APP BOOTSTRAP & SERVER-VERIFIED PERSISTENT SESSION RESTORATION
+// ============================================================================
+if (!IS_STANDALONE_SYLLABUS_PAGE) {
+  hydrateUsersFromServer();
+  restorePersistentSession();
+
+  window.addEventListener("pageshow", (event) => {
+    if (event && event.persisted) {
+      // Re-validate session on browser Back/Forward cache restore so logged-out portals are never exposed
+      restorePersistentSession({ fromBFCache: true });
+      return;
+    }
+    if (!currentUser) {
+      closeSignupModal();
+      resetLoginForm();
+    }
+  });
+}
 
 // ============================================================================
 // CONTINUOUS BACKGROUND AUTOMATIC SYNCHRONIZATION ENGINE (ALWAYS ON)
@@ -14608,6 +14681,7 @@ let isUniversalSyncInProgress = false;
 let _lastSyncedDivisionsSig = "";
 
 async function executeUniversalAutoSync(force = false) {
+  if (IS_STANDALONE_SYLLABUS_PAGE) return;
   if (isUniversalSyncInProgress) return;
   if (!force && typeof document !== "undefined" && document.hidden) return;
   isUniversalSyncInProgress = true;
@@ -14659,28 +14733,30 @@ async function executeUniversalAutoSync(force = false) {
   }
 }
 
-// 1. Cross-tab synchronization via localStorage events
-window.addEventListener("storage", (e) => {
-  if (e.key === "campussphere_divisions_sync" || e.key === "campussphere_academic_sync" || e.key === "campussphere_users_sync") {
-    executeUniversalAutoSync(true);
-  }
-});
+if (!IS_STANDALONE_SYLLABUS_PAGE) {
+  // 1. Cross-tab synchronization via localStorage events
+  window.addEventListener("storage", (e) => {
+    if (e.key === "campussphere_divisions_sync" || e.key === "campussphere_academic_sync" || e.key === "campussphere_users_sync") {
+      executeUniversalAutoSync(true);
+    }
+  });
 
-// 2. Tab focus & visibility wake-up synchronization
-window.addEventListener("focus", () => executeUniversalAutoSync());
-document.addEventListener("visibilitychange", () => {
-  if (document.visibilityState === "visible") {
+  // 2. Tab focus & visibility wake-up synchronization
+  window.addEventListener("focus", () => executeUniversalAutoSync());
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") {
+      executeUniversalAutoSync();
+    }
+  });
+
+  // 3. Continuous background heartbeat (Every 12 seconds - Always ON)
+  setInterval(() => {
     executeUniversalAutoSync();
-  }
-});
+  }, 12000);
 
-// 3. Continuous background heartbeat (Every 12 seconds - Always ON)
-setInterval(() => {
+  // Run initial universal auto-sync on load
   executeUniversalAutoSync();
-}, 12000);
-
-// Run initial universal auto-sync on load
-executeUniversalAutoSync();
+}
 
 
 
@@ -16108,7 +16184,7 @@ executeUniversalAutoSync();
   updateActiveNav();
 
   window.addEventListener("hashchange", () => {
-    if (sessionStorage.getItem("portalUser") && getStoredAuthToken()) return;
+    if (currentUser) return;
     const h = window.location.hash.toLowerCase();
     if (h === "#signup") {
       const isSignupVisible = Boolean(signup && !signup.classList.contains("hidden") && signup.style.display !== "none");
@@ -16128,25 +16204,9 @@ executeUniversalAutoSync();
     }
   });
 
-  /* If a logged-in session is restored, the existing openPortal()
-     remains authoritative and hides this public layer. */
-  const savedSession = sessionStorage.getItem("portalUser");
-  const hasToken = !!getStoredAuthToken();
-  if (savedSession && hasToken) {
-    if (home) {
-      home.classList.add("hidden");
-      home.style.setProperty("display", "none", "important");
-    }
-    if (login) {
-      login.classList.add("hidden");
-      login.style.setProperty("display", "none", "important");
-    }
-    if (signup) {
-      signup.classList.add("hidden");
-      signup.style.setProperty("display", "none", "important");
-    }
-    document.querySelectorAll(".bg-orb").forEach(el => { el.style.display = "none"; });
-  } else if (window.location.hash.toLowerCase() === "#signup" || window.location.pathname.toLowerCase().startsWith("/signup")) {
+  /* If a logged-in session is restored asynchronously via GET /api/auth/session,
+     restorePersistentSession() hides this public layer and invokes openPortal(). */
+  if (window.location.hash.toLowerCase() === "#signup" || window.location.pathname.toLowerCase().startsWith("/signup")) {
     showSignup("student", false);
   } else if (window.location.hash.toLowerCase() === "#faculty-login" || window.location.hash.toLowerCase() === "#facultylogin") {
     if (typeof setLoginRole === "function") setLoginRole("faculty");
@@ -16465,7 +16525,10 @@ function renderSyllabusCards(syllabi, maxMb) {
   const container = $("syllabusContentContainer");
   if (!container) return;
 
-  const isAdmin = currentUser && currentUser.role === "admin";
+  const effectiveUser = IS_STANDALONE_SYLLABUS_PAGE
+    ? (typeof window !== "undefined" ? window.currentUser : null)
+    : currentUser;
+  const isAdmin = Boolean(effectiveUser && effectiveUser.role === "admin");
   const syllabiMap = new Map();
   (syllabi || []).forEach(s => syllabiMap.set(Number(s.yearLevel || s.semester), s));
 

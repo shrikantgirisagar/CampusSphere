@@ -310,6 +310,101 @@ async function main() {
   assert(unknownDelRes.status === 404, "Unknown API DELETE route returns HTTP 404");
   assert(unknownDelRes.body?.success === false, "Unknown API DELETE route returns structured JSON");
 
+  // Step 2G-E: Global Express error handler sanitization (415, Option A 500 across NODE_ENV, headersSent)
+  const routerStack = (serverProcess.router || serverProcess._router)?.stack || [];
+  const errorLayers = routerStack.filter(layer => typeof layer.handle === "function" && layer.handle.length === 4);
+  const globalErrorHandler = errorLayers.length > 0 ? errorLayers[errorLayers.length - 1].handle : null;
+  assert(typeof globalErrorHandler === "function", "Global 4-argument Express error handler located on app stack");
+
+  const invokeGlobalError = (err, headersSent = false) => {
+    let statusCode = null;
+    let jsonBody = null;
+    let forwarded = undefined;
+    const req = { method: "POST", path: "/api/test-error" };
+    const res = {
+      headersSent,
+      status(code) {
+        statusCode = code;
+        return this;
+      },
+      json(payload) {
+        jsonBody = payload;
+        return this;
+      }
+    };
+    const next = (e) => { forwarded = e; };
+    globalErrorHandler(err, req, res, next);
+    return { statusCode, jsonBody, forwarded };
+  };
+
+  if (globalErrorHandler) {
+    // 415 with generic status
+    const raw415Msg = "secret parser detail /var/uploads/private.bin";
+    const err415Generic = new Error(raw415Msg);
+    err415Generic.status = 415;
+    const r415Gen = invokeGlobalError(err415Generic);
+    assert(
+      r415Gen.statusCode === 415 &&
+      r415Gen.jsonBody?.success === false &&
+      r415Gen.jsonBody?.message === "Unsupported media type." &&
+      !JSON.stringify(r415Gen.jsonBody).includes(raw415Msg),
+      "Global handler sanitizes generic err.status=415 to 'Unsupported media type.' without raw echo"
+    );
+
+    // 415 with INVALID_FILE_TYPE code
+    const rawPdfMsg = "disallowed file path C:\\internal\\secret.exe";
+    const err415Pdf = new Error(rawPdfMsg);
+    err415Pdf.code = "INVALID_FILE_TYPE";
+    const r415Pdf = invokeGlobalError(err415Pdf);
+    assert(
+      r415Pdf.statusCode === 415 &&
+      r415Pdf.jsonBody?.success === false &&
+      r415Pdf.jsonBody?.message === "Only PDF files are allowed." &&
+      !JSON.stringify(r415Pdf.jsonBody).includes(rawPdfMsg),
+      "Global handler sanitizes INVALID_FILE_TYPE to 'Only PDF files are allowed.' without raw echo"
+    );
+
+    // Option A: HTTP 500 always returns generic "Internal server error." regardless of NODE_ENV
+    const prevNodeEnv = process.env.NODE_ENV;
+    const sensitiveMsg = "MongoNetworkError: secret-db-host:27017 C:\\internal\\server.js";
+    try {
+      const envCases = [
+        { label: "production", apply: () => { process.env.NODE_ENV = "production"; } },
+        { label: "test", apply: () => { process.env.NODE_ENV = "test"; } },
+        { label: "development", apply: () => { process.env.NODE_ENV = "development"; } },
+        { label: "unset", apply: () => { delete process.env.NODE_ENV; } }
+      ];
+      for (const envCase of envCases) {
+        envCase.apply();
+        const err500 = new Error(sensitiveMsg);
+        const r500 = invokeGlobalError(err500);
+        const serialized = JSON.stringify(r500.jsonBody || {});
+        const keys = Object.keys(r500.jsonBody || {}).sort().join(",");
+        assert(
+          r500.statusCode === 500 &&
+          keys === "message,success" &&
+          r500.jsonBody?.success === false &&
+          r500.jsonBody?.message === "Internal server error." &&
+          !serialized.includes("secret-db-host") &&
+          !serialized.includes("27017") &&
+          !serialized.includes("server.js") &&
+          !serialized.includes("stack"),
+          `Global handler returns generic 500 'Internal server error.' when NODE_ENV=${envCase.label}`
+        );
+      }
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = prevNodeEnv;
+    }
+
+    // res.headersSent delegation
+    const sentErr = new Error("Already sent test error");
+    const rSent = invokeGlobalError(sentErr, true);
+    assert(
+      rSent.forwarded === sentErr && rSent.statusCode === null && rSent.jsonBody === null,
+      "Global handler delegates to next(err) when res.headersSent is true"
+    );
+  }
+
   // -------------------------------------------------------------
   // 7. Rate Limiting Tests
   // -------------------------------------------------------------

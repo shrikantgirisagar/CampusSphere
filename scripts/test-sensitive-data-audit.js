@@ -359,6 +359,207 @@ async function run() {
     assert(matchFailure === false, "scrypt password verification rejects incorrect credentials");
     assert(matchEmpty === false, "Empty password hash safely rejects authentication without crashing");
 
+    // =========================================================================
+    // SECTION 7: Secret Scanner Detection & Redaction Verification (Synthetic Only)
+    // =========================================================================
+    console.log("\n--- SECTION 7: Secret Scanner (check-secrets.js) Positive & Negative Tests ---");
+
+    const { scanText } = require("./check-secrets");
+
+    // Build synthetic fixtures dynamically so this test file itself never triggers check-secrets.js
+    const synVapid = "VAPID_PRIVATE_KEY=" + "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-abcde";
+    const synMongoStd = "mongodb://" + "svc_user" + ":" + "P4ssw0rd99" + "@db.internal.invalid:27017/app";
+    const synMongoSrv = "mongodb+srv://" + "atlas_user" + ":" + "SecretToken99" + "@cluster0.invalid/app";
+    const synApiKey = "sk-" + "proj-" + "SyntheticApiKeyValue1234567890";
+    const synGoogleKey = "AIza" + "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q";
+    const synGithubKey = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8";
+    const synAwsKey = "AKIA" + "0123456789ABCDEF";
+    const synJwt = "eyJ" + "hbGciOiJIUzI1NiJ9" + "." + "eyJ" + "zdWIiOiIxMjM0NTY3ODkwIn0" + "." + "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";
+    const synPem = "-----BEGIN " + "PRIVATE KEY-----";
+    const synRsaPem = "-----BEGIN " + "RSA PRIVATE KEY-----";
+    const synScrypt = "scrypt$16384$8$1$" + "AbCdEfGhIjKlMnOpQr" + "$" + "ZyXwVuTsRqPoNmLkJiHgFeDcBa0123456789_-";
+
+    // Positive detections
+    assert(scanText(synVapid, "fake.env").some(v => v.rule.includes("VAPID")), "Detects synthetic VAPID_PRIVATE_KEY");
+    assert(scanText(synMongoStd, "fake.js").some(v => v.rule.includes("MongoDB")), "Detects synthetic generic mongodb:// credentials");
+    assert(scanText(synMongoSrv, "fake.js").some(v => v.rule.includes("MongoDB")), "Detects synthetic mongodb+srv:// credentials");
+    assert(scanText(synApiKey, "fake.js").some(v => v.rule.includes("API Key")), "Detects synthetic sk-proj API key");
+    assert(scanText(synGoogleKey, "fake.js").some(v => v.rule.includes("API Key")), "Detects synthetic Google API key");
+    assert(scanText(synGithubKey, "fake.js").some(v => v.rule.includes("API Key")), "Detects synthetic GitHub token");
+    assert(scanText(synAwsKey, "fake.js").some(v => v.rule.includes("API Key")), "Detects synthetic AWS access key ID");
+    assert(scanText(synJwt, "fake.js").some(v => v.rule.includes("JWT")), "Detects synthetic JWT-like token");
+    assert(scanText(synPem, "fake.pem").some(v => v.rule.includes("PEM")), "Detects synthetic PEM private key block");
+    assert(scanText(synRsaPem, "fake.pem").some(v => v.rule.includes("PEM")), "Detects synthetic RSA PEM private key block");
+    assert(scanText(synScrypt, "unlisted/file.js").some(v => v.rule.includes("Scrypt")), "Detects synthetic scrypt hash outside allowlist");
+
+    // Redaction invariant: violation objects never include matched secret text
+    const redactionCheck = scanText(synVapid + "\n" + synApiKey, "fake.txt");
+    assert(
+      redactionCheck.length === 2 &&
+      redactionCheck.every(v => !Object.prototype.hasOwnProperty.call(v, "snippet") && !JSON.stringify(v).includes("SyntheticApiKey")),
+      "Scanner violation metadata never exposes matched secret values"
+    );
+
+    // Negative checks: placeholders, redacted docs, harmless URLs/vars must not trigger
+    const safeCases = [
+      ["VAPID_PRIVATE_KEY=" + "replace_with_your_generated_vapid_private_key", "fake.env"],
+      ["mongodb+srv://<db_username>:<db_password>@cluster0.mongodb.net/db", "README.md"],
+      ["mongodb://test_user:test_pass@127.0.0.1:27017/testdb", "scripts/example.js"],
+      ["mongodb+srv://***:***@cluster.example/db", "docs/audit.md"],
+      ["mongodb://127.0.0.1:27017/campussphere", "config.js"],
+      ["https://fonts.googleapis.com/css2?family=DM+Sans&display=swap", "public/index.html"],
+      ["const apiKeyName = process.env.OPENAI_API_KEY || '';", "app.js"],
+      [synScrypt, "scripts/test-sensitive-data-audit.js"]
+    ];
+    for (const [sample, fp] of safeCases) {
+      assert(scanText(sample, fp).length === 0, `Ignores safe/placeholder input in ${fp}`);
+    }
+
+    // =========================================================================
+    // SECTION 8: Image Upload & URL Validation Hardening (Synthetic Data Only)
+    // =========================================================================
+    console.log("\n--- SECTION 8: Image Upload & URL Validation Hardening ---");
+
+    process.env.NODE_ENV = "test";
+    process.env.CAMPUSSPHERE_SKIP_STARTUP = "1";
+    process.env.MONGODB_URI = "mongodb://127.0.0.1:27017/ImageValidation_Unit_test";
+    process.env.SESSION_SECRET = "test_image_validation_secret_32chars_long_xyz";
+    const app = require("../server.js");
+
+    const pngHeader = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D]);
+    const jpgHeader = Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46]);
+    const webpHeader = Buffer.from("RIFF\x24\x00\x00\x00WEBP", "latin1");
+
+    const validPngDataUrl = `data:image/png;base64,${pngHeader.toString("base64")}`;
+    const validJpgDataUrl = `data:image/jpeg;base64,${jpgHeader.toString("base64")}`;
+    const validWebpDataUrl = `data:image/webp;base64,${webpHeader.toString("base64")}`;
+
+    // 1-3: Valid PNG, JPEG, WebP
+    assert(app.isValidImageUrl(validPngDataUrl) === true, "Accepts valid PNG data URL");
+    assert(app.isValidImageUrl(validJpgDataUrl) === true, "Accepts valid JPEG data URL");
+    assert(app.isValidImageUrl(validWebpDataUrl) === true, "Accepts valid WebP data URL");
+    assert(app.prepareAttachmentDataUrl(validPngDataUrl, "ok.png")?.mimeType === "image/png", "Attachment accepts valid PNG");
+    assert(app.prepareAttachmentDataUrl(validJpgDataUrl, "ok.jpg")?.mimeType === "image/jpeg", "Attachment accepts valid JPEG");
+    assert(app.prepareAttachmentDataUrl(validWebpDataUrl, "ok.webp")?.mimeType === "image/webp", "Attachment accepts valid WebP");
+
+    // 4-6: SVG, SVG with misleading MIME, HTML disguised as image
+    const svgPayload = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>', "utf8");
+    const htmlPayload = Buffer.from("<!DOCTYPE html><html><script>alert(1)</script></html>", "utf8");
+    assert(app.isValidImageUrl(`data:image/svg+xml;base64,${svgPayload.toString("base64")}`) === false, "Rejects SVG base64 data URL");
+    assert(app.isValidImageUrl("data:image/svg+xml;utf8,%3Csvg%3E%3C/svg%3E") === false, "Rejects SVG utf8 data URL");
+    assert(app.isValidImageUrl(`data:image/png;base64,${svgPayload.toString("base64")}`) === false, "Rejects SVG disguised with image/png MIME");
+    assert(app.isValidImageUrl(`data:image/png;base64,${htmlPayload.toString("base64")}`) === false, "Rejects HTML disguised with image/png MIME");
+    assert(app.prepareAttachmentDataUrl(`data:image/png;base64,${svgPayload.toString("base64")}`, "evil.png") === null, "Attachment rejects SVG disguised as PNG");
+    assert(app.prepareAttachmentDataUrl(`data:image/webp;base64,${htmlPayload.toString("base64")}`, "evil.webp") === null, "Attachment rejects HTML disguised as WebP");
+
+    // 7-9: Wrong signature, empty data, malformed Base64
+    const badSig = Buffer.from("NOT_AN_IMAGE_SIGNATURE_BYTES", "utf8");
+    assert(app.isValidImageUrl(`data:image/png;base64,${badSig.toString("base64")}`) === false, "Rejects invalid file signature");
+    assert(app.isValidImageUrl("data:image/png;base64,") === false, "Rejects empty image data URL");
+    assert(app.isValidImageUrl("data:image/png;base64,!!!not-base64!!!") === false, "Rejects malformed Base64 characters");
+    assert(app.isValidImageUrl("data:image/png;base64,abc") === false, "Rejects malformed Base64 length");
+    assert(app.prepareAttachmentDataUrl("data:image/jpeg;base64,iVBORw==", "bad.jpg") === null, "Attachment rejects malformed Base64");
+
+    // 10-11: Exact byte-limit boundaries (512 KB profile image & 10 MB attachment)
+    const exactProfileBuf = Buffer.concat([pngHeader, Buffer.alloc(app.MAX_PROFILE_IMAGE_BYTES - pngHeader.length, 0x41)]);
+    const overProfileBuf = Buffer.concat([pngHeader, Buffer.alloc(app.MAX_PROFILE_IMAGE_BYTES - pngHeader.length + 1, 0x41)]);
+    assert(exactProfileBuf.length === app.MAX_PROFILE_IMAGE_BYTES, "Profile exact fixture equals MAX_PROFILE_IMAGE_BYTES");
+    assert(app.isValidImageUrl(`data:image/png;base64,${exactProfileBuf.toString("base64")}`) === true, "Accepts profile image exactly at 512 KB decoded limit");
+    assert(app.isValidImageUrl(`data:image/png;base64,${overProfileBuf.toString("base64")}`) === false, "Rejects profile image exceeding 512 KB decoded limit by 1 byte");
+
+    const exactAttBuf = Buffer.concat([jpgHeader, Buffer.alloc(app.MAX_ATTACHMENT_BYTES - jpgHeader.length, 0x42)]);
+    const overAttBuf = Buffer.concat([jpgHeader, Buffer.alloc(app.MAX_ATTACHMENT_BYTES - jpgHeader.length + 1, 0x42)]);
+    assert(exactAttBuf.length === app.MAX_ATTACHMENT_BYTES, "Attachment exact fixture equals MAX_ATTACHMENT_BYTES");
+    assert(app.prepareAttachmentDataUrl(`data:image/jpeg;base64,${exactAttBuf.toString("base64")}`, "exact.jpg")?.buffer.length === app.MAX_ATTACHMENT_BYTES, "Accepts attachment image exactly at 10 MB decoded limit");
+    assert(app.prepareAttachmentDataUrl(`data:image/jpeg;base64,${overAttBuf.toString("base64")}`, "over.jpg") === null, "Rejects attachment image exceeding 10 MB decoded limit by 1 byte");
+
+    // 12: Declared MIME / signature mismatch & .svg URL extension
+    assert(app.isValidImageUrl(`data:image/png;base64,${jpgHeader.toString("base64")}`) === false, "Rejects JPEG bytes declared as image/png");
+    assert(app.prepareAttachmentDataUrl(`data:image/png;base64,${jpgHeader.toString("base64")}`, "mismatch.png") === null, "Attachment rejects JPEG bytes declared as image/png");
+    assert(app.isValidImageUrl("https://cdn.example.invalid/avatar.svg") === false, "Rejects remote .svg URL");
+    assert(app.isValidImageUrl("/assets/icon.svg?v=1") === false, "Rejects local .svg path with query string");
+
+    // 13: Existing valid URL behavior & dangerous scheme rejection
+    assert(app.isValidImageUrl("") === true, "Allows empty profilePic");
+    assert(app.isValidImageUrl("https://cdn.example.invalid/avatar.png") === true, "Allows valid https image URL");
+    assert(app.isValidImageUrl("/CampusSphere-logo.png?v=20261027_opt") === true, "Allows valid root-relative PNG URL");
+    assert(app.isValidImageUrl("./CampusSphere-logo.png") === true, "Allows valid relative PNG URL");
+    assert(app.isValidImageUrl("javascript:alert(1)") === false, "Rejects javascript: URL");
+    assert(app.isValidImageUrl("//evil.example/pic.png") === false, "Rejects protocol-relative URL");
+
+    // 14: Verify every profilePic route in server.js enforces isValidImageUrl (and migrate has no conflicting length check)
+    const serverSrc = fs.readFileSync(path.resolve(__dirname, "../server.js"), "utf8");
+    const isValidCallCount = (serverSrc.match(/isValidImageUrl\(/g) || []).length;
+    assert(isValidCallCount >= 5, `server.js defines and enforces isValidImageUrl across all 4 profilePic routes (found ${isValidCallCount})`);
+    assert(!serverSrc.includes("picStr.length > 512 * 1024"), "Migration route uses decoded byte limit via isValidImageUrl instead of raw string length");
+    assert(app.detectImageMimeFromBuffer(pngHeader) === "image/png", "detectImageMimeFromBuffer verifies full 8-byte PNG signature");
+    assert(app.detectImageMimeFromBuffer(Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x00, 0x00, 0x00, 0x00])) === null, "detectImageMimeFromBuffer rejects truncated/fake 4-byte PNG header");
+    assert(app.detectImageMimeFromBuffer(jpgHeader) === "image/jpeg", "detectImageMimeFromBuffer verifies JPEG signature");
+    assert(app.detectImageMimeFromBuffer(webpHeader) === "image/webp", "detectImageMimeFromBuffer verifies WebP signature");
+    assert(app.detectImageMimeFromBuffer(svgPayload) === null, "detectImageMimeFromBuffer rejects SVG bytes");
+    assert(app.detectImageMimeFromBuffer(htmlPayload) === null, "detectImageMimeFromBuffer rejects HTML bytes");
+
+    // =========================================================================
+    // SECTION 9: PDF Attachment & Header Signature Validation (Synthetic Data Only)
+    // =========================================================================
+    console.log("\n--- SECTION 9: PDF Attachment & Header Signature Validation ---");
+
+    const minPdf = Buffer.from("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n", "latin1");
+    const binPdf = Buffer.concat([Buffer.from("%PDF-1.7\r\n%", "latin1"), Buffer.from([0xE2, 0xE3, 0xCF, 0xD3, 0x0A]), Buffer.from("%%EOF\n", "latin1")]);
+    const bomPdf = Buffer.concat([Buffer.from([0xEF, 0xBB, 0xBF]), Buffer.from("%PDF-2.0\n%%EOF\n", "latin1")]);
+    const pdf20Header = Buffer.from("%PDF-2.0\n", "latin1");
+    const offsetPolyglot = Buffer.from("<html><script>alert(1)</script>%PDF-1.4\n%%EOF\n", "latin1");
+    const svgPolyglot = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg">%PDF-1.4</svg>', "latin1");
+    const leadingSpacePdf = Buffer.from("   %PDF-1.4\n%%EOF\n", "latin1");
+    const badVerPdf = Buffer.from("%PDF-9.9\n%%EOF\n", "latin1");
+    const fakeHeaderPdf = Buffer.from("%PDF-FAKE\n%%EOF\n", "latin1");
+    const gluedHeaderPdf = Buffer.from("%PDF-1.4XYZ\n%%EOF\n", "latin1");
+    const shortHeaderPdf = Buffer.from("%PDF-", "latin1");
+    const randomBin = Buffer.from([0xDE, 0xAD, 0xBE, 0xEF, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55]);
+
+    // 1-3: Valid minimal PDF, binary comment PDF, UTF-8 BOM PDF (offset 3)
+    assert(app.prepareAttachmentDataUrl(`data:application/pdf;base64,${minPdf.toString("base64")}`, "min.pdf")?.mimeType === "application/pdf", "Accepts valid minimal PDF 1.4");
+    assert(app.prepareAttachmentDataUrl(`data:application/pdf;base64,${binPdf.toString("base64")}`, "bin.pdf")?.mimeType === "application/pdf", "Accepts valid PDF 1.7 with binary bytes after header");
+    assert(app.prepareAttachmentDataUrl(`data:application/pdf;base64,${bomPdf.toString("base64")}`, "bom.pdf")?.mimeType === "application/pdf", "Accepts valid PDF 2.0 immediately after UTF-8 BOM");
+    assert(app.isValidPdfBuffer(pdf20Header) === true, "Accepts PDF 2.0 header");
+
+    // 4-5: Empty PDF & invalid Base64
+    assert(app.prepareAttachmentDataUrl("data:application/pdf;base64,", "empty.pdf") === null, "Rejects empty PDF data URL");
+    assert(app.isValidPdfBuffer(Buffer.alloc(0)) === false, "Rejects empty PDF buffer");
+    assert(app.prepareAttachmentDataUrl("data:application/pdf;base64,!!!not-base64!!!", "bad64.pdf") === null, "Rejects malformed Base64 PDF");
+    assert(app.prepareAttachmentDataUrl("data:application/pdf;base64,abc", "badlen.pdf") === null, "Rejects invalid Base64 length PDF");
+
+    // 6-10: HTML, PNG, SVG, random binary, polyglots, and incorrect PDF headers
+    assert(app.prepareAttachmentDataUrl(`data:application/pdf;base64,${htmlPayload.toString("base64")}`, "h.pdf") === null, "Rejects HTML declared as PDF");
+    assert(app.prepareAttachmentDataUrl(`data:application/pdf;base64,${pngHeader.toString("base64")}`, "p.pdf") === null, "Rejects PNG declared as PDF");
+    assert(app.prepareAttachmentDataUrl(`data:application/pdf;base64,${svgPayload.toString("base64")}`, "s.pdf") === null, "Rejects SVG declared as PDF");
+    assert(app.prepareAttachmentDataUrl(`data:application/pdf;base64,${randomBin.toString("base64")}`, "r.pdf") === null, "Rejects random binary declared as PDF");
+    assert(app.prepareAttachmentDataUrl(`data:application/pdf;base64,${offsetPolyglot.toString("base64")}`, "poly.pdf") === null, "Rejects HTML/%PDF polyglot not starting at offset 0");
+    assert(app.prepareAttachmentDataUrl(`data:application/pdf;base64,${svgPolyglot.toString("base64")}`, "svgpoly.pdf") === null, "Rejects SVG/%PDF polyglot");
+    assert(app.isValidPdfBuffer(leadingSpacePdf) === false, "Rejects leading-whitespace PDF offset");
+    assert(app.isValidPdfBuffer(badVerPdf) === false, "Rejects unsupported PDF version %PDF-9.9");
+    assert(app.isValidPdfBuffer(fakeHeaderPdf) === false, "Rejects fake header %PDF-FAKE");
+    assert(app.isValidPdfBuffer(gluedHeaderPdf) === false, "Rejects header without delimiter %PDF-1.4XYZ");
+    assert(app.isValidPdfBuffer(shortHeaderPdf) === false, "Rejects truncated %PDF- header");
+
+    // 11-12: Exact 10 MB decoded-byte limit boundaries
+    const exactPdfBuf = Buffer.concat([minPdf, Buffer.alloc(app.MAX_ATTACHMENT_BYTES - minPdf.length, 0x20)]);
+    const overPdfBuf = Buffer.concat([minPdf, Buffer.alloc(app.MAX_ATTACHMENT_BYTES - minPdf.length + 1, 0x20)]);
+    assert(exactPdfBuf.length === app.MAX_ATTACHMENT_BYTES, "PDF exact fixture equals MAX_ATTACHMENT_BYTES");
+    assert(app.prepareAttachmentDataUrl(`data:application/pdf;base64,${exactPdfBuf.toString("base64")}`, "exact.pdf")?.buffer.length === app.MAX_ATTACHMENT_BYTES, "Accepts PDF exactly at 10 MB decoded limit");
+    assert(app.prepareAttachmentDataUrl(`data:application/pdf;base64,${overPdfBuf.toString("base64")}`, "over.pdf") === null, "Rejects PDF exceeding 10 MB decoded limit by 1 byte");
+
+    // 13: File-based verifyPdfMagicBytes & verifyAttachmentMagicBytes checks (isolated temp files)
+    const tmpPdfOk = path.join(ISOLATED_TEST_DIR, "valid.pdf");
+    const tmpPdfBom = path.join(ISOLATED_TEST_DIR, "bom.pdf");
+    const tmpPdfPoly = path.join(ISOLATED_TEST_DIR, "poly.pdf");
+    fs.writeFileSync(tmpPdfOk, minPdf);
+    fs.writeFileSync(tmpPdfBom, bomPdf);
+    fs.writeFileSync(tmpPdfPoly, offsetPolyglot);
+    assert(app.verifyPdfMagicBytes(tmpPdfOk) === true && app.verifyAttachmentMagicBytes(tmpPdfOk) === "application/pdf", "File magic-byte checks accept valid PDF");
+    assert(app.verifyPdfMagicBytes(tmpPdfBom) === true && app.verifyAttachmentMagicBytes(tmpPdfBom) === "application/pdf", "File magic-byte checks accept BOM-prefixed PDF");
+    assert(app.verifyPdfMagicBytes(tmpPdfPoly) === false && app.verifyAttachmentMagicBytes(tmpPdfPoly) === null, "File magic-byte checks reject HTML/%PDF polyglot");
+
   } finally {
     // Clean up only test artifacts created inside the isolated scratch test environment
     try {

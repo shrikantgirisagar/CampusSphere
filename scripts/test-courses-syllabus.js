@@ -478,6 +478,285 @@ async function main() {
   assert(altDeleteRes.status === 200 && altDeleteRes.body?.success, "Admin deletes alternate year syllabus record cleanly (200)");
 
   // -------------------------------------------------------------
+  // TEST SECTION 5B: Step 2G-C Multer & Filesystem Error Sanitization
+  // -------------------------------------------------------------
+  console.log("\n--- SECTION 5B: Multer & Filesystem Error Sanitization (POST & PUT) ---");
+  const { Writable } = require("stream");
+  const buildRawMultipart = (boundary, parts) => {
+    const crlf = "\r\n";
+    const chunks = [];
+    for (const part of parts) {
+      chunks.push(Buffer.from(
+        `--${boundary}${crlf}` +
+        `Content-Disposition: form-data; name="${part.name}"` +
+        (part.filename ? `; filename="${part.filename}"` : "") +
+        crlf +
+        (part.contentType ? `Content-Type: ${part.contentType}${crlf}` : "") +
+        crlf
+      ));
+      chunks.push(Buffer.isBuffer(part.value) ? part.value : Buffer.from(String(part.value)));
+      chunks.push(Buffer.from(crlf));
+    }
+    chunks.push(Buffer.from(`--${boundary}--${crlf}`));
+    const body = Buffer.concat(chunks);
+    return {
+      body,
+      headers: {
+        "Content-Type": `multipart/form-data; boundary=${boundary}`,
+        "Content-Length": body.length
+      }
+    };
+  };
+
+  const uploadTargets = [
+    { method: "POST", path: "/api/syllabus" },
+    { method: "PUT", path: "/api/syllabus/1" }
+  ];
+
+  // 1-3. LIMIT_FILE_COUNT, LIMIT_UNEXPECTED_FILE, malformed multipart (no boundary & truncated body)
+  for (const target of uploadTargets) {
+    const twoFiles = buildRawMultipart(`----TwoFiles${crypto.randomBytes(6).toString("hex")}`, [
+      { name: "yearLevel", value: "1" },
+      { name: "file", filename: "a.pdf", contentType: "application/pdf", value: validPdfBuffer },
+      { name: "file", filename: "b.pdf", contentType: "application/pdf", value: validPdfBuffer }
+    ]);
+    const rCount = await request(target.method, target.path, twoFiles.body, adminToken, twoFiles.headers);
+    assert(
+      rCount.status === 400 && rCount.body?.message === "Only one PDF file may be uploaded at a time.",
+      `${target.method} ${target.path} LIMIT_FILE_COUNT returns safe 400`
+    );
+
+    const wrongField = buildRawMultipart(`----WrongField${crypto.randomBytes(6).toString("hex")}`, [
+      { name: "yearLevel", value: "1" },
+      { name: "avatar", filename: "a.pdf", contentType: "application/pdf", value: validPdfBuffer }
+    ]);
+    const rField = await request(target.method, target.path, wrongField.body, adminToken, wrongField.headers);
+    assert(
+      rField.status === 400 && rField.body?.message === "Unexpected upload field. Please submit the PDF using the file field.",
+      `${target.method} ${target.path} LIMIT_UNEXPECTED_FILE returns safe 400`
+    );
+
+    const noBoundaryBody = Buffer.from("corrupted multipart data");
+    const rNoBoundary = await request(target.method, target.path, noBoundaryBody, adminToken, {
+      "Content-Type": "multipart/form-data",
+      "Content-Length": noBoundaryBody.length
+    });
+    assert(
+      rNoBoundary.status === 400 &&
+      rNoBoundary.body?.message === "Invalid multipart upload request." &&
+      !JSON.stringify(rNoBoundary.body).includes("Boundary not found"),
+      `${target.method} ${target.path} missing multipart boundary returns safe 400`
+    );
+
+    const truncBoundary = `----Trunc${crypto.randomBytes(6).toString("hex")}`;
+    const truncBody = Buffer.from(
+      `--${truncBoundary}\r\n` +
+      `Content-Disposition: form-data; name="file"; filename="cut.pdf"\r\n` +
+      `Content-Type: application/pdf\r\n\r\n%PDF-1.4\n`
+    );
+    const rTrunc = await request(target.method, target.path, truncBody, adminToken, {
+      "Content-Type": `multipart/form-data; boundary=${truncBoundary}`,
+      "Content-Length": truncBody.length
+    });
+    assert(
+      rTrunc.status === 400 &&
+      rTrunc.body?.message === "Invalid multipart upload request." &&
+      !JSON.stringify(rTrunc.body).includes("Unexpected end of form"),
+      `${target.method} ${target.path} truncated multipart body returns safe 400`
+    );
+  }
+
+  // 4-6. Simulated filesystem errors (EACCES, ENOSPC with temp path) & unknown runtime error containing misleading keywords
+  const origCreateWriteStream = fs.createWriteStream;
+  const leakPathFragment = path.join(tmpUploadDir, "syllabi");
+  const injectedErrors = [
+    {
+      name: "EACCES filesystem error",
+      makeErr: () => {
+        const e = new Error(`EACCES: permission denied, open '${path.join(leakPathFragment, "first-year", "secret.pdf")}'`);
+        e.code = "EACCES";
+        return e;
+      }
+    },
+    {
+      name: "ENOSPC filesystem error",
+      makeErr: () => {
+        const e = new Error(`ENOSPC: no space left on device, write '${path.join(leakPathFragment, "first-year", "disk.pdf")}'`);
+        e.code = "ENOSPC";
+        return e;
+      }
+    },
+    {
+      name: "Unknown runtime error containing boundary/unexpected/form words",
+      makeErr: () => new Error(`Unexpected boundary form storage fault at '${leakPathFragment}'`)
+    }
+  ];
+  try {
+    for (const scenario of injectedErrors) {
+      fs.createWriteStream = function (targetPath, ...args) {
+        if (String(targetPath || "").startsWith(tmpUploadDir)) {
+          return new Writable({
+            write(_chunk, _enc, cb) {
+              cb(scenario.makeErr());
+            }
+          });
+        }
+        return origCreateWriteStream.call(fs, targetPath, ...args);
+      };
+      for (const target of uploadTargets) {
+        const payload = createMultipartPayload({ yearLevel: "1" }, { filename: "fs_fail.pdf", buffer: validPdfBuffer });
+        const rFail = await request(target.method, target.path, payload.body, adminToken, payload.headers);
+        const bodyStr = JSON.stringify(rFail.body || {});
+        assert(
+          rFail.status === 500 &&
+          rFail.body?.message === "Failed to process uploaded file." &&
+          !bodyStr.includes(tmpUploadDir) &&
+          !bodyStr.includes("EACCES") &&
+          !bodyStr.includes("ENOSPC") &&
+          !bodyStr.includes("Unexpected boundary form"),
+          `${target.method} ${target.path} ${scenario.name} returns sanitized 500 with zero path/internal leak`
+        );
+      }
+    }
+  } finally {
+    fs.createWriteStream = origCreateWriteStream;
+  }
+
+  // 7. Existing LIMIT_FILE_SIZE -> 413 on an isolated secondary instance with 1 MB limit
+  const prevMaxMb = process.env.SYLLABUS_MAX_FILE_SIZE_MB;
+  let smallLimitServer = null;
+  try {
+    process.env.SYLLABUS_MAX_FILE_SIZE_MB = "1";
+    delete require.cache[require.resolve("../server.js")];
+    const smallLimitApp = require("../server.js");
+    smallLimitServer = http.createServer(smallLimitApp);
+    await new Promise((res) => smallLimitServer.listen(0, "127.0.0.1", res));
+    const smallPort = smallLimitServer.address().port;
+    const reqSmall = (method, reqPath, body, headers) => new Promise((resolve, reject) => {
+      const r = http.request({
+        host: "127.0.0.1",
+        port: smallPort,
+        path: reqPath,
+        method,
+        headers: { Authorization: `Bearer ${adminToken}`, ...headers }
+      }, (resp) => {
+        let txt = "";
+        resp.on("data", (c) => { txt += c; });
+        resp.on("end", () => {
+          let json = null;
+          try { json = JSON.parse(txt); } catch (_) { json = txt; }
+          resolve({ status: resp.statusCode, body: json });
+        });
+      });
+      r.on("error", reject);
+      r.write(body);
+      r.end();
+    });
+    const over1MbPdf = Buffer.concat([validPdfBuffer, Buffer.alloc(1024 * 1024 + 512, 0x20)]);
+    for (const target of uploadTargets) {
+      const overPayload = createMultipartPayload({ yearLevel: "1" }, { filename: "too_big.pdf", buffer: over1MbPdf });
+      const rBig = await reqSmall(target.method, target.path, overPayload.body, overPayload.headers);
+      assert(
+        rBig.status === 413 &&
+        rBig.body?.message === "The selected PDF exceeds the maximum allowed size of 1 MB.",
+        `${target.method} ${target.path} LIMIT_FILE_SIZE returns unchanged 413 message`
+      );
+    }
+  } finally {
+    if (smallLimitServer) await new Promise((res) => smallLimitServer.close(res));
+    if (prevMaxMb === undefined) delete process.env.SYLLABUS_MAX_FILE_SIZE_MB; else process.env.SYLLABUS_MAX_FILE_SIZE_MB = prevMaxMb;
+  }
+
+  // 8-9. Post-stub restoration check: valid upload, replace, and cleanup still succeed
+  const postPayload = createMultipartPayload({ yearLevel: "1" }, { filename: "Post_Stub_Valid.pdf", buffer: validPdfBuffer });
+  const postUp = await request("POST", "/api/syllabus", postPayload.body, adminToken, postPayload.headers);
+  const postRepPayload = createMultipartPayload({}, { filename: "Post_Stub_Replaced.pdf", buffer: replacePdfBuffer });
+  const postRep = await request("PUT", "/api/syllabus/1", postRepPayload.body, adminToken, postRepPayload.headers);
+  const postDel = await request("DELETE", "/api/syllabus/1", null, adminToken);
+  assert(
+    postUp.status === 200 && postRep.status === 200 && postDel.status === 200,
+    "Valid PDF upload, replace, and delete continue succeeding after error-sanitization tests"
+  );
+
+  // -------------------------------------------------------------
+  // TEST SECTION 5C: Step 2G-E Post-Commit Cleanup Warning Sanitization
+  // -------------------------------------------------------------
+  console.log("\n--- SECTION 5C: Post-Commit Cleanup Warning Sanitization ---");
+  const SAFE_CLEANUP_WARNING = "Previous syllabus file cleanup could not be completed and was logged for review.";
+  const origUnlinkSync = fs.unlinkSync;
+  const origSyllabusFind = Syllabus.find;
+  try {
+    // Seed a valid Year 1 PDF to replace and then delete while fs.unlinkSync fails
+    const seedPayload = createMultipartPayload({ yearLevel: "1" }, { filename: "Cleanup_Seed.pdf", buffer: validPdfBuffer });
+    const seedRes = await request("POST", "/api/syllabus", seedPayload.body, adminToken, seedPayload.headers);
+    assert(seedRes.status === 200 && seedRes.body?.success === true, "Cleanup test seed upload succeeds (200)");
+
+    fs.unlinkSync = function (targetPath) {
+      if (String(targetPath || "").startsWith(tmpUploadDir)) {
+        const err = new Error(`EPERM: operation not permitted, unlink '${targetPath}'`);
+        err.code = "EPERM";
+        throw err;
+      }
+      return origUnlinkSync.call(fs, targetPath);
+    };
+
+    const putWarnPayload = createMultipartPayload({}, { filename: "Cleanup_Replaced.pdf", buffer: replacePdfBuffer });
+    const putWarnRes = await request("PUT", "/api/syllabus/1", putWarnPayload.body, adminToken, putWarnPayload.headers);
+    const putWarnBody = JSON.stringify(putWarnRes.body || {});
+    assert(
+      putWarnRes.status === 200 &&
+      putWarnRes.body?.success === true &&
+      putWarnRes.body?.fileCleanupWarning === SAFE_CLEANUP_WARNING &&
+      !putWarnBody.includes(tmpUploadDir) &&
+      !putWarnBody.includes("EPERM") &&
+      !putWarnBody.includes("unlink"),
+      "PUT /api/syllabus/1 preserves HTTP 200 with sanitized fileCleanupWarning on unlink failure"
+    );
+
+    const delWarnRes = await request("DELETE", "/api/syllabus/1", null, adminToken);
+    const delWarnBody = JSON.stringify(delWarnRes.body || {});
+    assert(
+      delWarnRes.status === 200 &&
+      delWarnRes.body?.success === true &&
+      delWarnRes.body?.fileCleanupWarning === SAFE_CLEANUP_WARNING &&
+      !delWarnBody.includes(tmpUploadDir) &&
+      !delWarnBody.includes("EPERM") &&
+      !delWarnBody.includes("unlink"),
+      "DELETE /api/syllabus/1 preserves HTTP 200 with sanitized fileCleanupWarning on unlink failure"
+    );
+  } finally {
+    fs.unlinkSync = origUnlinkSync;
+  }
+
+  try {
+    // Seed a valid Year 1 PDF and simulate DB failure inside isSyllabusStoragePathReferenced() during DELETE cleanup
+    const seedDbPayload = createMultipartPayload({ yearLevel: "1" }, { filename: "Cleanup_Db_Seed.pdf", buffer: validPdfBuffer });
+    const seedDbRes = await request("POST", "/api/syllabus", seedDbPayload.body, adminToken, seedDbPayload.headers);
+    assert(seedDbRes.status === 200 && seedDbRes.body?.success === true, "Cleanup DB-fault seed upload succeeds (200)");
+
+    Syllabus.find = function () {
+      const dbErr = new Error("MongoNetworkError: failed to connect to internal-db.local:27017 collection syllabi");
+      dbErr.name = "MongoNetworkError";
+      return { select: () => ({ lean: async () => { throw dbErr; } }) };
+    };
+
+    const delDbWarnRes = await request("DELETE", "/api/syllabus/1", null, adminToken);
+    const delDbWarnBody = JSON.stringify(delDbWarnRes.body || {});
+    assert(
+      delDbWarnRes.status === 200 &&
+      delDbWarnRes.body?.success === true &&
+      delDbWarnRes.body?.fileCleanupWarning === SAFE_CLEANUP_WARNING &&
+      !delDbWarnBody.includes("internal-db.local") &&
+      !delDbWarnBody.includes("27017") &&
+      !delDbWarnBody.includes("MongoNetworkError") &&
+      !delDbWarnBody.includes("syllabi"),
+      "DELETE /api/syllabus/1 preserves HTTP 200 with sanitized fileCleanupWarning on reference DB lookup failure"
+    );
+  } finally {
+    Syllabus.find = origSyllabusFind;
+  }
+
+  // -------------------------------------------------------------
   // TEST SECTION 6: UI Files & Responsiveness Verification
   // -------------------------------------------------------------
   console.log("\n--- SECTION 6: UI Files & Responsiveness Verification ---");

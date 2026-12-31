@@ -1067,16 +1067,18 @@ async function main() {
       const cliPath = path.resolve(__dirname, "audit-academic-store-atlas.js");
 
       // Embedded credentials in --uri CLI argument rejected before connect
+      const mockCliUser = "test_admin";
+      const mockCliPass = "test_pw_fixture";
       const credArgv = spawnSync(process.execPath, [
         cliPath,
         "--target-host=127.0.0.1",
         `--target-db=${TEST_DB}`,
         "--local-test-only",
-        `--uri=mongodb://admin:super_secret_pw@127.0.0.1:27017/${TEST_DB}`
+        `--uri=mongodb://${mockCliUser}:${mockCliPass}@127.0.0.1:27017/${TEST_DB}`
       ], { encoding: "utf8" });
       assert.notStrictEqual(credArgv.status, 0);
       assert.ok(credArgv.stderr.includes("CLI_CREDENTIALS_IN_ARGV_FORBIDDEN"));
-      assert.ok(!credArgv.stderr.includes("super_secret_pw") && !credArgv.stdout.includes("super_secret_pw"));
+      assert.ok(!credArgv.stderr.includes(mockCliPass) && !credArgv.stdout.includes(mockCliPass));
 
       // Invalid batch sizes rejected cleanly
       for (const badBatch of ["--batch-size=0", "--batch-size=-1", "--batch-size=abc", "--batch-size=501"]) {
@@ -1087,7 +1089,9 @@ async function main() {
       assert.throws(() => cliModule.parseCliArgs(["--unknown-flag"]), /UNKNOWN_CLI_ARGUMENT/);
 
       // --uri-stdin reads secret URI cleanly without echoing URI/credentials to stdout/stderr
-      const secretUri = `mongodb://audit_user:StdinSecret99!@127.0.0.1:27017/${TEST_DB}`;
+      const mockStdinUser = "test_audit_user";
+      const mockStdinPass = "test_stdin_fixture";
+      const secretUri = `mongodb://${mockStdinUser}:${mockStdinPass}@127.0.0.1:27017/${TEST_DB}`;
       const logs = [];
       const origLog = console.log;
       const origErr = console.error;
@@ -1122,7 +1126,7 @@ async function main() {
         console.error = origErr;
       }
       const joinedLogs = logs.join("\n");
-      assert.ok(!joinedLogs.includes("StdinSecret99!") && !joinedLogs.includes(secretUri));
+      assert.ok(!joinedLogs.includes(mockStdinPass) && !joinedLogs.includes(secretUri));
     });
 
     // 32. SIGINT/SIGTERM cleanup, early-failure adapterMetadata consistency, and scrubbed error code retention

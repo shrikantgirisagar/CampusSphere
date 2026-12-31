@@ -593,6 +593,117 @@ async function runSuite() {
     report("server.js skips dotenv.config() in test and CAMPUSSPHERE_SKIP_STARTUP modes", true);
   } catch (e) { report("server.js skips dotenv.config() in test and CAMPUSSPHERE_SKIP_STARTUP modes", false, e); }
 
+  // --------------------------------------------------------------------------
+  // TEST GROUP 9: HSTS & Reverse-Proxy Trust Validation (Real Express Middleware)
+  // --------------------------------------------------------------------------
+  console.log("\n--- Group 9: HSTS & Reverse-Proxy Trust Validation ---");
+  const http = require("http");
+  const serverApp = require("../server.js");
+  const origTrustProxySetting = serverApp.get("trust proxy");
+
+  async function requestApp(trustProxyVal, headers = {}, simulateTlsSocket = false) {
+    serverApp.set("trust proxy", serverApp.parseTrustProxy(trustProxyVal));
+    const testServer = http.createServer((req, res) => {
+      if (simulateTlsSocket && req.socket) {
+        req.socket.encrypted = true;
+      }
+      return serverApp(req, res);
+    });
+    await new Promise(resolve => testServer.listen(0, "127.0.0.1", resolve));
+    const port = testServer.address().port;
+    try {
+      return await new Promise((resolve, reject) => {
+        const req = http.request({
+          host: "127.0.0.1",
+          port,
+          path: "/manifest.json",
+          method: "GET",
+          headers
+        }, res => {
+          res.resume();
+          res.on("end", () => resolve({ statusCode: res.statusCode, headers: res.headers }));
+        });
+        req.on("error", reject);
+        req.end();
+      });
+    } finally {
+      await new Promise(resolve => testServer.close(resolve));
+    }
+  }
+
+  try {
+    // 9.1 Direct HTTP without forwarding headers
+    try {
+      const r = await requestApp("0", {});
+      assert.strictEqual(r.headers["strict-transport-security"], undefined);
+      report("Direct HTTP without forwarding headers does NOT emit HSTS", true);
+    } catch (e) { report("Direct HTTP without forwarding headers does NOT emit HSTS", false, e); }
+
+    // 9.2 Direct HTTP with spoofed X-Forwarded-Proto: https
+    try {
+      const r = await requestApp("0", { "X-Forwarded-Proto": "https" });
+      assert.strictEqual(r.headers["strict-transport-security"], undefined);
+      report("Direct HTTP with spoofed X-Forwarded-Proto: https does NOT emit HSTS", true);
+    } catch (e) { report("Direct HTTP with spoofed X-Forwarded-Proto: https does NOT emit HSTS", false, e); }
+
+    // 9.3 Direct HTTPS request (TLS-encrypted socket, TRUST_PROXY=0)
+    try {
+      const r = await requestApp("0", {}, true);
+      assert.strictEqual(r.headers["strict-transport-security"], "max-age=31536000; includeSubDomains");
+      report("Direct HTTPS request emits HSTS with existing policy", true);
+    } catch (e) { report("Direct HTTPS request emits HSTS with existing policy", false, e); }
+
+    // 9.4 HTTP through explicitly trusted proxy reporting HTTPS
+    try {
+      const r = await requestApp("1", { "X-Forwarded-Proto": "https", "X-Forwarded-For": "203.0.113.10" });
+      assert.strictEqual(r.headers["strict-transport-security"], "max-age=31536000; includeSubDomains");
+      report("Explicitly trusted proxy (TRUST_PROXY=1) reporting HTTPS emits HSTS", true);
+    } catch (e) { report("Explicitly trusted proxy (TRUST_PROXY=1) reporting HTTPS emits HSTS", false, e); }
+
+    // 9.5 HTTP through explicitly trusted proxy reporting HTTP
+    try {
+      const r = await requestApp("1", { "X-Forwarded-Proto": "http", "X-Forwarded-For": "203.0.113.10" });
+      assert.strictEqual(r.headers["strict-transport-security"], undefined);
+      report("Explicitly trusted proxy (TRUST_PROXY=1) reporting HTTP does NOT emit HSTS", true);
+    } catch (e) { report("Explicitly trusted proxy (TRUST_PROXY=1) reporting HTTP does NOT emit HSTS", false, e); }
+
+    // 9.6 Untrusted proxy supplying spoofed HTTPS forwarding header
+    try {
+      const r = await requestApp("0", { "X-Forwarded-Proto": "https", "X-Forwarded-For": "198.51.100.7" });
+      assert.strictEqual(r.headers["strict-transport-security"], undefined);
+      report("Untrusted proxy supplying spoofed HTTPS header does NOT emit HSTS", true);
+    } catch (e) { report("Untrusted proxy supplying spoofed HTTPS header does NOT emit HSTS", false, e); }
+
+    // 9.7 Missing, invalid, and disabled TRUST_PROXY values fail closed to 0
+    try {
+      for (const bad of [undefined, null, "", "0", "false", "true", "abc", "-1", "1.5"]) {
+        assert.strictEqual(serverApp.parseTrustProxy(bad), 0, `Expected 0 for TRUST_PROXY=${String(bad)}`);
+      }
+      assert.strictEqual(serverApp.parseTrustProxy("1"), 1);
+      assert.strictEqual(serverApp.parseTrustProxy("2"), 2);
+      const rInvalid = await requestApp("invalid", { "X-Forwarded-Proto": "https" });
+      assert.strictEqual(rInvalid.headers["strict-transport-security"], undefined);
+      report("Missing, disabled, and invalid TRUST_PROXY values fail closed to 0 without HSTS", true);
+    } catch (e) { report("Missing, disabled, and invalid TRUST_PROXY values fail closed to 0 without HSTS", false, e); }
+
+    // 9.8 Existing security headers remain unchanged
+    try {
+      const r = await requestApp("0", {});
+      assert.strictEqual(r.headers["x-content-type-options"], "nosniff");
+      assert.strictEqual(r.headers["x-frame-options"], "SAMEORIGIN");
+      assert.strictEqual(r.headers["referrer-policy"], "strict-origin-when-cross-origin");
+      assert.strictEqual(r.headers["x-xss-protection"], "0");
+      assert.strictEqual(r.headers["permissions-policy"], "geolocation=(), camera=(), microphone=()");
+      assert.strictEqual(r.headers["cross-origin-opener-policy"], "same-origin");
+      assert.strictEqual(r.headers["cross-origin-resource-policy"], "same-origin");
+      assert.ok(String(r.headers["content-security-policy"] || "").includes("default-src 'self'"));
+      assert.strictEqual(r.headers["x-powered-by"], undefined);
+      report("Existing security headers remain intact and X-Powered-By remains disabled", true);
+    } catch (e) { report("Existing security headers remain intact and X-Powered-By remains disabled", false, e); }
+  } finally {
+    serverApp.set("trust proxy", origTrustProxySetting);
+  }
+
   } finally {
     restoreEnv();
   }

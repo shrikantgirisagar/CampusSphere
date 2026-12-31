@@ -341,6 +341,14 @@ async function recordLifecycleLedgerEvent(params, options = {}) {
  * Reconcile or verify a student's official placement. Strictly restricted to designated Head Admin.
  * Atomic CAS guard protects against concurrent modifications and self-edits racing with reconciliation.
  */
+function createPlacementError(status, code, message) {
+  const err = new Error(message);
+  err.status = status;
+  err.code = code;
+  err.isOperational = true;
+  return err;
+}
+
 async function reconcileStudentPlacement({
   targetUsername,
   action,
@@ -352,26 +360,29 @@ async function reconcileStudentPlacement({
   operationRef = ""
 }) {
   if (!isDesignatedHeadAdmin(headAdminUser)) {
-    const err = new Error("Forbidden: Only a designated Head Admin can approve or modify official student placement.");
-    err.status = 403;
-    err.code = "HEAD_ADMIN_REQUIRED";
-    throw err;
+    throw createPlacementError(
+      403,
+      "HEAD_ADMIN_REQUIRED",
+      "Forbidden: Only a designated Head Admin can approve or modify official student placement."
+    );
   }
 
   const cleanAction = String(action || "").trim();
   if (!PLACEMENT_RECONCILE_ACTIONS.includes(cleanAction)) {
-    const err = new Error(`Invalid reconciliation action '${cleanAction}'.`);
-    err.status = 400;
-    err.code = "INVALID_RECONCILIATION_ACTION";
-    throw err;
+    throw createPlacementError(
+      400,
+      "INVALID_RECONCILIATION_ACTION",
+      `Invalid reconciliation action '${cleanAction}'.`
+    );
   }
 
   const cleanReason = stripHtmlTags(String(reason || "").trim());
   if (!cleanReason) {
-    const err = new Error("A non-empty administrative reason is required for placement reconciliation.");
-    err.status = 400;
-    err.code = "RECONCILIATION_REASON_REQUIRED";
-    throw err;
+    throw createPlacementError(
+      400,
+      "RECONCILIATION_REASON_REQUIRED",
+      "A non-empty administrative reason is required for placement reconciliation."
+    );
   }
 
   const normUsername = String(targetUsername || "").trim();
@@ -390,20 +401,16 @@ async function reconcileStudentPlacement({
     ).exec();
 
     if (!targetUser) {
-      const err = new Error("Student account not found.");
-      err.status = 404;
-      err.code = "USER_NOT_FOUND";
-      throw err;
+      throw createPlacementError(404, "USER_NOT_FOUND", "Student account not found.");
     }
 
     const comparison = compareStudentPlacement(targetUser);
     if (expectedPlacementState && comparison.placementState !== String(expectedPlacementState).trim().toLowerCase()) {
-      const err = new Error(
+      throw createPlacementError(
+        409,
+        "CONCURRENT_PLACEMENT_CONFLICT",
         `Placement state changed concurrently (expected '${expectedPlacementState}', found '${comparison.placementState}'). Please refresh and retry.`
       );
-      err.status = 409;
-      err.code = "CONCURRENT_PLACEMENT_CONFLICT";
-      throw err;
     }
 
     const now = new Date();
@@ -415,10 +422,7 @@ async function reconcileStudentPlacement({
     if (cleanAction === "approve_student_change") {
       const validated = await validatePlacementCandidate(comparison.editablePlacement, session);
       if (!validated.valid) {
-        const err = new Error(validated.message);
-        err.status = validated.status;
-        err.code = validated.code;
-        throw err;
+        throw createPlacementError(validated.status, validated.code, validated.message);
       }
       nextOfficial = {
         ...validated.placement,
@@ -435,10 +439,7 @@ async function reconcileStudentPlacement({
     } else if (cleanAction === "set_official_placement" || cleanAction === "verify_official_placement") {
       const validated = await validatePlacementCandidate(targetPlacement || comparison.editablePlacement, session);
       if (!validated.valid) {
-        const err = new Error(validated.message);
-        err.status = validated.status;
-        err.code = validated.code;
-        throw err;
+        throw createPlacementError(validated.status, validated.code, validated.message);
       }
       eventType = prevOfficial.source === "legacy_unverified" || !prevOfficial.source
         ? "official_placement_verified"
@@ -459,10 +460,11 @@ async function reconcileStudentPlacement({
       }
     } else if (cleanAction === "enforce_official_to_editable") {
       if (!comparison.hasVerifiedOfficial) {
-        const err = new Error("Cannot enforce official placement: Student currently has no verified official placement.");
-        err.status = 409;
-        err.code = "UNVERIFIED_OFFICIAL_PLACEMENT";
-        throw err;
+        throw createPlacementError(
+          409,
+          "UNVERIFIED_OFFICIAL_PLACEMENT",
+          "Cannot enforce official placement: Student currently has no verified official placement."
+        );
       }
       nextOfficial = {
         courseYear: prevOfficial.courseYear,
@@ -504,10 +506,11 @@ async function reconcileStudentPlacement({
     ).exec();
 
     if (!updatedUser) {
-      const err = new Error("Concurrent student placement modification detected. Please refresh and retry.");
-      err.status = 409;
-      err.code = "CONCURRENT_PLACEMENT_CONFLICT";
-      throw err;
+      throw createPlacementError(
+        409,
+        "CONCURRENT_PLACEMENT_CONFLICT",
+        "Concurrent student placement modification detected. Please refresh and retry."
+      );
     }
 
     const ledgerEvent = await recordLifecycleLedgerEvent(

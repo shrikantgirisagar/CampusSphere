@@ -29,6 +29,7 @@ const AcademicStore = require("./models/AcademicStore");
 const Syllabus = require("./models/Syllabus");
 const PushSubscription = require("./models/PushSubscription");
 const AcademicYear = require("./models/AcademicYear");
+const AuthSession = require("./models/AuthSession");
 const StudentLifecycleLedger = require("./models/StudentLifecycleLedger");
 const StudentAdvancementRequest = require("./models/StudentAdvancementRequest");
 const ProgressionBatch = require("./models/ProgressionBatch");
@@ -157,21 +158,108 @@ const uploadSyllabus = multer({
   }
 });
 
+function isValidPdfBuffer(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 8) return false;
+  let offset = 0;
+  // Permit optional 3-byte UTF-8 BOM immediately before the PDF header; reject all other leading bytes (polyglots/HTML/SVG/whitespace)
+  if (buffer.length >= 11 && buffer[0] === 0xEF && buffer[1] === 0xBB && buffer[2] === 0xBF) {
+    offset = 3;
+  }
+  const head = buffer.slice(offset, Math.min(buffer.length, offset + 12)).toString("latin1");
+  return /^%PDF-(?:1\.[0-7]|2\.0)(?:[\r\n \t]|$)/.test(head);
+}
+
 function verifyPdfMagicBytes(filePath) {
   try {
     if (!fs.existsSync(filePath)) return false;
     const fd = fs.openSync(filePath, "r");
-    const buffer = Buffer.alloc(1024);
-    const bytesRead = fs.readSync(fd, buffer, 0, 1024, 0);
+    const buffer = Buffer.alloc(16);
+    const bytesRead = fs.readSync(fd, buffer, 0, 16, 0);
     fs.closeSync(fd);
 
-    if (bytesRead < 5) return false;
-    const headerStr = buffer.slice(0, Math.min(bytesRead, 1024)).toString("latin1");
-    return headerStr.startsWith("%PDF-") || headerStr.includes("%PDF-");
+    if (bytesRead < 8) return false;
+    return isValidPdfBuffer(buffer.slice(0, bytesRead));
   } catch (err) {
     console.error("PDF magic bytes verification error:", err.message);
     return false;
   }
+}
+
+const MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024; // 10 MB decoded binary limit for shared/sync attachment validator
+const MAX_SCOPED_ATTACHMENT_BYTES = 2 * 1024 * 1024; // 2 MiB decoded binary limit for POST /api/academic/{assignments,notes}
+const MAX_PROFILE_IMAGE_BYTES = 512 * 1024; // 512 KB decoded binary limit for profile images
+const MAX_IMAGE_URL_LENGTH = 2048;
+
+function normalizeImageMime(mime) {
+  const m = String(mime || "").trim().toLowerCase();
+  return m === "image/jpg" ? "image/jpeg" : m;
+}
+
+function isValidStrictBase64(b64) {
+  if (typeof b64 !== "string" || !b64.length) return false;
+  if (b64.length % 4 !== 0) return false;
+  return /^[A-Za-z0-9+/]+={0,2}$/.test(b64);
+}
+
+function detectImageMimeFromBuffer(buffer) {
+  if (!Buffer.isBuffer(buffer) || buffer.length < 3) return null;
+  // Full 8-byte PNG signature
+  if (
+    buffer.length >= 8 &&
+    buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4E && buffer[3] === 0x47 &&
+    buffer[4] === 0x0D && buffer[5] === 0x0A && buffer[6] === 0x1A && buffer[7] === 0x0A
+  ) {
+    return "image/png";
+  }
+  // JPEG signature (FF D8 FF)
+  if (buffer[0] === 0xFF && buffer[1] === 0xD8 && buffer[2] === 0xFF) {
+    return "image/jpeg";
+  }
+  // WebP signature (RIFF....WEBP)
+  if (
+    buffer.length >= 12 &&
+    buffer.slice(0, 4).toString("latin1") === "RIFF" &&
+    buffer.slice(8, 12).toString("latin1") === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  return null;
+}
+
+function parseValidatedImageDataUrl(dataUrl, maxDecodedBytes) {
+  if (typeof dataUrl !== "string") return null;
+  if (!dataUrl.startsWith("data:")) return null;
+
+  // Reject oversized encoded Base64 payloads before decoding
+  const maxEncodedLen = Math.ceil(maxDecodedBytes / 3) * 4 + 64;
+  if (dataUrl.length > maxEncodedLen) return null;
+
+  const match = dataUrl.match(/^data:([^;,\s]+);base64,([A-Za-z0-9+/=]+)$/);
+  if (!match) return null;
+
+  const declaredMime = normalizeImageMime(match[1]);
+  const allowedImageMimes = ["image/png", "image/jpeg", "image/webp"];
+  if (!allowedImageMimes.includes(declaredMime)) return null;
+
+  const b64Payload = match[2];
+  if (!isValidStrictBase64(b64Payload)) return null;
+
+  const padding = b64Payload.endsWith("==") ? 2 : (b64Payload.endsWith("=") ? 1 : 0);
+  const estimatedBytes = Math.floor((b64Payload.length * 3) / 4) - padding;
+  if (estimatedBytes <= 0 || estimatedBytes > maxDecodedBytes) return null;
+
+  let buffer;
+  try {
+    buffer = Buffer.from(b64Payload, "base64");
+  } catch (_) {
+    return null;
+  }
+  if (!buffer || buffer.length === 0 || buffer.length > maxDecodedBytes) return null;
+
+  const detectedMime = detectImageMimeFromBuffer(buffer);
+  if (!detectedMime || detectedMime !== declaredMime) return null;
+
+  return { mimeType: detectedMime, buffer };
 }
 
 function verifyAttachmentMagicBytes(filePath) {
@@ -181,38 +269,42 @@ function verifyAttachmentMagicBytes(filePath) {
     const buffer = Buffer.alloc(16);
     const bytesRead = fs.readSync(fd, buffer, 0, 16, 0);
     fs.closeSync(fd);
-    if (bytesRead < 4) return null;
+    if (bytesRead < 3) return null;
+    const slice = buffer.slice(0, bytesRead);
 
-    if (buffer.slice(0, 5).toString("latin1").startsWith("%PDF-")) return "application/pdf";
-    if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4E && buffer[3] === 0x47) return "image/png";
-    if (buffer[0] === 0xFF && buffer[1] === 0xD8 && buffer[2] === 0xFF) return "image/jpeg";
-    if (buffer.slice(0, 4).toString("latin1") === "RIFF" && bytesRead >= 12 && buffer.slice(8, 12).toString("latin1") === "WEBP") return "image/webp";
-    return null;
+    if (isValidPdfBuffer(slice)) return "application/pdf";
+    return detectImageMimeFromBuffer(slice);
   } catch (_) {
     return null;
   }
 }
 
-function inspectAttachmentBuffer(buffer, originalFileName = "attachment.pdf") {
-  if (!buffer || buffer.length === 0) return null;
-  if (buffer.length > 10 * 1024 * 1024) return null; // 10 MB maximum attachment limit
+function inspectAttachmentBuffer(buffer, originalFileName = "attachment.pdf", options = {}) {
+  const maxBytes = (options && Number.isFinite(options.maxBytes) && options.maxBytes > 0)
+    ? Math.min(Math.floor(options.maxBytes), MAX_ATTACHMENT_BYTES)
+    : MAX_ATTACHMENT_BYTES;
+  if (!buffer || !Buffer.isBuffer(buffer) || buffer.length === 0) return null;
+  if (buffer.length > maxBytes) return null;
 
   let detectedType = null;
   let ext = ".pdf";
-  if (buffer.slice(0, 5).toString("latin1").startsWith("%PDF-")) {
+  if (isValidPdfBuffer(buffer)) {
     detectedType = "application/pdf";
     ext = ".pdf";
-  } else if (buffer[0] === 0x89 && buffer[1] === 0x50 && buffer[2] === 0x4E && buffer[3] === 0x47) {
-    detectedType = "image/png";
-    ext = ".png";
-  } else if (buffer[0] === 0xFF && buffer[1] === 0xD8 && buffer[2] === 0xFF) {
-    detectedType = "image/jpeg";
-    ext = ".jpg";
-  } else if (buffer.slice(0, 4).toString("latin1") === "RIFF" && buffer.length >= 12 && buffer.slice(8, 12).toString("latin1") === "WEBP") {
-    detectedType = "image/webp";
-    ext = ".webp";
   } else {
-    return null;
+    const imgMime = detectImageMimeFromBuffer(buffer);
+    if (imgMime === "image/png") {
+      detectedType = "image/png";
+      ext = ".png";
+    } else if (imgMime === "image/jpeg") {
+      detectedType = "image/jpeg";
+      ext = ".jpg";
+    } else if (imgMime === "image/webp") {
+      detectedType = "image/webp";
+      ext = ".webp";
+    } else {
+      return null;
+    }
   }
 
   const randomHex = crypto.randomBytes(16).toString("hex");
@@ -241,24 +333,41 @@ function saveAttachmentFromBuffer(buffer, originalFileName = "attachment.pdf") {
   };
 }
 
-function prepareAttachmentDataUrl(dataUrl, originalName) {
+function prepareAttachmentDataUrl(dataUrl, originalName, options = {}) {
+  const maxBytes = (options && Number.isFinite(options.maxBytes) && options.maxBytes > 0)
+    ? Math.min(Math.floor(options.maxBytes), MAX_ATTACHMENT_BYTES)
+    : MAX_ATTACHMENT_BYTES;
   if (!dataUrl || typeof dataUrl !== "string" || !dataUrl.startsWith("data:")) return null;
-  if (dataUrl.length > 14 * 1024 * 1024) return null; // Cap encoded data URL length before Buffer decode
-  const match = dataUrl.match(/^data:([^;]+);base64,(.+)$/);
+  const maxEncodedLen = Math.ceil(maxBytes / 3) * 4 + 64;
+  if (dataUrl.length > maxEncodedLen) return null; // Cap encoded data URL length before Buffer decode
+  const match = dataUrl.match(/^data:([^;,\s]+);base64,([A-Za-z0-9+/=]+)$/);
   if (!match) return null;
-  const mimeType = match[1].toLowerCase();
-  const allowedMimes = ["application/pdf", "image/png", "image/jpeg", "image/jpg", "image/webp"];
-  if (!allowedMimes.includes(mimeType)) return null;
+  const declaredMime = normalizeImageMime(match[1]);
+  const allowedMimes = ["application/pdf", "image/png", "image/jpeg", "image/webp"];
+  if (!allowedMimes.includes(declaredMime)) return null;
+
+  const b64Payload = match[2];
+  if (!isValidStrictBase64(b64Payload)) return null;
+
+  const padding = b64Payload.endsWith("==") ? 2 : (b64Payload.endsWith("=") ? 1 : 0);
+  const estimatedBytes = Math.floor((b64Payload.length * 3) / 4) - padding;
+  if (estimatedBytes <= 0 || estimatedBytes > maxBytes) return null;
 
   try {
-    const buf = Buffer.from(match[2], "base64");
-    return inspectAttachmentBuffer(buf, originalName);
+    const buf = Buffer.from(b64Payload, "base64");
+    const prepared = inspectAttachmentBuffer(buf, originalName, { maxBytes });
+    if (!prepared || prepared.mimeType !== declaredMime) return null;
+    return prepared;
   } catch (_) {
     return null;
   }
 }
 
-function validateIncomingAttachmentField(rawFileData, rawFileName) {
+function validateIncomingAttachmentField(rawFileData, rawFileName, options = {}) {
+  const maxBytes = (options && Number.isFinite(options.maxBytes) && options.maxBytes > 0)
+    ? Math.min(Math.floor(options.maxBytes), MAX_ATTACHMENT_BYTES)
+    : MAX_ATTACHMENT_BYTES;
+  const maxLabel = maxBytes === MAX_SCOPED_ATTACHMENT_BYTES ? "2 MB" : "10 MB";
   const cleanName = rawFileName && typeof rawFileName === "string" ? stripHtmlTags(rawFileName).trim() : "";
   const rawData = typeof rawFileData === "string" ? rawFileData.trim() : "";
 
@@ -268,7 +377,7 @@ function validateIncomingAttachmentField(rawFileData, rawFileName) {
         valid: false,
         status: 400,
         code: "INVALID_ATTACHMENT",
-        message: "Attachment upload rejected: File name was provided without valid file data. Supported types: PDF, PNG, JPEG, and WEBP (max 10 MB)."
+        message: `Attachment upload rejected: File name was provided without valid file data. Supported types: PDF, PNG, JPEG, and WEBP (max ${maxLabel}).`
       };
     }
     return { valid: true, fileName: "", fileData: "", prepared: null };
@@ -287,17 +396,17 @@ function validateIncomingAttachmentField(rawFileData, rawFileName) {
       valid: false,
       status: 400,
       code: "INVALID_ATTACHMENT",
-      message: "Unsupported attachment format. Only valid PDF, PNG, JPEG, and WEBP files (max 10 MB) are accepted."
+      message: `Unsupported attachment format. Only valid PDF, PNG, JPEG, and WEBP files (max ${maxLabel}) are accepted.`
     };
   }
 
-  const prepared = prepareAttachmentDataUrl(rawData, cleanName || "attachment");
+  const prepared = prepareAttachmentDataUrl(rawData, cleanName || "attachment", { maxBytes });
   if (!prepared) {
     return {
       valid: false,
       status: 400,
       code: "INVALID_ATTACHMENT",
-      message: "Unsupported or corrupted attachment file. Only valid PDF, PNG, JPEG, and WEBP files (max 10 MB) are accepted."
+      message: `Unsupported or corrupted attachment file. Only valid PDF, PNG, JPEG, and WEBP files (max ${maxLabel}) are accepted.`
     };
   }
 
@@ -331,8 +440,18 @@ function cleanupAttachmentFiles(filePaths = []) {
   }
 }
 
+function parseTrustProxy(raw) {
+  if (raw === undefined || raw === null) return 0;
+  const s = String(raw).trim();
+  if (!s) return 0;
+  if (/^\d+$/.test(s)) {
+    return Number(s);
+  }
+  return 0;
+}
+
 const app = express();
-app.set("trust proxy", Number(process.env.TRUST_PROXY || 0));
+app.set("trust proxy", parseTrustProxy(process.env.TRUST_PROXY));
 const PORT = Number(process.env.PORT || 3000);
 const IS_PRODUCTION_ENV = String(process.env.NODE_ENV || "").trim() === "production";
 const DEV_FALLBACK_MONGODB_URI = "mongodb://127.0.0.1:27017/CampusSphere";
@@ -358,7 +477,7 @@ app.use((req, res, next) => {
     "default-src 'self'; script-src 'self'; style-src 'self' https://fonts.googleapis.com 'unsafe-inline'; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: https:; connect-src 'self'; frame-ancestors 'self'; object-src 'none'; base-uri 'self';"
   );
 
-  if (req.secure || req.headers["x-forwarded-proto"] === "https") {
+  if (req.secure) {
     res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   }
   next();
@@ -411,11 +530,35 @@ const corsOptions = {
 
 app.use(cors(corsOptions));
 
-// Higher body limit specifically for academic sync (allows base64 documents/notes)
-app.use("/api/academic/sync", express.json({ limit: "15mb" }));
+// Scoped JSON parser alignment:
+// - POST /api/academic/{assignments,notes}: 4 MiB JSON limit (2 MiB decoded attachment limit), parsed after auth/RBAC
+// - POST /api/academic/sync: 6 MiB JSON limit (accommodates 5 MiB serialized-payload guard + envelope/whitespace), parsed after auth/RBAC
+const SCOPED_UPLOAD_JSON_PATHS = new Set([
+  "/api/academic/assignments",
+  "/api/academic/notes"
+]);
+const ACADEMIC_SYNC_JSON_LIMIT = "6mb";
+const globalJsonParser = express.json({ limit: "1mb" });
+const scopedUploadJsonParser = express.json({ limit: "4mb" });
+const academicSyncJsonParser = express.json({ limit: ACADEMIC_SYNC_JSON_LIMIT });
 
-// Standard body limit for all other routes
-app.use(express.json({ limit: "1mb" }));
+function isScopedUploadPostRequest(req) {
+  if (req.method !== "POST") return false;
+  const reqPath = String(req.path || "").replace(/\/+$/, "");
+  return SCOPED_UPLOAD_JSON_PATHS.has(reqPath);
+}
+
+function isAcademicSyncPostRequest(req) {
+  if (req.method !== "POST") return false;
+  const reqPath = String(req.path || "").replace(/\/+$/, "");
+  return reqPath === "/api/academic/sync";
+}
+
+// Standard body limit for all other routes (skip global 1 MiB parser only for auth-first scoped upload/sync POST paths)
+app.use((req, res, next) => {
+  if (isScopedUploadPostRequest(req) || isAcademicSyncPostRequest(req)) return next();
+  return globalJsonParser(req, res, next);
+});
 app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 
 // In-memory rate limiter factory with sliding window and automatic cleanup
@@ -750,12 +893,23 @@ function validRole(role) {
 }
 
 function isValidImageUrl(url) {
-  if (!url) return true;
-  const s = String(url).trim();
+  if (url === undefined || url === null || url === "") return true;
+  if (typeof url !== "string") return false;
+  const s = url.trim();
   if (!s) return true;
-  if (/^(javascript:|vbscript:|data:text\/html)/i.test(s)) return false;
-  if (/<[^>]*>/.test(s)) return false;
-  if (/^(https?:\/\/|\/|\.\/|data:image\/)/i.test(s)) return true;
+  if (/[\u0000-\u001f\u007f]/.test(s)) return false;
+
+  if (/^data:/i.test(s)) {
+    // Only validated Base64 PNG/JPEG/WebP within MAX_PROFILE_IMAGE_BYTES decoded size are permitted;
+    // SVG, HTML, XML, malformed Base64, and MIME/signature mismatches are strictly rejected.
+    return Boolean(parseValidatedImageDataUrl(s, MAX_PROFILE_IMAGE_BYTES));
+  }
+
+  if (s.length > MAX_IMAGE_URL_LENGTH) return false;
+  if (/^(javascript:|vbscript:)/i.test(s)) return false;
+  if (/<[^>]*>|<[a-z/!?]/i.test(s)) return false;
+  if (/\.svg(?:$|[?#])/i.test(s)) return false;
+  if (/^(https?:\/\/|\/(?!\/)|\.\/)/i.test(s)) return true;
   return false;
 }
 
@@ -1069,7 +1223,7 @@ function validateStartupConfig(env = process.env, options = { silent: false }) {
   }
 
   // 4. Trust proxy
-  const trustProxy = Number(env.TRUST_PROXY || 0);
+  const trustProxy = parseTrustProxy(env.TRUST_PROXY);
 
   // 5. VAPID Keys
   const vapidPresent = Boolean(
@@ -1126,6 +1280,157 @@ if (!authConfigResult.valid) {
 
 const AUTH_SECRET = authConfigResult.secret;
 
+// ============================================================================
+// PERSISTENT SERVER-MANAGED SESSIONS (MongoDB-backed HttpOnly Cookies)
+// Zero auth secrets stored in browser storage; survives tab/browser/server restarts.
+// ============================================================================
+const SESSION_COOKIE_NAME = "cs_session";
+const _rawMaxAgeDays = Number(process.env.SESSION_MAX_AGE_DAYS || 30);
+const SESSION_MAX_AGE_DAYS = Number.isFinite(_rawMaxAgeDays)
+  ? Math.min(90, Math.max(1, Math.floor(_rawMaxAgeDays)))
+  : 30;
+const SESSION_MAX_AGE_MS = SESSION_MAX_AGE_DAYS * 24 * 60 * 60 * 1000;
+const SESSION_REFRESH_INTERVAL_MS = 24 * 60 * 60 * 1000; // Sliding refresh at most once per 24h
+
+function hashSessionId(rawSessionId) {
+  return crypto.createHash("sha256").update(String(rawSessionId || "")).digest("hex");
+}
+
+function parseCookies(cookieHeader) {
+  const cookies = {};
+  if (!cookieHeader || typeof cookieHeader !== "string") return cookies;
+  const pairs = cookieHeader.split(";");
+  for (let i = 0; i < pairs.length; i++) {
+    const part = pairs[i];
+    const eqIdx = part.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (!key) continue;
+    let val = part.slice(eqIdx + 1).trim();
+    if (val.startsWith('"') && val.endsWith('"')) {
+      val = val.slice(1, -1);
+    }
+    try {
+      cookies[key] = decodeURIComponent(val);
+    } catch {
+      cookies[key] = val;
+    }
+  }
+  return cookies;
+}
+
+function shouldUseSecureCookie(req) {
+  const explicit = String(process.env.SESSION_COOKIE_SECURE || "").trim().toLowerCase();
+  if (explicit === "true") return true;
+  if (explicit === "false" && !IS_PRODUCTION_ENV) return false;
+  if (IS_PRODUCTION_ENV) return true;
+  if (req && (req.secure || String(req.headers?.["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase() === "https")) {
+    return true;
+  }
+  return false;
+}
+
+function setSessionCookie(req, res, rawSessionId, expiresAt) {
+  const maxAgeSec = Math.max(0, Math.floor((expiresAt.getTime() - Date.now()) / 1000));
+  const parts = [
+    `${SESSION_COOKIE_NAME}=${encodeURIComponent(rawSessionId)}`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    `Max-Age=${maxAgeSec}`,
+    `Expires=${expiresAt.toUTCString()}`
+  ];
+  if (shouldUseSecureCookie(req)) {
+    parts.push("Secure");
+  }
+  res.append("Set-Cookie", parts.join("; "));
+}
+
+function clearSessionCookie(req, res) {
+  const parts = [
+    `${SESSION_COOKIE_NAME}=`,
+    "Path=/",
+    "HttpOnly",
+    "SameSite=Lax",
+    "Max-Age=0",
+    "Expires=Thu, 01 Jan 1970 00:00:00 GMT"
+  ];
+  if (shouldUseSecureCookie(req)) {
+    parts.push("Secure");
+  }
+  res.append("Set-Cookie", parts.join("; "));
+}
+
+function isTrustedCookieMutationOrigin(req) {
+  const method = String(req.method || "GET").toUpperCase();
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") return true;
+
+  // Exempt credentialed login endpoint (no pre-existing session needed)
+  const reqPath = String(req.path || "").toLowerCase();
+  if (reqPath === "/auth/login" || reqPath === "/login") return true;
+
+  const secFetchSite = String(req.headers["sec-fetch-site"] || "").trim().toLowerCase();
+  if (secFetchSite === "cross-site") return false;
+
+  const originHeader = String(req.headers["origin"] || "").trim();
+  const refererHeader = String(req.headers["referer"] || "").trim();
+  const candidate = originHeader || refererHeader;
+  if (!candidate) {
+    // Allow non-browser clients (no Origin/Referer and not marked cross-site)
+    return true;
+  }
+  if (candidate.toLowerCase() === "null") return false;
+
+  let parsedCandidate;
+  try {
+    parsedCandidate = new URL(candidate);
+  } catch {
+    return false;
+  }
+  const candidateOrigin = parsedCandidate.origin.toLowerCase();
+  const candidateHost = parsedCandidate.host.toLowerCase();
+
+  const reqHost = String(req.get("host") || "").trim().toLowerCase();
+  if (reqHost && candidateHost === reqHost) return true;
+
+  if (Array.isArray(configuredOrigins)) {
+    return configuredOrigins.some(allowed => String(allowed || "").trim().toLowerCase() === candidateOrigin);
+  }
+  return false;
+}
+
+async function createPersistentSession(req, res, user) {
+  // Session fixation prevention: delete any prior session cookie attached to this request
+  try {
+    const cookies = parseCookies(req.headers?.cookie);
+    const oldRaw = cookies[SESSION_COOKIE_NAME];
+    if (oldRaw) {
+      await AuthSession.deleteOne({ sessionIdHash: hashSessionId(oldRaw) });
+    }
+  } catch (_) {}
+
+  const rawSessionId = crypto.randomBytes(32).toString("base64url");
+  const sessionIdHash = hashSessionId(rawSessionId);
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + SESSION_MAX_AGE_MS);
+  const userAgent = String(req.headers?.["user-agent"] || "").slice(0, 256);
+
+  await AuthSession.create({
+    sessionIdHash,
+    userId: String(user.id || ""),
+    role: String(user.role || ""),
+    username: String(user.username || ""),
+    tokenVersion: typeof user.tokenVersion === "number" ? user.tokenVersion : 0,
+    userAgent,
+    createdAt: now,
+    lastActiveAt: now,
+    expiresAt
+  });
+
+  setSessionCookie(req, res, rawSessionId, expiresAt);
+  return { expiresAt };
+}
+
 function generateAuthToken(user) {
   if (!user) return "";
   const expiresAt = Date.now() + 12 * 60 * 60 * 1000; // 12 hours
@@ -1175,6 +1480,44 @@ function verifyAuthToken(token) {
   }
 }
 
+function isMongoConnectivityError(err) {
+  if (mongoose.connection.readyState !== 1) return true;
+  if (!err || typeof err !== "object") return false;
+  const name = String(err.name || "");
+  const code = String(err.code || "");
+  const msg = String(err.message || "");
+  if (
+    name === "MongoNetworkError" ||
+    name === "MongoServerSelectionError" ||
+    name === "MongooseServerSelectionError" ||
+    name === "MongoNotConnectedError" ||
+    name === "MongoTimeoutError" ||
+    name === "MongoNetworkTimeoutError" ||
+    name === "MongoTopologyClosedError" ||
+    name === "MongoWaitQueueTimeoutError"
+  ) {
+    return true;
+  }
+  if (
+    code === "ECONNREFUSED" ||
+    code === "ETIMEDOUT" ||
+    code === "ENOTFOUND" ||
+    code === "ECONNRESET" ||
+    code === "EPIPE"
+  ) {
+    return true;
+  }
+  return /buffering timed out|client must be connected|topology is closed|connection .* closed|server selection timed out|failed to connect/i.test(msg);
+}
+
+function sendAuthServiceUnavailable(res) {
+  return res.status(503).json({
+    success: false,
+    code: "SERVICE_UNAVAILABLE",
+    message: "Authentication service is temporarily unavailable. Please try again shortly."
+  });
+}
+
 async function authenticateRequest(req, res, next) {
   const authHeader = req.headers["authorization"] || req.headers["x-auth-token"];
   let token = "";
@@ -1184,24 +1527,158 @@ async function authenticateRequest(req, res, next) {
     token = String(authHeader).trim();
   }
 
-  // If no token was supplied, continue as unauthenticated guest
+  const isAuthExemptPath = req.path === "/auth/login" || req.path === "/login" || req.path === "/auth/session" || req.path === "/auth/logout";
+
+  // 1. Bearer / x-auth-token header takes priority (preserves existing API & test contracts)
   if (!token) {
-    req.user = null;
-    return next();
+    // 2. Fallback to persistent HttpOnly session cookie (browser sessions)
+    const cookies = parseCookies(req.headers?.cookie);
+    const rawSessionId = cookies[SESSION_COOKIE_NAME];
+    if (!rawSessionId) {
+      req.user = null;
+      req.authMethod = "none";
+      return next();
+    }
+
+    // Fail closed with 503 (never 401 and never clear cookie) when MongoDB is disconnected
+    if (mongoose.connection.readyState !== 1) {
+      return sendAuthServiceUnavailable(res);
+    }
+
+    const sessionIdHash = hashSessionId(rawSessionId);
+    try {
+      const sessionDoc = await AuthSession.findOne({ sessionIdHash }).lean();
+      if (!sessionDoc || !sessionDoc.expiresAt || new Date(sessionDoc.expiresAt).getTime() <= Date.now()) {
+        if (sessionDoc) {
+          AuthSession.deleteOne({ sessionIdHash }).catch(() => {});
+        }
+        clearSessionCookie(req, res);
+        req.user = null;
+        req.authMethod = "none";
+        if (isAuthExemptPath) return next();
+        return res.status(401).json({ success: false, message: "Your session has expired. Please log in again." });
+      }
+
+      const dbUser = await User.findOne({
+        id: sessionDoc.userId,
+        role: sessionDoc.role
+      }).lean();
+
+      if (!dbUser) {
+        await AuthSession.deleteOne({ sessionIdHash }).catch(() => {});
+        clearSessionCookie(req, res);
+        req.user = null;
+        req.authMethod = "none";
+        if (isAuthExemptPath) return next();
+        return res.status(401).json({ success: false, message: "Authenticated user account no longer exists." });
+      }
+
+      const expectedVersion = typeof dbUser.tokenVersion === "number" ? dbUser.tokenVersion : 0;
+      const providedVersion = typeof sessionDoc.tokenVersion === "number" ? sessionDoc.tokenVersion : 0;
+      if (providedVersion !== expectedVersion) {
+        await AuthSession.deleteMany({ userId: dbUser.id }).catch(() => {});
+        clearSessionCookie(req, res);
+        req.user = null;
+        req.authMethod = "none";
+        if (isAuthExemptPath) return next();
+        return res.status(401).json({ success: false, message: "Your session has been revoked. Please log in again." });
+      }
+
+      const effectiveStatus = getEffectiveAccountStatus(dbUser);
+      if (effectiveStatus === "graduated") {
+        if (GRADUATED_ARCHIVE_ACCESS === "disabled") {
+          await AuthSession.deleteOne({ sessionIdHash }).catch(() => {});
+          clearSessionCookie(req, res);
+          req.user = null;
+          req.authMethod = "none";
+          if (isAuthExemptPath) return next();
+          return res.status(401).json({
+            success: false,
+            code: "ACCOUNT_INACTIVE",
+            message: "Portal access for graduated accounts is currently disabled."
+          });
+        }
+      } else if (effectiveStatus !== "active") {
+        await AuthSession.deleteOne({ sessionIdHash }).catch(() => {});
+        clearSessionCookie(req, res);
+        req.user = null;
+        req.authMethod = "none";
+        if (isAuthExemptPath) return next();
+        const isPendingFac = dbUser.role === "faculty" && effectiveStatus === "pending";
+        const isRejectedFac = dbUser.role === "faculty" && effectiveStatus === "rejected";
+        return res.status(401).json({
+          success: false,
+          code: isPendingFac
+            ? "FACULTY_PENDING_APPROVAL"
+            : (isRejectedFac ? "FACULTY_REGISTRATION_REJECTED" : "ACCOUNT_INACTIVE"),
+          status: effectiveStatus,
+          message: isPendingFac
+            ? "Your faculty account is pending administrator approval. Please wait for approval before accessing the portal."
+            : (isRejectedFac
+              ? "Your faculty registration has been rejected by an administrator. Access is denied."
+              : "Your account is currently inactive or disabled. Please contact the administrator.")
+        });
+      }
+
+      // CSRF protection for cookie-authenticated state-changing requests
+      if (!isTrustedCookieMutationOrigin(req)) {
+        return res.status(403).json({
+          success: false,
+          code: "CSRF_ORIGIN_REJECTED",
+          message: "Cross-site request rejected for security reasons."
+        });
+      }
+
+      // Sliding expiration refresh (at most once every 24h).
+      // Transient refresh failures never invalidate an otherwise valid session.
+      const nowMs = Date.now();
+      const lastActiveMs = sessionDoc.lastActiveAt ? new Date(sessionDoc.lastActiveAt).getTime() : 0;
+      if (!lastActiveMs || (nowMs - lastActiveMs) >= SESSION_REFRESH_INTERVAL_MS) {
+        const nextExpiresAt = new Date(nowMs + SESSION_MAX_AGE_MS);
+        try {
+          const refreshResult = await AuthSession.updateOne(
+            { sessionIdHash },
+            { $set: { lastActiveAt: new Date(nowMs), expiresAt: nextExpiresAt } }
+          );
+          if (refreshResult && refreshResult.matchedCount > 0) {
+            setSessionCookie(req, res, rawSessionId, nextExpiresAt);
+          }
+        } catch (refreshErr) {
+          console.warn("[AuthSession] Sliding refresh skipped due to transient DB error:", refreshErr && refreshErr.message ? refreshErr.message : String(refreshErr));
+        }
+      }
+
+      req.user = sanitizeUser(dbUser);
+      req.user.status = effectiveStatus;
+      req.authMethod = "cookie";
+      req.authSessionIdHash = sessionIdHash;
+      return next();
+    } catch (err) {
+      if (isMongoConnectivityError(err)) {
+        return sendAuthServiceUnavailable(res);
+      }
+      return res.status(401).json({ success: false, message: "Authentication validation error." });
+    }
   }
 
-  // A token was supplied; verify it strictly
+  // A Bearer token was supplied; verify it strictly
   const result = verifyAuthToken(token);
   if (result.error) {
-    // Exempt login endpoint so a stale client-side header does not prevent logging in
-    if (req.path === "/auth/login" || req.path === "/login") {
+    // Exempt login/session/logout endpoints so a stale client-side header does not break them
+    if (isAuthExemptPath) {
       req.user = null;
+      req.authMethod = "none";
       return next();
     }
     const message = result.error === "expired"
       ? "Authentication token has expired. Please log in again."
       : (result.error === "malformed" ? "Malformed authentication token." : "Invalid authentication token signature.");
     return res.status(401).json({ success: false, message });
+  }
+
+  // Fail closed with 503 when MongoDB is disconnected during Bearer user lookup
+  if (mongoose.connection.readyState !== 1) {
+    return sendAuthServiceUnavailable(res);
   }
 
   try {
@@ -1214,8 +1691,9 @@ async function authenticateRequest(req, res, next) {
       ]
     }).lean();
     if (!dbUser) {
-      if (req.path === "/auth/login" || req.path === "/login") {
+      if (isAuthExemptPath) {
         req.user = null;
+        req.authMethod = "none";
         return next();
       }
       return res.status(401).json({ success: false, message: "Authenticated user account no longer exists." });
@@ -1225,8 +1703,9 @@ async function authenticateRequest(req, res, next) {
     const expectedVersion = typeof dbUser.tokenVersion === "number" ? dbUser.tokenVersion : 0;
     const providedVersion = typeof result.tokenVersion === "number" ? result.tokenVersion : 0;
     if (providedVersion !== expectedVersion) {
-      if (req.path === "/auth/login" || req.path === "/login") {
+      if (isAuthExemptPath) {
         req.user = null;
+        req.authMethod = "none";
         return next();
       }
       return res.status(401).json({ success: false, message: "Authentication token has been revoked. Please log in again." });
@@ -1236,8 +1715,9 @@ async function authenticateRequest(req, res, next) {
     const effectiveStatus = getEffectiveAccountStatus(dbUser);
     if (effectiveStatus === "graduated") {
       if (GRADUATED_ARCHIVE_ACCESS === "disabled") {
-        if (req.path === "/auth/login" || req.path === "/login") {
+        if (isAuthExemptPath) {
           req.user = null;
+          req.authMethod = "none";
           return next();
         }
         return res.status(401).json({
@@ -1247,8 +1727,9 @@ async function authenticateRequest(req, res, next) {
         });
       }
     } else if (effectiveStatus !== "active") {
-      if (req.path === "/auth/login" || req.path === "/login") {
+      if (isAuthExemptPath) {
         req.user = null;
+        req.authMethod = "none";
         return next();
       }
       const isPendingFac = dbUser.role === "faculty" && effectiveStatus === "pending";
@@ -1277,8 +1758,12 @@ async function authenticateRequest(req, res, next) {
 
     req.user = sanitizeUser(dbUser);
     req.user.status = effectiveStatus;
+    req.authMethod = "bearer";
     next();
-  } catch {
+  } catch (err) {
+    if (isMongoConnectivityError(err)) {
+      return sendAuthServiceUnavailable(res);
+    }
     return res.status(401).json({ success: false, message: "Authentication validation error." });
   }
 }
@@ -1365,6 +1850,7 @@ mongoose.connection.on("disconnected", () => {
 const CRITICAL_INDEX_MODELS = [
   { name: "Attendance", model: Attendance },
   { name: "AcademicYear", model: AcademicYear },
+  { name: "AuthSession", model: AuthSession, requiredIndexes: [{ key: { userId: 1, expiresAt: 1 } }] },
   { name: "Timetable", model: Timetable },
   { name: "Mark", model: Mark },
   { name: "StudentAdvancementRequest", model: StudentAdvancementRequest },
@@ -1389,10 +1875,10 @@ function getExpectedCriticalIndexes(Model) {
     Model.schema.eachPath((pathname, schemaType) => {
       if (schemaType && schemaType.options && schemaType.options.unique) {
         const keySpec = { [pathname]: 1 };
-        const sig = `${canonicalIndexKeyString(keySpec)}|1`;
+        const sig = `${canonicalIndexKeyString(keySpec)}|1||`;
         if (!seenKeys.has(sig)) {
           seenKeys.add(sig);
-          expected.push({ key: keySpec, unique: true, partialFilterExpression: null });
+          expected.push({ key: keySpec, unique: true, partialFilterExpression: null, expireAfterSeconds: null });
         }
       }
     });
@@ -1402,10 +1888,11 @@ function getExpectedCriticalIndexes(Model) {
     for (const [keySpec, opts] of Model.schema.indexes()) {
       const unique = Boolean(opts && opts.unique);
       const partial = opts && opts.partialFilterExpression ? opts.partialFilterExpression : null;
-      const sig = `${canonicalIndexKeyString(keySpec)}|${unique ? "1" : "0"}|${partial ? JSON.stringify(partial) : ""}`;
+      const expireAfterSeconds = (opts && typeof opts.expireAfterSeconds === "number") ? opts.expireAfterSeconds : null;
+      const sig = `${canonicalIndexKeyString(keySpec)}|${unique ? "1" : "0"}|${partial ? JSON.stringify(partial) : ""}|${expireAfterSeconds === null ? "" : expireAfterSeconds}`;
       if (!seenKeys.has(sig)) {
         seenKeys.add(sig);
-        expected.push({ key: keySpec, unique, partialFilterExpression: partial });
+        expected.push({ key: keySpec, unique, partialFilterExpression: partial, expireAfterSeconds });
       }
     }
   }
@@ -1435,19 +1922,25 @@ async function verifyDatabaseIndexesReadOnly() {
     try {
       const liveIndexes = await target.model.collection.listIndexes().toArray();
       const expected = getExpectedCriticalIndexes(target.model);
+      const explicitRequired = Array.isArray(target.requiredIndexes) ? target.requiredIndexes : [];
 
       for (const exp of expected) {
-        if (!exp.unique && !exp.partialFilterExpression) continue;
         const expKeySig = canonicalIndexKeyString(exp.key);
+        const isExplicit = explicitRequired.some(reqIdx => canonicalIndexKeyString(reqIdx.key) === expKeySig);
+        if (!exp.unique && !exp.partialFilterExpression && exp.expireAfterSeconds === null && !isExplicit) continue;
         const match = liveIndexes.find(live => {
           if (canonicalIndexKeyString(live.key) !== expKeySig) return false;
           if (exp.unique && !live.unique) return false;
           if (exp.partialFilterExpression && !live.partialFilterExpression) return false;
+          if (exp.expireAfterSeconds !== null && live.expireAfterSeconds !== exp.expireAfterSeconds) return false;
           return true;
         });
         if (!match) {
           hasMissingOrUnverified = true;
-          errors.push(`${target.name} missing required index on ${expKeySig}${exp.unique ? " (unique)" : ""}`);
+          const details = [];
+          if (exp.unique) details.push("unique");
+          if (exp.expireAfterSeconds !== null) details.push(`expireAfterSeconds: ${exp.expireAfterSeconds}`);
+          errors.push(`${target.name} missing required index on ${expKeySig}${details.length ? ` (${details.join(", ")})` : ""}`);
         }
       }
 
@@ -2227,7 +2720,7 @@ app.post("/api/users/migrate", rateLimitExpensive, requireAuth(["admin"]), async
 
         if (item.profilePic !== undefined) {
           const picStr = String(item.profilePic || "").trim();
-          if (picStr && (!isValidImageUrl(picStr) || /^data:image\/svg\+xml/i.test(picStr) || picStr.length > 512 * 1024)) {
+          if (picStr && !isValidImageUrl(picStr)) {
             return res.status(400).json({ success: false, message: "Migration rejected: Invalid or oversized profile image." });
           }
         }
@@ -3435,6 +3928,103 @@ app.get("/api/users/:role/:username/placement", requireAuth(["admin", "student"]
   }
 });
 
+function sendPlacementProgressionErrorResponse(res, error, fallbackMessage, options = {}) {
+  const defaultCode = typeof options.defaultCode === "string" && options.defaultCode
+    ? options.defaultCode
+    : "REQUEST_FAILED";
+  const logLabel = typeof options.logLabel === "string" && options.logLabel
+    ? options.logLabel
+    : "Placement/progression error:";
+  const safeFallback = typeof fallbackMessage === "string" && fallbackMessage
+    ? fallbackMessage
+    : "Unable to process request.";
+
+  try {
+    const safeErr = error !== null && typeof error === "object" ? error : null;
+
+    // 1. MongoDB duplicate-key error (409)
+    if (safeErr && safeErr.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        code: typeof options.duplicateCode === "string" && options.duplicateCode ? options.duplicateCode : "CONFLICT",
+        message: typeof options.duplicateMessage === "string" && options.duplicateMessage
+          ? options.duplicateMessage
+          : "A conflicting record already exists. Please refresh and try again."
+      });
+    }
+
+    // 2. Explicit operational TRANSACTIONS_REQUIRED (503) — preserve structured contract
+    if (
+      safeErr &&
+      safeErr.isOperational === true &&
+      safeErr.status === 503 &&
+      safeErr.code === "TRANSACTIONS_REQUIRED"
+    ) {
+      return res.status(503).json({
+        success: false,
+        code: "TRANSACTIONS_REQUIRED",
+        message: typeof safeErr.message === "string" && safeErr.message
+          ? safeErr.message
+          : "This operation requires a transaction-capable MongoDB deployment.",
+        ...(safeErr.atomicTransactionsSupported === false ? { atomicTransactionsSupported: false } : {})
+      });
+    }
+
+    // 3. MongoDB connectivity / topology / outage errors (503)
+    if (isMongoConnectivityError(safeErr)) {
+      return res.status(503).json({
+        success: false,
+        code: "SERVICE_UNAVAILABLE",
+        message: "Service is temporarily unavailable. Please try again shortly."
+      });
+    }
+
+    // 4. Explicitly tagged operational domain/validation errors (integer 4xx only)
+    if (
+      safeErr &&
+      safeErr.isOperational === true &&
+      Number.isInteger(safeErr.status) &&
+      safeErr.status >= 400 &&
+      safeErr.status < 500
+    ) {
+      const safeCode = typeof safeErr.code === "string" && safeErr.code ? safeErr.code : defaultCode;
+      const safeMessage = typeof safeErr.message === "string" && safeErr.message ? safeErr.message : safeFallback;
+      return res.status(safeErr.status).json({
+        success: false,
+        code: safeCode,
+        message: safeMessage,
+        ...(options.includeExcludedRequests && Array.isArray(safeErr.excludedRequests)
+          ? { excludedRequests: safeErr.excludedRequests }
+          : {})
+      });
+    }
+
+    // 5. Mongoose ValidationError / CastError (400)
+    if (safeErr && (safeErr.name === "ValidationError" || safeErr.name === "CastError")) {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_REQUEST",
+        message: "Invalid request data or identifier."
+      });
+    }
+
+    // 6. All unexpected / non-operational / runtime exceptions (500)
+    console.error(logLabel, error);
+    return res.status(500).json({
+      success: false,
+      code: defaultCode,
+      message: safeFallback
+    });
+  } catch (handlerErr) {
+    console.error(logLabel, handlerErr);
+    return res.status(500).json({
+      success: false,
+      code: defaultCode,
+      message: safeFallback
+    });
+  }
+}
+
 // Round 4B: Head Admin Only — Approve, verify, or reconcile official student placement
 app.post(
   "/api/users/student/:username/official-placement/reconcile",
@@ -3473,11 +4063,9 @@ app.post(
         ledgerEventId: outcome.ledgerEvent?.eventId || ""
       });
     } catch (error) {
-      const status = typeof error.status === "number" ? error.status : 500;
-      return res.status(status).json({
-        success: false,
-        code: error.code || "RECONCILIATION_FAILED",
-        message: status < 500 ? error.message : "Unable to reconcile official student placement."
+      return sendPlacementProgressionErrorResponse(res, error, "Unable to reconcile official student placement.", {
+        defaultCode: "RECONCILIATION_FAILED",
+        logLabel: "Reconcile student placement error:"
       });
     }
   }
@@ -3575,12 +4163,9 @@ app.post(
         transition: outcome.transition
       });
     } catch (error) {
-      const status = typeof error.status === "number" ? error.status : 500;
-      if (status >= 500) console.error("Submit advancement request error:", error);
-      return res.status(status).json({
-        success: false,
-        code: error.code || "ADVANCEMENT_REQUEST_FAILED",
-        message: status < 500 ? error.message : "Unable to submit semester advancement request."
+      return sendPlacementProgressionErrorResponse(res, error, "Unable to submit semester advancement request.", {
+        defaultCode: "ADVANCEMENT_REQUEST_FAILED",
+        logLabel: "Submit advancement request error:"
       });
     }
   }
@@ -3661,10 +4246,23 @@ app.get("/api/advancement-requests/my", requireAuth(["student"]), async (req, re
         try {
           transition = await progressionService.resolveSemesterTransitionForPlacement(comparison.officialPlacement);
         } catch (tErr) {
+          console.error("Resolve semester transition error:", tErr);
+          const safeTErr = tErr !== null && typeof tErr === "object" ? tErr : null;
+          const isOperationalTransitionErr = Boolean(
+            safeTErr &&
+            safeTErr.isOperational === true &&
+            Number.isInteger(safeTErr.status) &&
+            safeTErr.status >= 400 &&
+            safeTErr.status < 500
+          );
           transition = {
             valid: false,
-            code: tErr.code || "INVALID_ACADEMIC_YEAR_CONFIGURATION",
-            message: tErr.message || "Unable to resolve target semester transition from current academic year configuration."
+            code: isOperationalTransitionErr && typeof safeTErr.code === "string" && safeTErr.code
+              ? safeTErr.code
+              : "TRANSITION_UNAVAILABLE",
+            message: isOperationalTransitionErr && typeof safeTErr.message === "string" && safeTErr.message
+              ? safeTErr.message
+              : "Unable to resolve next-semester transition right now. Please try again later."
           };
         }
 
@@ -3714,12 +4312,9 @@ app.get("/api/advancement-requests/my", requireAuth(["student"]), async (req, re
 
     return res.json({ success: true, requests, eligibility });
   } catch (error) {
-    const status = typeof error.status === "number" ? error.status : 500;
-    if (status >= 500) console.error("Get own advancement requests error:", error);
-    return res.status(status).json({
-      success: false,
-      code: error.code || "ADVANCEMENT_HISTORY_FAILED",
-      message: status < 500 ? error.message : "Unable to retrieve advancement requests."
+    return sendPlacementProgressionErrorResponse(res, error, "Unable to retrieve advancement requests.", {
+      defaultCode: "ADVANCEMENT_HISTORY_FAILED",
+      logLabel: "Get own advancement requests error:"
     });
   }
 });
@@ -3730,12 +4325,9 @@ app.get("/api/advancement-requests/:requestId", requireAuth(["student", "admin"]
     const requestItem = await progressionService.getAdvancementRequestById(req.params.requestId, req.user);
     return res.json({ success: true, request: requestItem });
   } catch (error) {
-    const status = typeof error.status === "number" ? error.status : 500;
-    if (status >= 500) console.error("Get advancement request error:", error);
-    return res.status(status).json({
-      success: false,
-      code: error.code || "ADVANCEMENT_LOOKUP_FAILED",
-      message: status < 500 ? error.message : "Unable to retrieve advancement request."
+    return sendPlacementProgressionErrorResponse(res, error, "Unable to retrieve advancement request.", {
+      defaultCode: "ADVANCEMENT_LOOKUP_FAILED",
+      logLabel: "Get advancement request error:"
     });
   }
 });
@@ -3750,12 +4342,9 @@ app.post(
       const updated = await progressionService.cancelStudentAdvancementRequest(req.params.requestId, req.user);
       return res.json({ success: true, message: "Advancement request cancelled.", request: updated });
     } catch (error) {
-      const status = typeof error.status === "number" ? error.status : 500;
-      if (status >= 500) console.error("Cancel advancement request error:", error);
-      return res.status(status).json({
-        success: false,
-        code: error.code || "ADVANCEMENT_CANCEL_FAILED",
-        message: status < 500 ? error.message : "Unable to cancel advancement request."
+      return sendPlacementProgressionErrorResponse(res, error, "Unable to cancel advancement request.", {
+        defaultCode: "ADVANCEMENT_CANCEL_FAILED",
+        logLabel: "Cancel advancement request error:"
       });
     }
   }
@@ -3785,12 +4374,9 @@ app.get(
       const groups = await progressionService.getPendingRequestsGroupedBySemester({ headAdminUser: req.user });
       return res.json({ success: true, groups });
     } catch (error) {
-      const status = typeof error.status === "number" ? error.status : 500;
-      if (status >= 500) console.error("List pending advancement groups error:", error);
-      return res.status(status).json({
-        success: false,
-        code: error.code || "PROGRESSION_LIST_FAILED",
-        message: status < 500 ? error.message : "Unable to retrieve pending advancement requests."
+      return sendPlacementProgressionErrorResponse(res, error, "Unable to retrieve pending advancement requests.", {
+        defaultCode: "PROGRESSION_LIST_FAILED",
+        logLabel: "List pending advancement groups error:"
       });
     }
   }
@@ -3822,12 +4408,9 @@ const handlePreviewProgressionBatch = async (req, res) => {
     });
     return res.json({ success: true, preview });
   } catch (error) {
-    const status = typeof error.status === "number" ? error.status : 500;
-    if (status >= 500) console.error("Preview progression batch error:", error);
-    return res.status(status).json({
-      success: false,
-      code: error.code || "BATCH_PREVIEW_FAILED",
-      message: status < 500 ? error.message : "Unable to preview semester advancement batch."
+    return sendPlacementProgressionErrorResponse(res, error, "Unable to preview semester advancement batch.", {
+      defaultCode: "BATCH_PREVIEW_FAILED",
+      logLabel: "Preview progression batch error:"
     });
   }
 };
@@ -3895,14 +4478,10 @@ app.post(
         batch: outcome.batch
       });
     } catch (error) {
-      const status = typeof error.status === "number" ? error.status : 500;
-      if (status >= 500) console.error("Execute progression batch error:", error);
-      return res.status(status).json({
-        success: false,
-        code: error.code || "BATCH_EXECUTION_FAILED",
-        message: status < 500 ? error.message : "Unable to execute semester advancement batch.",
-        ...(Array.isArray(error.excludedRequests) ? { excludedRequests: error.excludedRequests } : {}),
-        ...(error.atomicTransactionsSupported === false ? { atomicTransactionsSupported: false } : {})
+      return sendPlacementProgressionErrorResponse(res, error, "Unable to execute semester advancement batch.", {
+        defaultCode: "BATCH_EXECUTION_FAILED",
+        logLabel: "Execute progression batch error:",
+        includeExcludedRequests: true
       });
     }
   }
@@ -3923,12 +4502,9 @@ app.get(
       });
       return res.json({ success: true, ...result });
     } catch (error) {
-      const status = typeof error.status === "number" ? error.status : 500;
-      if (status >= 500) console.error("List progression batches error:", error);
-      return res.status(status).json({
-        success: false,
-        code: error.code || "BATCH_LIST_FAILED",
-        message: status < 500 ? error.message : "Unable to list progression batches."
+      return sendPlacementProgressionErrorResponse(res, error, "Unable to list progression batches.", {
+        defaultCode: "BATCH_LIST_FAILED",
+        logLabel: "List progression batches error:"
       });
     }
   }
@@ -3944,12 +4520,9 @@ app.get(
       const batch = await progressionService.getProgressionBatchResult(req.params.batchId, req.user);
       return res.json({ success: true, batch });
     } catch (error) {
-      const status = typeof error.status === "number" ? error.status : 500;
-      if (status >= 500) console.error("Get progression batch error:", error);
-      return res.status(status).json({
-        success: false,
-        code: error.code || "BATCH_LOOKUP_FAILED",
-        message: status < 500 ? error.message : "Unable to retrieve progression batch."
+      return sendPlacementProgressionErrorResponse(res, error, "Unable to retrieve progression batch.", {
+        defaultCode: "BATCH_LOOKUP_FAILED",
+        logLabel: "Get progression batch error:"
       });
     }
   }
@@ -4019,13 +4592,9 @@ app.post(
         ledgerEventId: outcome.ledgerEvent?.eventId || ""
       });
     } catch (error) {
-      const status = typeof error.status === "number" ? error.status : 500;
-      if (status >= 500) console.error("Graduation correction error:", error);
-      return res.status(status).json({
-        success: false,
-        code: error.code || "GRADUATION_CORRECTION_FAILED",
-        message: status < 500 ? error.message : "Unable to reverse student graduation status.",
-        ...(error.atomicTransactionsSupported === false ? { atomicTransactionsSupported: false } : {})
+      return sendPlacementProgressionErrorResponse(res, error, "Unable to reverse student graduation status.", {
+        defaultCode: "GRADUATION_CORRECTION_FAILED",
+        logLabel: "Graduation correction error:"
       });
     }
   }
@@ -4706,6 +5275,7 @@ app.post("/api/auth/login", rateLimitLogin, async (req, res) => {
         });
       }
       const token = generateAuthToken(user);
+      await createPersistentSession(req, res, user);
       return res.json({
         success: true,
         archiveReadOnly: true,
@@ -4732,6 +5302,7 @@ app.post("/api/auth/login", rateLimitLogin, async (req, res) => {
     }
 
     const token = generateAuthToken(user);
+    await createPersistentSession(req, res, user);
     res.json({ success: true, token, user: sanitizeUser(user) });
   } catch (error) {
     console.error("Login error:", error);
@@ -4739,15 +5310,45 @@ app.post("/api/auth/login", rateLimitLogin, async (req, res) => {
   }
 });
 
-app.post("/api/auth/logout", requireAuth([], { allowGraduatedWrite: true }), async (req, res) => {
+app.get("/api/auth/session", (req, res) => {
+  res.setHeader("Cache-Control", "no-store");
+  if (!req.user) {
+    return res.json({
+      success: true,
+      authenticated: false,
+      user: null
+    });
+  }
+  return res.json({
+    success: true,
+    authenticated: true,
+    authMethod: req.authMethod || "cookie",
+    archiveReadOnly: req.user.status === "graduated",
+    isHeadAdmin: Boolean(req.user.isHeadAdmin),
+    user: req.user
+  });
+});
+
+app.post("/api/auth/logout", async (req, res) => {
   try {
-    if (req.user && req.user.id) {
-      // Increment tokenVersion on logout to invalidate any issued tokens
+    if (req.authMethod === "cookie" && req.authSessionIdHash) {
+      // Cookie logout revokes only this browser/device session, keeping other sessions independent
+      await AuthSession.deleteOne({ sessionIdHash: req.authSessionIdHash });
+    } else if (req.authMethod === "bearer" && req.user && req.user.id) {
+      // Bearer logout preserves legacy tokenVersion revocation semantics
       await User.updateOne({ id: req.user.id }, { $inc: { tokenVersion: 1 } });
+    } else {
+      // Best-effort cleanup if a raw cookie was present
+      const cookies = parseCookies(req.headers?.cookie);
+      if (cookies[SESSION_COOKIE_NAME]) {
+        await AuthSession.deleteOne({ sessionIdHash: hashSessionId(cookies[SESSION_COOKIE_NAME]) }).catch(() => {});
+      }
     }
+    clearSessionCookie(req, res);
     res.json({ success: true, message: "Logged out successfully." });
   } catch (error) {
     console.error("Logout error:", error);
+    clearSessionCookie(req, res);
     res.json({ success: true, message: "Logged out." });
   }
 });
@@ -5282,6 +5883,71 @@ app.post("/api/admin/faculty-registrations/:username/retry-approval-push", rateL
   }
 });
 
+function sendPushSubscribeErrorResponse(res, err, logLabel = "Push subscribe error:") {
+  try {
+    const safeErr = err !== null && typeof err === "object" ? err : null;
+
+    // 1. MongoDB duplicate-key error (e.g., concurrent upsert race on unique PushSubscription.endpoint)
+    if (safeErr && safeErr.code === 11000) {
+      return res.status(409).json({
+        success: false,
+        code: "ENDPOINT_CONFLICT",
+        message: "This push subscription endpoint is already registered. Please refresh and try again."
+      });
+    }
+
+    // 2. MongoDB connectivity / topology / outage errors
+    if (isMongoConnectivityError(safeErr)) {
+      return res.status(503).json({
+        success: false,
+        code: "SERVICE_UNAVAILABLE",
+        message: "Push subscription service is temporarily unavailable. Please try again shortly."
+      });
+    }
+
+    // 3. Explicitly tagged operational push-domain errors (4xx)
+    if (
+      safeErr &&
+      safeErr.isOperational === true &&
+      Number.isInteger(safeErr.statusCode) &&
+      safeErr.statusCode >= 400 &&
+      safeErr.statusCode < 500
+    ) {
+      const safeCode = typeof safeErr.code === "string" && safeErr.code ? safeErr.code : "INVALID_PUSH_SUBSCRIPTION";
+      const safeMessage = typeof safeErr.message === "string" && safeErr.message ? safeErr.message : "Invalid push subscription request.";
+      return res.status(safeErr.statusCode).json({
+        success: false,
+        code: safeCode,
+        message: safeMessage
+      });
+    }
+
+    // 4. Mongoose ValidationError / CastError (never expose schema paths or cast internals)
+    if (safeErr && (safeErr.name === "ValidationError" || safeErr.name === "CastError")) {
+      return res.status(400).json({
+        success: false,
+        code: "INVALID_PUSH_SUBSCRIPTION",
+        message: "Invalid push subscription data."
+      });
+    }
+
+    // 5. Unexpected / non-operational / runtime exceptions
+    console.error(logLabel, err);
+    return res.status(500).json({
+      success: false,
+      code: "PUSH_SUBSCRIBE_ERROR",
+      message: "Failed to register push subscription."
+    });
+  } catch (handlerErr) {
+    console.error(logLabel, handlerErr);
+    return res.status(500).json({
+      success: false,
+      code: "PUSH_SUBSCRIBE_ERROR",
+      message: "Failed to register push subscription."
+    });
+  }
+}
+
 // Pre-approval Web Push enrollment for a freshly submitted pending faculty registration.
 // Strictly authorized by the one-time SHA-256 hashed enrollmentToken (NOT a session token).
 app.post("/api/push/faculty-registration/subscribe", rateLimitRegistration, async (req, res) => {
@@ -5317,13 +5983,7 @@ app.post("/api/push/faculty-registration/subscribe", rateLimitRegistration, asyn
       message: "Device subscribed for your faculty approval notification."
     });
   } catch (err) {
-    const code = err.statusCode && err.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 500;
-    if (code >= 500) console.error("Pending faculty push subscribe error:", err.message);
-    return res.status(code).json({
-      success: false,
-      code: err.code || "PUSH_SUBSCRIBE_ERROR",
-      message: err.message || "Failed to register push subscription."
-    });
+    return sendPushSubscribeErrorResponse(res, err, "Pending faculty push subscribe error:");
   }
 });
 
@@ -5355,13 +6015,7 @@ app.post("/api/push/subscribe", rateLimitExpensive, requireAuth(), async (req, r
       endpoint: saved.endpoint
     });
   } catch (err) {
-    const code = err.statusCode && err.statusCode >= 400 && err.statusCode < 500 ? err.statusCode : 500;
-    if (code >= 500) console.error("Push subscribe error:", err.message);
-    res.status(code).json({
-      success: false,
-      code: err.code || "PUSH_SUBSCRIBE_ERROR",
-      message: err.message || "Failed to register push subscription."
-    });
+    return sendPushSubscribeErrorResponse(res, err, "Push subscribe error:");
   }
 });
 
@@ -5498,9 +6152,58 @@ app.get("/api/academic-years/:id/semesters", async (req, res) => {
   }
 });
 
+function sendAcademicYearErrorResponse(res, error, fallbackMessage, options = {}) {
+  const err = error && typeof error === "object" ? error : {};
+
+  // 1. MongoDB duplicate-key error (also catches E11000 normalized to LIFECYCLE_CONFLICT without isOperational)
+  if (err.code === 11000 || (err.code === "LIFECYCLE_CONFLICT" && err.isOperational !== true)) {
+    return res.status(409).json({
+      success: false,
+      code: options.duplicateCode || "LIFECYCLE_CONFLICT",
+      message: options.duplicateMessage || "Academic year conflict: duplicate or concurrent update detected."
+    });
+  }
+
+  // 2. MongoDB connectivity / topology / outage errors
+  if (isMongoConnectivityError(err)) {
+    return res.status(503).json({
+      success: false,
+      code: "SERVICE_UNAVAILABLE",
+      message: "Database service is temporarily unavailable. Please try again shortly."
+    });
+  }
+
+  // 3. Explicitly tagged operational domain/validation errors
+  if (err.isOperational === true && typeof err.status === "number" && err.status >= 400 && err.status < 500) {
+    return res.status(err.status).json({
+      success: false,
+      ...(err.code ? { code: err.code } : {}),
+      message: err.message || fallbackMessage
+    });
+  }
+
+  // 4. Mongoose ValidationError / CastError (never expose schema paths or cast internals)
+  if (err.name === "ValidationError" || err.name === "CastError") {
+    return res.status(400).json({
+      success: false,
+      code: "INVALID_ACADEMIC_YEAR",
+      message: "Invalid academic year data or identifier."
+    });
+  }
+
+  // 5. All unexpected / internal / runtime exceptions
+  return res.status(500).json({
+    success: false,
+    message: fallbackMessage
+  });
+}
+
 // POST /api/academic-years - Create new academic year (Admin only)
 app.post("/api/academic-years", rateLimitExpensive, requireAuth(["admin"]), async (req, res) => {
   try {
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+      return res.status(400).json({ success: false, code: "INVALID_ACADEMIC_YEAR", message: "Request body must be a valid JSON object." });
+    }
     if (hasMongoOperators(req.body)) {
       return res.status(400).json({ success: false, message: "MongoDB operators are not permitted." });
     }
@@ -5510,13 +6213,19 @@ app.post("/api/academic-years", rateLimitExpensive, requireAuth(["admin"]), asyn
     res.status(201).json({ success: true, message: "Academic year created successfully.", academicYear: created });
   } catch (error) {
     console.error("Create academic year error:", error);
-    res.status(400).json({ success: false, message: error.message || "Failed to create academic year." });
+    return sendAcademicYearErrorResponse(res, error, "Failed to create academic year.", {
+      duplicateCode: "DUPLICATE_ACADEMIC_YEAR",
+      duplicateMessage: "An academic year with this code already exists."
+    });
   }
 });
 
 // PATCH /api/academic-years/:id - Update academic year metadata (Admin only)
 app.patch("/api/academic-years/:id", rateLimitExpensive, requireAuth(["admin"]), async (req, res) => {
   try {
+    if (!req.body || typeof req.body !== "object" || Array.isArray(req.body)) {
+      return res.status(400).json({ success: false, code: "INVALID_ACADEMIC_YEAR", message: "Request body must be a valid JSON object." });
+    }
     if (hasMongoOperators(req.body)) {
       return res.status(400).json({ success: false, message: "MongoDB operators are not permitted." });
     }
@@ -5526,24 +6235,32 @@ app.patch("/api/academic-years/:id", rateLimitExpensive, requireAuth(["admin"]),
     res.json({ success: true, message: "Academic year updated successfully.", academicYear: updated });
   } catch (error) {
     console.error("Update academic year error:", error);
-    res.status(400).json({ success: false, message: error.message || "Failed to update academic year." });
+    return sendAcademicYearErrorResponse(res, error, "Failed to update academic year.", {
+      duplicateCode: "DUPLICATE_ACADEMIC_YEAR",
+      duplicateMessage: "An academic year with this code already exists."
+    });
   }
 });
 
 // PATCH /api/academic-years/:id/semesters - Update operational semesters (Admin only)
 app.patch("/api/academic-years/:id/semesters", rateLimitExpensive, requireAuth(["admin"]), async (req, res) => {
   try {
+    if (req.body === undefined || req.body === null || typeof req.body !== "object") {
+      return res.status(400).json({ success: false, code: "INVALID_ACADEMIC_YEAR", message: "Request body must be a valid JSON object or array." });
+    }
     if (hasMongoOperators(req.body)) {
       return res.status(400).json({ success: false, message: "MongoDB operators are not permitted." });
     }
-    const semesters = req.body.semesterConfiguration || req.body.semesters || req.body;
+    const semesters = Array.isArray(req.body)
+      ? req.body
+      : (req.body.semesterConfiguration ?? req.body.semesters);
     const updated = await academicYearService.updateSemesterConfiguration(req.params.id, semesters, req.user?.username || "admin");
     invalidateAcademicOverviewCache();
     fileSyncService.triggerSync();
     res.json({ success: true, message: "Semester configuration updated successfully.", academicYear: updated });
   } catch (error) {
     console.error("Update semester configuration error:", error);
-    res.status(400).json({ success: false, message: error.message || "Failed to update semester configuration." });
+    return sendAcademicYearErrorResponse(res, error, "Failed to update semester configuration.");
   }
 });
 
@@ -5582,12 +6299,9 @@ app.patch("/api/academic-years/:id/activate", rateLimitExpensive, requireAuth(["
     });
   } catch (error) {
     console.error("Activate academic year error:", error);
-    const code = error.code === 11000 ? "LIFECYCLE_CONFLICT" : error.code;
-    const status = typeof error.status === "number" ? error.status : (code === "LIFECYCLE_CONFLICT" ? 409 : 400);
-    res.status(status).json({
-      success: false,
-      ...(code ? { code } : {}),
-      message: error.message || "Failed to activate academic year."
+    return sendAcademicYearErrorResponse(res, error, "Failed to activate academic year.", {
+      duplicateCode: "LIFECYCLE_CONFLICT",
+      duplicateMessage: "Academic year conflict: another active academic year transition occurred."
     });
   }
 });
@@ -5595,9 +6309,16 @@ app.patch("/api/academic-years/:id/activate", rateLimitExpensive, requireAuth(["
 // PATCH /api/academic-years/:id/complete - Mark academic year completed (Admin only)
 app.patch("/api/academic-years/:id/complete", rateLimitExpensive, requireAuth(["admin"]), async (req, res) => {
   try {
+    if (req.body !== undefined && req.body !== null && (typeof req.body !== "object" || Array.isArray(req.body))) {
+      return res.status(400).json({ success: false, code: "INVALID_ACADEMIC_YEAR", message: "Request body must be a valid JSON object." });
+    }
+    const body = req.body && typeof req.body === "object" ? req.body : {};
+    if (hasMongoOperators(body)) {
+      return res.status(400).json({ success: false, message: "MongoDB operators are not permitted." });
+    }
     const options = {
-      successorId: req.body.successorId || req.body.transitionToYear,
-      intentionalDeactivation: Boolean(req.body.intentionalDeactivation || req.body.allowZeroActive)
+      successorId: body.successorId || body.transitionToYear,
+      intentionalDeactivation: Boolean(body.intentionalDeactivation || body.allowZeroActive)
     };
     const completed = await academicYearService.completeAcademicYear(req.params.id, req.user?.username || "admin", options);
     invalidateAcademicOverviewCache();
@@ -5605,11 +6326,9 @@ app.patch("/api/academic-years/:id/complete", rateLimitExpensive, requireAuth(["
     res.json({ success: true, message: `Academic year transition completed successfully.`, academicYear: completed });
   } catch (error) {
     console.error("Complete academic year error:", error);
-    const status = typeof error.status === "number" ? error.status : (error.code === "LIFECYCLE_CONFLICT" ? 409 : 400);
-    res.status(status).json({
-      success: false,
-      ...(error.code ? { code: error.code } : {}),
-      message: error.message || "Failed to complete academic year."
+    return sendAcademicYearErrorResponse(res, error, "Failed to complete academic year.", {
+      duplicateCode: "LIFECYCLE_CONFLICT",
+      duplicateMessage: "Academic year conflict: duplicate or concurrent update detected."
     });
   }
 });
@@ -5617,17 +6336,21 @@ app.patch("/api/academic-years/:id/complete", rateLimitExpensive, requireAuth(["
 // PATCH /api/academic-years/:id/archive - Archive academic year (Admin only)
 app.patch("/api/academic-years/:id/archive", rateLimitExpensive, requireAuth(["admin"]), async (req, res) => {
   try {
+    if (req.body !== undefined && req.body !== null && (typeof req.body !== "object" || Array.isArray(req.body))) {
+      return res.status(400).json({ success: false, code: "INVALID_ACADEMIC_YEAR", message: "Request body must be a valid JSON object." });
+    }
+    if (req.body && hasMongoOperators(req.body)) {
+      return res.status(400).json({ success: false, message: "MongoDB operators are not permitted." });
+    }
     const archived = await academicYearService.archiveAcademicYear(req.params.id, req.user?.username || "admin");
     invalidateAcademicOverviewCache();
     fileSyncService.triggerSync();
     res.json({ success: true, message: `Academic year "${archived.yearCode}" archived.`, academicYear: archived });
   } catch (error) {
     console.error("Archive academic year error:", error);
-    const status = typeof error.status === "number" ? error.status : (error.code === "LIFECYCLE_CONFLICT" ? 409 : 400);
-    res.status(status).json({
-      success: false,
-      ...(error.code ? { code: error.code } : {}),
-      message: error.message || "Failed to archive academic year."
+    return sendAcademicYearErrorResponse(res, error, "Failed to archive academic year.", {
+      duplicateCode: "LIFECYCLE_CONFLICT",
+      duplicateMessage: "Academic year conflict: duplicate or concurrent update detected."
     });
   }
 });
@@ -10934,7 +11657,7 @@ async function prepareAndValidateAcademicSync(req, payload, existingStore, sessi
   };
 }
 
-app.post("/api/academic/sync", rateLimitExpensive, requireAuth(["faculty", "admin"]), async (req, res) => {
+app.post("/api/academic/sync", rateLimitExpensive, requireAuth(["faculty", "admin"]), academicSyncJsonParser, async (req, res) => {
   const writtenAttachmentPaths = [];
   try {
     const payload = req.body?.data || req.body || {};
@@ -11188,18 +11911,71 @@ app.post("/api/academic/sync", rateLimitExpensive, requireAuth(["faculty", "admi
     res.json({ success: true, message: "Academic data permanently saved to MongoDB!" });
   } catch (error) {
     cleanupAttachmentFiles(writtenAttachmentPaths);
-    console.error("Sync academic data error:", error);
-    const errStatus = error.status === 413 || error.statusCode === 413
-      ? 413
-      : (typeof error.status === "number" && error.status >= 400 ? error.status : 500);
-    res.status(errStatus).json({
-      success: false,
-      code: error.code || "SYNC_PERSISTENCE_FAILED",
-      atomicTransactionsSupported: error.atomicTransactionsSupported !== undefined
-        ? error.atomicTransactionsSupported
-        : academicYearService.isTransactionSupported(),
-      message: "Failed to synchronize academic data cleanly across persistent storage."
-    });
+    try {
+      const safeErr = error !== null && typeof error === "object" ? error : null;
+      const supportsTxNow = academicYearService.isTransactionSupported();
+
+      // 1. MongoDB duplicate-key error (409)
+      if (safeErr && safeErr.code === 11000) {
+        return res.status(409).json({
+          success: false,
+          code: "SYNC_CONFLICT",
+          atomicTransactionsSupported: supportsTxNow,
+          message: "Academic synchronization conflict detected. Please refresh and try again."
+        });
+      }
+
+      // 2. Oversized payload (413)
+      if (safeErr && (safeErr.type === "entity.too.large" || safeErr.status === 413 || safeErr.statusCode === 413)) {
+        return res.status(413).json({
+          success: false,
+          code: "PAYLOAD_TOO_LARGE",
+          atomicTransactionsSupported: supportsTxNow,
+          message: "Academic sync payload exceeds maximum allowed size limit of 5MB."
+        });
+      }
+
+      // 3. Explicit approved TRANSACTIONS_REQUIRED (503) — fixed safe message
+      if (
+        safeErr &&
+        safeErr.isOperational === true &&
+        safeErr.status === 503 &&
+        safeErr.code === "TRANSACTIONS_REQUIRED"
+      ) {
+        return res.status(503).json({
+          success: false,
+          code: "TRANSACTIONS_REQUIRED",
+          atomicTransactionsSupported: false,
+          message: "Academic synchronization rejected: Multi-collection synchronization requires a transaction-capable MongoDB deployment (replica set or sharded cluster)."
+        });
+      }
+
+      // 4. MongoDB connectivity / topology failure (503)
+      if (isMongoConnectivityError(safeErr)) {
+        return res.status(503).json({
+          success: false,
+          code: "SERVICE_UNAVAILABLE",
+          atomicTransactionsSupported: supportsTxNow,
+          message: "Database service is temporarily unavailable. Please try again shortly."
+        });
+      }
+
+      // 5. All other unexpected / non-operational / runtime errors (500)
+      console.error("Sync academic data error:", error);
+      return res.status(500).json({
+        success: false,
+        code: "SYNC_PERSISTENCE_FAILED",
+        atomicTransactionsSupported: supportsTxNow,
+        message: "Failed to synchronize academic data cleanly across persistent storage."
+      });
+    } catch (handlerErr) {
+      console.error("Sync academic data error handler failure:", handlerErr);
+      return res.status(500).json({
+        success: false,
+        code: "SYNC_PERSISTENCE_FAILED",
+        message: "Failed to synchronize academic data cleanly across persistent storage."
+      });
+    }
   }
 });
 
@@ -12161,7 +12937,7 @@ app.put("/api/academic/marks", rateLimitExpensive, requireAuth(["faculty", "admi
 });
 
 // 3. Scoped Assignments Create / Bulk Publish
-app.post("/api/academic/assignments", rateLimitExpensive, requireAuth(["faculty", "admin"]), async (req, res) => {
+app.post("/api/academic/assignments", rateLimitExpensive, requireAuth(["faculty", "admin"]), scopedUploadJsonParser, async (req, res) => {
   const writtenAttachmentPaths = [];
   try {
     if (hasMongoOperators(req.body)) {
@@ -12295,7 +13071,7 @@ app.post("/api/academic/assignments", rateLimitExpensive, requireAuth(["faculty"
         }
       }
 
-      const attCheck = validateIncomingAttachmentField(req.body.fileData, cleanFileName);
+      const attCheck = validateIncomingAttachmentField(req.body.fileData, cleanFileName, { maxBytes: MAX_SCOPED_ATTACHMENT_BYTES });
       if (!attCheck.valid) {
         return { earlyResponse: { status: attCheck.status, body: { success: false, code: attCheck.code, message: attCheck.message } } };
       }
@@ -12654,7 +13430,7 @@ app.delete("/api/academic/assignments/:id", rateLimitExpensive, requireAuth(["fa
 });
 
 // 6. Scoped Study Notes Create / Update & Delete
-app.post("/api/academic/notes", rateLimitExpensive, requireAuth(["faculty", "admin"]), async (req, res) => {
+app.post("/api/academic/notes", rateLimitExpensive, requireAuth(["faculty", "admin"]), scopedUploadJsonParser, async (req, res) => {
   const writtenAttachmentPaths = [];
   try {
     if (hasMongoOperators(req.body)) {
@@ -12719,7 +13495,7 @@ app.post("/api/academic/notes", rateLimitExpensive, requireAuth(["faculty", "adm
         }
       }
 
-      const attCheck = validateIncomingAttachmentField(req.body.fileData, cleanFileName);
+      const attCheck = validateIncomingAttachmentField(req.body.fileData, cleanFileName, { maxBytes: MAX_SCOPED_ATTACHMENT_BYTES });
       if (!attCheck.valid) {
         return { earlyResponse: { status: attCheck.status, body: { success: false, code: attCheck.code, message: attCheck.message } } };
       }
@@ -13591,13 +14367,16 @@ async function isSyllabusStoragePathReferenced(targetPath, excludeDocId = null) 
   return docs.some(d => d && d.storagePath && path.resolve(d.storagePath) === resolved);
 }
 
+const SYLLABUS_FILE_CLEANUP_WARNING = "Previous syllabus file cleanup could not be completed and was logged for review.";
+
 async function safelyUnlinkSyllabusIfUnreferenced(targetPath, excludeDocId = null) {
   if (!targetPath) return { removed: false, skippedReferenced: false, error: null };
   try {
     const resolved = path.resolve(targetPath);
     const baseDirWithSep = SYLLABUS_BASE_DIR.endsWith(path.sep) ? SYLLABUS_BASE_DIR : SYLLABUS_BASE_DIR + path.sep;
     if (resolved !== SYLLABUS_BASE_DIR && !resolved.startsWith(baseDirWithSep)) {
-      return { removed: false, skippedReferenced: false, error: "Path outside syllabus storage directory." };
+      console.warn("Skipped syllabus unlink: path outside syllabus storage directory.");
+      return { removed: false, skippedReferenced: false, error: SYLLABUS_FILE_CLEANUP_WARNING };
     }
     if (await isSyllabusStoragePathReferenced(resolved, excludeDocId)) {
       return { removed: false, skippedReferenced: true, error: null };
@@ -13608,8 +14387,8 @@ async function safelyUnlinkSyllabusIfUnreferenced(targetPath, excludeDocId = nul
     }
     return { removed: false, skippedReferenced: false, error: null };
   } catch (err) {
-    console.warn("Could not unlink syllabus file:", err.message);
-    return { removed: false, skippedReferenced: false, error: err.message };
+    console.warn("Could not unlink syllabus file:", err);
+    return { removed: false, skippedReferenced: false, error: SYLLABUS_FILE_CLEANUP_WARNING };
   }
 }
 
@@ -13882,26 +14661,89 @@ app.get("/api/syllabus/:yearLevel/download", requireAuth(), async (req, res) => 
   }
 });
 
-// POST /api/syllabus - Admin-only upload of syllabus PDF (One PDF per Year Card)
-app.post("/api/syllabus", requireAuth(["admin"]), (req, res) => {
-  uploadSyllabus.single("file")(req, res, async (err) => {
-    if (err) {
-      if (err.code === "LIMIT_FILE_SIZE") {
-        return res.status(413).json({
+// Exact malformed-multipart messages emitted by installed busboy@1.6.0 (never substring-matched)
+const BUSBOY_MALFORMED_MULTIPART_MESSAGES = new Set([
+  "Multipart: Boundary not found",
+  "Malformed part header",
+  "Malformed content type",
+  "Missing Content-Type",
+  "Unexpected end of form",
+  "Unexpected end of file"
+]);
+
+function handleSyllabusUploadError(res, err) {
+  try {
+    const safeErr = err !== null && typeof err === "object" ? err : null;
+
+    // 1. File size limit (413)
+    if (safeErr && safeErr.code === "LIMIT_FILE_SIZE") {
+      return res.status(413).json({
+        success: false,
+        message: `The selected PDF exceeds the maximum allowed size of ${SYLLABUS_MAX_FILE_SIZE_MB} MB.`
+      });
+    }
+
+    // 2. Disallowed file extension / MIME type from fileFilter (415)
+    if (safeErr && safeErr.code === "INVALID_FILE_TYPE") {
+      return res.status(415).json({
+        success: false,
+        message: "Only PDF files are allowed."
+      });
+    }
+
+    // 3. Recognized Multer errors (400 with fixed safe messages)
+    if (safeErr instanceof multer.MulterError) {
+      if (safeErr.code === "LIMIT_FILE_COUNT") {
+        return res.status(400).json({
           success: false,
-          message: `The selected PDF exceeds the maximum allowed size of ${SYLLABUS_MAX_FILE_SIZE_MB} MB.`
+          message: "Only one PDF file may be uploaded at a time."
         });
       }
-      if (err.code === "INVALID_FILE_TYPE") {
-        return res.status(415).json({
+      if (safeErr.code === "LIMIT_UNEXPECTED_FILE") {
+        return res.status(400).json({
           success: false,
-          message: "Only PDF files are allowed."
+          message: "Unexpected upload field. Please submit the PDF using the file field."
         });
       }
       return res.status(400).json({
         success: false,
-        message: err.message || "Failed to upload file."
+        message: "Invalid file upload request."
       });
+    }
+
+    // 4. Recognized malformed-multipart client parser errors from busboy@1.6.0 (exact match, no error code, plain Error)
+    if (
+      safeErr instanceof Error &&
+      safeErr.constructor === Error &&
+      safeErr.code === undefined &&
+      BUSBOY_MALFORMED_MULTIPART_MESSAGES.has(safeErr.message)
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid multipart upload request."
+      });
+    }
+
+    // 5. Filesystem/OS errors (EACCES, EPERM, ENOSPC, EROFS, ENOENT, EMFILE, ENOTDIR, EEXIST, etc.) & all unexpected errors (500)
+    console.error("Syllabus upload error:", err);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to process uploaded file."
+    });
+  } catch (handlerErr) {
+    console.error("Syllabus upload error handler failure:", handlerErr);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to process uploaded file."
+    });
+  }
+}
+
+// POST /api/syllabus - Admin-only upload of syllabus PDF (One PDF per Year Card)
+app.post("/api/syllabus", requireAuth(["admin"]), (req, res) => {
+  uploadSyllabus.single("file")(req, res, async (err) => {
+    if (err) {
+      return handleSyllabusUploadError(res, err);
     }
 
     if (!req.file) {
@@ -13961,22 +14803,7 @@ app.post("/api/syllabus", requireAuth(["admin"]), (req, res) => {
 app.put("/api/syllabus/:yearLevel", requireAuth(["admin"]), (req, res) => {
   uploadSyllabus.single("file")(req, res, async (err) => {
     if (err) {
-      if (err.code === "LIMIT_FILE_SIZE") {
-        return res.status(413).json({
-          success: false,
-          message: `The selected PDF exceeds the maximum allowed size of ${SYLLABUS_MAX_FILE_SIZE_MB} MB.`
-        });
-      }
-      if (err.code === "INVALID_FILE_TYPE") {
-        return res.status(415).json({
-          success: false,
-          message: "Only PDF files are allowed."
-        });
-      }
-      return res.status(400).json({
-        success: false,
-        message: err.message || "Failed to upload file."
-      });
+      return handleSyllabusUploadError(res, err);
     }
 
     if (!req.file) {
@@ -14110,11 +14937,17 @@ app.use((err, req, res, next) => {
   // Handle payload too large (413)
   if (err.type === "entity.too.large" || err.status === 413 || err.code === "LIMIT_FILE_SIZE") {
     const isSyllabus = req.path && req.path.includes("/syllabus");
+    const isScopedUpload = isScopedUploadPostRequest(req);
+    const isAcademicSync = isAcademicSyncPostRequest(req);
     return res.status(413).json({
       success: false,
       message: isSyllabus
         ? `The selected PDF exceeds the maximum allowed size of ${SYLLABUS_MAX_FILE_SIZE_MB} MB.`
-        : "Payload too large. Maximum allowed size is 1MB (15MB for academic sync)."
+        : isScopedUpload
+          ? "Payload too large. Maximum allowed request size is 4MB (2MB decoded attachment limit)."
+          : isAcademicSync
+            ? "Payload too large. Maximum allowed request size is 6MB (5MB academic sync payload limit)."
+            : "Payload too large. Maximum allowed size is 1MB."
     });
   }
 
@@ -14122,7 +14955,9 @@ app.use((err, req, res, next) => {
   if (err.code === "INVALID_FILE_TYPE" || err.status === 415) {
     return res.status(415).json({
       success: false,
-      message: err.message || "Only PDF files are allowed."
+      message: err.code === "INVALID_FILE_TYPE"
+        ? "Only PDF files are allowed."
+        : "Unsupported media type."
     });
   }
 
@@ -14142,12 +14977,11 @@ app.use((err, req, res, next) => {
     });
   }
 
-  // Generic internal server error (500)
+  // Generic internal server error (500) — never expose raw error details in any environment
   console.error("Unhandled server error:", err);
-  const isProd = process.env.NODE_ENV === "production";
   return res.status(500).json({
     success: false,
-    message: isProd ? "Internal server error." : (err.message || "Internal server error.")
+    message: "Internal server error."
   });
 });
 
@@ -14262,6 +15096,17 @@ app.isRecordStrictAcademicYearMatch = isRecordStrictAcademicYearMatch;
 app.filterDailyAttendanceFallback = filterDailyAttendanceFallback;
 app.resolveAttendanceQueryYear = resolveAttendanceQueryYear;
 app.resolveExpectedAcademicYearId = resolveExpectedAcademicYearId;
+app.parseTrustProxy = parseTrustProxy;
+app.isValidImageUrl = isValidImageUrl;
+app.detectImageMimeFromBuffer = detectImageMimeFromBuffer;
+app.isValidPdfBuffer = isValidPdfBuffer;
+app.verifyPdfMagicBytes = verifyPdfMagicBytes;
+app.verifyAttachmentMagicBytes = verifyAttachmentMagicBytes;
+app.prepareAttachmentDataUrl = prepareAttachmentDataUrl;
+app.inspectAttachmentBuffer = inspectAttachmentBuffer;
+app.MAX_PROFILE_IMAGE_BYTES = MAX_PROFILE_IMAGE_BYTES;
+app.MAX_ATTACHMENT_BYTES = MAX_ATTACHMENT_BYTES;
+app.MAX_SCOPED_ATTACHMENT_BYTES = MAX_SCOPED_ATTACHMENT_BYTES;
 app.getReadinessSnapshot = getReadinessSnapshot;
 app.verifyDatabaseIndexesReadOnly = verifyDatabaseIndexesReadOnly;
 app.initDatabase = () => ensureDatabaseInitialized({ explicit: true });

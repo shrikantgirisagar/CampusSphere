@@ -1141,8 +1141,9 @@ async function run() {
     const origPubVapid = process.env.VAPID_PUBLIC_KEY;
     const origPrivVapid = process.env.VAPID_PRIVATE_KEY;
     const sentPushTargets = [];
-    process.env.VAPID_PUBLIC_KEY = 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8';
-    process.env.VAPID_PRIVATE_KEY = 'UUxI4O8-FbRouAevSmBQ6o18hgE4nSG3qwvJTfKc-ls';
+    const ephemeralVapid = webpush.generateVAPIDKeys();
+    process.env.VAPID_PUBLIC_KEY = ephemeralVapid.publicKey;
+    process.env.VAPID_PRIVATE_KEY = ephemeralVapid.privateKey;
     webpush.sendNotification = async (cfg, payloadStr) => {
       sentPushTargets.push({ endpoint: cfg.endpoint, payload: JSON.parse(payloadStr) });
       return { statusCode: 201 };
@@ -1412,6 +1413,351 @@ async function run() {
       await StudentLifecycleLedger.collection.deleteMany({ studentId: p2StuDoc0.id });
     }
 
+    // Step 2F-B: Authentication-first 6 MiB JSON parser & preserved 5 MiB serialized-payload guard on POST /api/academic/sync
+    const syncUnauthBig = await request('POST', '/api/academic/sync', {}, {
+      data: { academicYear: activeYear, pad: 'X'.repeat(5.5 * 1024 * 1024) }
+    });
+    assertTest(
+      syncUnauthBig.status === 401,
+      `Step 2F-B: Unauthenticated >5 MiB sync rejected 401 before 6 MiB parser (got ${syncUnauthBig.status})`
+    );
+
+    const syncStuBig = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${aliceToken}` }, {
+      data: { academicYear: activeYear, pad: 'X'.repeat(5.5 * 1024 * 1024) }
+    });
+    assertTest(
+      syncStuBig.status === 403,
+      `Step 2F-B: Unauthorized student >5 MiB sync rejected 403 before 6 MiB parser (got ${syncStuBig.status})`
+    );
+
+    const syncFacValid = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${facDivAToken}` }, {
+      data: { academicYear: activeYear, students: {} }
+    });
+    assertTest(
+      syncFacValid.status === 200,
+      `Step 2F-B: Authenticated faculty valid sync passes auth-first parser & reaches handler (got ${syncFacValid.status})`
+    );
+
+    const syncAdmValid = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${adminToken}` }, {
+      data: { academicYear: activeYear, students: {} }
+    });
+    assertTest(
+      syncAdmValid.status === 200,
+      `Step 2F-B: Authenticated admin valid sync preserves expected behavior (got ${syncAdmValid.status})`
+    );
+
+    const syncParser413 = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${adminToken}` }, {
+      data: { academicYear: activeYear, pad: 'Y'.repeat(6 * 1024 * 1024 + 2048) }
+    });
+    assertTest(
+      syncParser413.status === 413 && syncParser413.body?.success === false && String(syncParser413.body?.message || '').includes('6MB'),
+      `Step 2F-B: Authenticated >6 MiB sync returns structured 413 from route parser (got ${syncParser413.status})`
+    );
+
+    const syncGuard413 = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${adminToken}` }, {
+      data: { academicYear: activeYear, pad: 'Z'.repeat(5 * 1024 * 1024 + 128) }
+    });
+    assertTest(
+      syncGuard413.status === 413 && syncGuard413.body?.success === false && String(syncGuard413.body?.message || '').includes('5MB'),
+      `Step 2F-B: Payload within 6 MiB parser but >5 MiB serialized guard rejected with 5MB 413 (got ${syncGuard413.status})`
+    );
+
+    // Exact 5 MiB serialized payload boundary (must pass 6 MiB parser and 5 MiB guard; fails harmlessly at 400 unexpected structure, not 413)
+    const exactBase = { academicYear: activeYear, students: {}, pad: '' };
+    const exactBaseBytes = Buffer.byteLength(JSON.stringify(exactBase), 'utf8');
+    exactBase.pad = 'P'.repeat(5 * 1024 * 1024 - exactBaseBytes);
+    assertTest(
+      Buffer.byteLength(JSON.stringify(exactBase), 'utf8') === 5 * 1024 * 1024,
+      'Step 2F-B: Exact 5 MiB serialized sync boundary fixture constructed'
+    );
+    const syncExact5m = await request('POST', '/api/academic/sync', { Authorization: `Bearer ${adminToken}` }, { data: exactBase });
+    assertTest(
+      syncExact5m.status !== 413 && syncExact5m.status !== 401 && syncExact5m.status !== 403,
+      `Step 2F-B: Exact 5 MiB serialized sync passes both 6 MiB parser and 5 MiB guard (got ${syncExact5m.status})`
+    );
+
+    // Step 2G-A: Academic-Year API Error Sanitization & Request-Body Hardening (all 6 mutation routes)
+    // Run stubbed-error HTTP tests against an in-process server instance so stubs intercept the real Express route handlers
+    const prevSkipEnv = process.env.CAMPUSSPHERE_SKIP_STARTUP;
+    const prevUriEnv = process.env.MONGODB_URI;
+    const prevSecEnv = process.env.SESSION_SECRET;
+    process.env.CAMPUSSPHERE_SKIP_STARTUP = '1';
+    process.env.MONGODB_URI = mongoUri;
+    process.env.SESSION_SECRET = crypto.randomBytes(32).toString('hex');
+    const inProcApp = require('../server.js');
+    const inProcServer = http.createServer(inProcApp);
+    await new Promise(resolve => inProcServer.listen(0, '127.0.0.1', resolve));
+    const inProcPort = inProcServer.address().port;
+    const requestInProc = (method, reqPath, headers = {}, body = null) => new Promise((resolve, reject) => {
+      const payload = body === null ? '' : (typeof body === 'string' ? body : JSON.stringify(body));
+      const req = http.request({
+        host: '127.0.0.1',
+        port: inProcPort,
+        path: reqPath,
+        method,
+        headers: {
+          ...(payload ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload) } : {}),
+          ...headers
+        }
+      }, res => {
+        let raw = '';
+        res.on('data', c => raw += c);
+        res.on('end', () => {
+          let parsed = null;
+          try { parsed = JSON.parse(raw); } catch (_) { parsed = raw; }
+          resolve({ status: res.statusCode, body: parsed });
+        });
+      });
+      req.on('error', reject);
+      if (payload) req.write(payload);
+      req.end();
+    });
+    const inProcLogin = await requestInProc('POST', '/api/auth/login', {}, {
+      role: 'admin', username: adminUser, password: testPassword
+    });
+    const inProcAdminToken = inProcLogin.body?.token;
+    if (inProcLogin.status !== 200 || !inProcAdminToken) {
+      throw new Error(`In-process admin login failed (status ${inProcLogin.status}): ${JSON.stringify(inProcLogin.body)}`);
+    }
+
+    const ayService = require('../services/academicYearService');
+    const leakedDbText = 'E11000 duplicate key error collection: CampusSphere.academicyears index: yearCode_1 dup key: { yearCode: "2099-00" }';
+    const leakedTopoText = 'MongoNetworkError: failed to connect to server mongo-prod-01.internal:27017 on first connect';
+    const leakedValText = 'AcademicYear validation failed: semesterConfiguration.0.status: `bad` is not a valid enum value for path `status`.';
+    const leakedCastText = 'Cast to ObjectId failed for value "bad-id" (type string) at path "_id" for model "AcademicYear"';
+    const leakedTypeText = 'Cannot read properties of undefined (reading "internalSecretField")';
+
+    const ayMethods = [
+      { method: 'createAcademicYear', http: 'POST', path: '/api/academic-years', body: { yearCode: '2090-91', startDate: '2090-06-01', endDate: '2091-05-31' } },
+      { method: 'updateAcademicYear', http: 'PATCH', path: '/api/academic-years/2090-91', body: { title: 'Updated' } },
+      { method: 'updateSemesterConfiguration', http: 'PATCH', path: '/api/academic-years/2090-91/semesters', body: { semesterConfiguration: [] } },
+      { method: 'activateAcademicYear', http: 'PATCH', path: '/api/academic-years/2090-91/activate', body: {} },
+      { method: 'completeAcademicYear', http: 'PATCH', path: '/api/academic-years/2090-91/complete', body: { intentionalDeactivation: true } },
+      { method: 'archiveAcademicYear', http: 'PATCH', path: '/api/academic-years/2090-91/archive', body: {} }
+    ];
+
+    const leakTerms = ['academicyears', 'yearCode_1', 'mongo-prod-01', '27017', 'semesterConfiguration.0.status', 'path "_id"', 'internalSecretField', 'AcademicStore.activeAcademicYear'];
+    const hasLeak = (bodyObj) => leakTerms.some(t => JSON.stringify(bodyObj || {}).includes(t));
+
+    // 1. All 6 routes sanitize unexpected internal exceptions -> HTTP 500
+    let allSixSanitized500 = true;
+    const sixDetails = [];
+    const savedAyFns = {};
+    for (const cfg of ayMethods) savedAyFns[cfg.method] = ayService[cfg.method];
+    try {
+      for (const cfg of ayMethods) {
+        ayService[cfg.method] = async () => { throw new Error('Internal failure on AcademicStore.activeAcademicYear'); };
+        const r = await requestInProc(cfg.http, cfg.path, { Authorization: `Bearer ${inProcAdminToken}` }, cfg.body);
+        sixDetails.push(`${cfg.http} ${cfg.path}=${r.status}:${JSON.stringify(r.body)}`);
+        if (r.status !== 500 || hasLeak(r.body)) allSixSanitized500 = false;
+        ayService[cfg.method] = savedAyFns[cfg.method];
+      }
+      assertTest(allSixSanitized500, 'Step 2G-A: All 6 /api/academic-years mutation routes return generic 500 on unexpected exceptions', sixDetails.join(' | '));
+
+      // 2. Mongoose ValidationError & CastError -> safe 400 without schema paths
+      ayService.createAcademicYear = async () => { const e = new Error(leakedValText); e.name = 'ValidationError'; throw e; };
+      const valRes = await requestInProc('POST', '/api/academic-years', { Authorization: `Bearer ${inProcAdminToken}` }, ayMethods[0].body);
+      ayService.updateAcademicYear = async () => { const e = new Error(leakedCastText); e.name = 'CastError'; throw e; };
+      const castRes = await requestInProc('PATCH', '/api/academic-years/bad', { Authorization: `Bearer ${inProcAdminToken}` }, ayMethods[1].body);
+      assertTest(
+        valRes.status === 400 && !hasLeak(valRes.body) && castRes.status === 400 && !hasLeak(castRes.body),
+        'Step 2G-A: Mongoose ValidationError and CastError sanitized to safe 400 without schema paths',
+        `val=${valRes.status}:${JSON.stringify(valRes.body)} cast=${castRes.status}:${JSON.stringify(castRes.body)}`
+      );
+
+      // 3. MongoDB duplicate-key (11000 & non-operational LIFECYCLE_CONFLICT) -> safe 409 without collection/index names
+      ayService.createAcademicYear = async () => { const e = new Error(leakedDbText); e.code = 11000; throw e; };
+      const dupCreateRes = await requestInProc('POST', '/api/academic-years', { Authorization: `Bearer ${inProcAdminToken}` }, ayMethods[0].body);
+      ayService.activateAcademicYear = async () => { const e = new Error(leakedDbText); e.code = 'LIFECYCLE_CONFLICT'; e.status = 409; throw e; };
+      const dupActRes = await requestInProc('PATCH', '/api/academic-years/2090-91/activate', { Authorization: `Bearer ${inProcAdminToken}` }, {});
+      assertTest(
+        dupCreateRes.status === 409 && !hasLeak(dupCreateRes.body) &&
+        dupActRes.status === 409 && dupActRes.body?.code === 'LIFECYCLE_CONFLICT' && !hasLeak(dupActRes.body),
+        'Step 2G-A: MongoDB E11000 duplicate-key and non-operational LIFECYCLE_CONFLICT sanitized to safe 409',
+        `dupCreate=${dupCreateRes.status}:${JSON.stringify(dupCreateRes.body)} dupAct=${dupActRes.status}:${JSON.stringify(dupActRes.body)}`
+      );
+
+      // 4. MongoDB connectivity error -> safe 503 without host/topology details
+      ayService.updateSemesterConfiguration = async () => { const e = new Error(leakedTopoText); e.name = 'MongoNetworkError'; throw e; };
+      const netRes = await requestInProc('PATCH', '/api/academic-years/2090-91/semesters', { Authorization: `Bearer ${inProcAdminToken}` }, ayMethods[2].body);
+      assertTest(
+        netRes.status === 503 && netRes.body?.code === 'SERVICE_UNAVAILABLE' && !hasLeak(netRes.body),
+        'Step 2G-A: MongoDB connectivity error sanitized to safe 503 without host/topology details',
+        `net=${netRes.status}:${JSON.stringify(netRes.body)}`
+      );
+
+      // 5. Unexpected TypeError -> safe 500 without raw V8 message
+      ayService.archiveAcademicYear = async () => { throw new TypeError(leakedTypeText); };
+      const typeRes = await requestInProc('PATCH', '/api/academic-years/2090-91/archive', { Authorization: `Bearer ${inProcAdminToken}` }, {});
+      assertTest(
+        typeRes.status === 500 && !hasLeak(typeRes.body),
+        'Step 2G-A: Unexpected TypeError sanitized to safe 500 without internal details',
+        `type=${typeRes.status}:${JSON.stringify(typeRes.body)}`
+      );
+
+      // Step 2G-I Finding B: POST /api/academic/sync safe error classification
+      const origSyncGuard = ayService.runWithYearMutationGuard;
+      const syncLeakTerms = ['academicstores', 'secret-sync-db', '27017', 'FORGED_SYNC_CODE', 'forged_sync_secret', 'raw_tx_secret', 'EACCES', 'raw_sync_crash'];
+      const hasSyncLeak = (b) => syncLeakTerms.some(t => JSON.stringify(b || {}).includes(t));
+      const syncBody = { data: { academicYear: activeYear, students: {} } };
+      try {
+        // B1. Duplicate-key 11000 -> safe 409 SYNC_CONFLICT
+        ayService.runWithYearMutationGuard = async () => {
+          const e = new Error('E11000 duplicate key error collection: CampusSphere.academicstores');
+          e.code = 11000;
+          throw e;
+        };
+        const syncDup = await requestInProc('POST', '/api/academic/sync', { Authorization: `Bearer ${inProcAdminToken}` }, syncBody);
+        assertTest(
+          syncDup.status === 409 && syncDup.body?.code === 'SYNC_CONFLICT' && !hasSyncLeak(syncDup.body),
+          'Step 2G-I: POST /api/academic/sync maps duplicate-key 11000 to safe 409 SYNC_CONFLICT',
+          `got ${syncDup.status}:${JSON.stringify(syncDup.body)}`
+        );
+
+        // B2. MongoDB connectivity error -> safe 503 SERVICE_UNAVAILABLE
+        ayService.runWithYearMutationGuard = async () => {
+          const e = new Error('failed to connect to server secret-sync-db:27017');
+          e.name = 'MongoNetworkError';
+          throw e;
+        };
+        const syncNet = await requestInProc('POST', '/api/academic/sync', { Authorization: `Bearer ${inProcAdminToken}` }, syncBody);
+        assertTest(
+          syncNet.status === 503 && syncNet.body?.code === 'SERVICE_UNAVAILABLE' && !hasSyncLeak(syncNet.body),
+          'Step 2G-I: POST /api/academic/sync maps MongoNetworkError to safe 503 SERVICE_UNAVAILABLE',
+          `got ${syncNet.status}:${JSON.stringify(syncNet.body)}`
+        );
+
+        // B3. Oversized payload (413) -> safe 413 PAYLOAD_TOO_LARGE
+        ayService.runWithYearMutationGuard = async () => {
+          const e = new Error('raw oversized detail secret-sync-db');
+          e.status = 413;
+          throw e;
+        };
+        const syncBigErr = await requestInProc('POST', '/api/academic/sync', { Authorization: `Bearer ${inProcAdminToken}` }, syncBody);
+        assertTest(
+          syncBigErr.status === 413 && syncBigErr.body?.code === 'PAYLOAD_TOO_LARGE' && !hasSyncLeak(syncBigErr.body),
+          'Step 2G-I: POST /api/academic/sync maps 413 error to safe 413 PAYLOAD_TOO_LARGE',
+          `got ${syncBigErr.status}:${JSON.stringify(syncBigErr.body)}`
+        );
+
+        // B4. Explicit operational TRANSACTIONS_REQUIRED -> safe 503 with fixed message
+        ayService.runWithYearMutationGuard = async () => {
+          const e = new Error('raw_tx_secret internal replica detail');
+          e.status = 503;
+          e.code = 'TRANSACTIONS_REQUIRED';
+          e.isOperational = true;
+          throw e;
+        };
+        const syncTxErr = await requestInProc('POST', '/api/academic/sync', { Authorization: `Bearer ${inProcAdminToken}` }, syncBody);
+        assertTest(
+          syncTxErr.status === 503 && syncTxErr.body?.code === 'TRANSACTIONS_REQUIRED' &&
+          syncTxErr.body?.atomicTransactionsSupported === false && !hasSyncLeak(syncTxErr.body),
+          'Step 2G-I: POST /api/academic/sync preserves TRANSACTIONS_REQUIRED with fixed safe message',
+          `got ${syncTxErr.status}:${JSON.stringify(syncTxErr.body)}`
+        );
+
+        // B5. Forged non-operational status/code & non-integer status -> generic 500 SYNC_PERSISTENCE_FAILED
+        ayService.runWithYearMutationGuard = async () => {
+          const e = new Error('forged_sync_secret');
+          e.status = 403;
+          e.code = 'FORGED_SYNC_CODE';
+          throw e;
+        };
+        const syncForged = await requestInProc('POST', '/api/academic/sync', { Authorization: `Bearer ${inProcAdminToken}` }, syncBody);
+        ayService.runWithYearMutationGuard = async () => {
+          const e = new Error('forged_sync_secret');
+          e.status = 400.5;
+          throw e;
+        };
+        const syncFloat = await requestInProc('POST', '/api/academic/sync', { Authorization: `Bearer ${inProcAdminToken}` }, syncBody);
+        assertTest(
+          syncForged.status === 500 && syncForged.body?.code === 'SYNC_PERSISTENCE_FAILED' && !hasSyncLeak(syncForged.body) &&
+          syncFloat.status === 500 && syncFloat.body?.code === 'SYNC_PERSISTENCE_FAILED' && !hasSyncLeak(syncFloat.body),
+          'Step 2G-I: POST /api/academic/sync ignores forged non-operational status/code and non-integer status',
+          `forged=${syncForged.status}/${syncForged.body?.code} float=${syncFloat.status}/${syncFloat.body?.code}`
+        );
+
+        // B6. Unexpected error with raw code & null throw -> generic 500 SYNC_PERSISTENCE_FAILED
+        ayService.runWithYearMutationGuard = async () => {
+          const e = new Error('raw_sync_crash on secret-sync-db');
+          e.code = 'EACCES';
+          throw e;
+        };
+        const syncCrash = await requestInProc('POST', '/api/academic/sync', { Authorization: `Bearer ${inProcAdminToken}` }, syncBody);
+        ayService.runWithYearMutationGuard = async () => { throw null; };
+        const syncNull = await requestInProc('POST', '/api/academic/sync', { Authorization: `Bearer ${inProcAdminToken}` }, syncBody);
+        assertTest(
+          syncCrash.status === 500 && syncCrash.body?.code === 'SYNC_PERSISTENCE_FAILED' &&
+          syncCrash.body?.message === 'Failed to synchronize academic data cleanly across persistent storage.' &&
+          !hasSyncLeak(syncCrash.body) &&
+          syncNull.status === 500 && syncNull.body?.code === 'SYNC_PERSISTENCE_FAILED' && !hasSyncLeak(syncNull.body),
+          'Step 2G-I: POST /api/academic/sync sanitizes unexpected raw-code error and null throw to generic 500',
+          `crash=${syncCrash.status}:${JSON.stringify(syncCrash.body)} null=${syncNull.status}:${JSON.stringify(syncNull.body)}`
+        );
+      } finally {
+        ayService.runWithYearMutationGuard = origSyncGuard;
+      }
+    } finally {
+      for (const cfg of ayMethods) ayService[cfg.method] = savedAyFns[cfg.method];
+      await new Promise(resolve => inProcServer.close(resolve));
+      if (prevSkipEnv === undefined) delete process.env.CAMPUSSPHERE_SKIP_STARTUP; else process.env.CAMPUSSPHERE_SKIP_STARTUP = prevSkipEnv;
+      if (prevUriEnv === undefined) delete process.env.MONGODB_URI; else process.env.MONGODB_URI = prevUriEnv;
+      if (prevSecEnv === undefined) delete process.env.SESSION_SECRET; else process.env.SESSION_SECRET = prevSecEnv;
+    }
+
+    // 6. Explicitly tagged operational domain validation message & lifecycle conflict preserved
+    const badCodeRes = await request('POST', '/api/academic-years', { Authorization: `Bearer ${adminToken}` }, {
+      yearCode: 'invalid', startDate: '2090-06-01', endDate: '2091-05-31'
+    });
+    assertTest(
+      badCodeRes.status === 400 && String(badCodeRes.body?.message || '').includes('Invalid academic year code'),
+      `Step 2G-A: Operational domain validation message preserved (got ${badCodeRes.status})`
+    );
+
+    const conflictActRes = await request('PATCH', `/api/academic-years/${encodeURIComponent(activeYear)}/activate`, { Authorization: `Bearer ${adminToken}` }, {
+      expectedActiveYearCode: '2011–12'
+    });
+    assertTest(
+      conflictActRes.status === 409 && conflictActRes.body?.code === 'LIFECYCLE_CONFLICT' && String(conflictActRes.body?.message || '').includes('Concurrent lifecycle transition'),
+      `Step 2G-A: Operational LIFECYCLE_CONFLICT preserved with 409 (got ${conflictActRes.status})`
+    );
+
+    // 7. Missing/null/primitive bodies on semesters & complete + MongoDB operators on complete & archive
+    const semEmptyRes = await request('PATCH', '/api/academic-years/2090-91/semesters', { Authorization: `Bearer ${adminToken}` }, null);
+    const semNullRes = await request('PATCH', '/api/academic-years/2090-91/semesters', { Authorization: `Bearer ${adminToken}` }, 'null');
+    const compEmptyRes = await request('PATCH', `/api/academic-years/${encodeURIComponent(activeYear)}/complete`, { Authorization: `Bearer ${adminToken}` }, null);
+    const compNullRes = await request('PATCH', `/api/academic-years/${encodeURIComponent(activeYear)}/complete`, { Authorization: `Bearer ${adminToken}` }, 'null');
+    const compOpRes = await request('PATCH', `/api/academic-years/${encodeURIComponent(activeYear)}/complete`, { Authorization: `Bearer ${adminToken}` }, { successorId: { $ne: '' } });
+    const archOpRes = await request('PATCH', `/api/academic-years/${encodeURIComponent(activeYear)}/archive`, { Authorization: `Bearer ${adminToken}` }, { $set: { status: 'archived' } });
+    assertTest(
+      semEmptyRes.status === 400 && !String(semEmptyRes.body?.message || '').includes('Cannot read properties') &&
+      semNullRes.status === 400 && !String(semNullRes.body?.message || '').includes('Cannot read properties') &&
+      compEmptyRes.status === 400 && !String(compEmptyRes.body?.message || '').includes('Cannot read properties') &&
+      compNullRes.status === 400 && !String(compNullRes.body?.message || '').includes('Cannot read properties') &&
+      compOpRes.status === 400 && String(compOpRes.body?.message || '').includes('MongoDB operators') &&
+      archOpRes.status === 400 && String(archOpRes.body?.message || '').includes('MongoDB operators'),
+      `Step 2G-A: Missing/null bodies and MongoDB operators rejected cleanly with 400 (${semEmptyRes.status}/${semNullRes.status}/${compEmptyRes.status}/${compNullRes.status}/${compOpRes.status}/${archOpRes.status})`
+    );
+
+    // 8. Existing valid academic-year mutation flow (create -> update -> semesters -> archive)
+    const testAyCode = '2094–95';
+    await AcademicYear.deleteMany({ yearCode: testAyCode });
+    const ayCreateOk = await request('POST', '/api/academic-years', { Authorization: `Bearer ${adminToken}` }, {
+      yearCode: testAyCode, startDate: '2094-06-01', endDate: '2095-05-31'
+    });
+    const ayUpdOk = await request('PATCH', `/api/academic-years/${encodeURIComponent(testAyCode)}`, { Authorization: `Bearer ${adminToken}` }, {
+      title: 'AY 2094-95 Updated'
+    });
+    const aySemOk = await request('PATCH', `/api/academic-years/${encodeURIComponent(testAyCode)}/semesters`, { Authorization: `Bearer ${adminToken}` }, {
+      semesterConfiguration: [{ semester: '1st Semester', isOperational: true }]
+    });
+    const ayArchOk = await request('PATCH', `/api/academic-years/${encodeURIComponent(testAyCode)}/archive`, { Authorization: `Bearer ${adminToken}` }, {});
+    await AcademicYear.deleteMany({ yearCode: testAyCode });
+    assertTest(
+      ayCreateOk.status === 201 && ayUpdOk.status === 200 && aySemOk.status === 200 && ayArchOk.status === 200,
+      `Step 2G-A: Valid academic-year create/update/semesters/archive lifecycle intact (${ayCreateOk.status}/${ayUpdOk.status}/${aySemOk.status}/${ayArchOk.status})`
+    );
+
     console.log(`\n==============================================`);
     console.log(`Replica-Set Phase Results: ${testPassedCount} / ${testTotalCount} tests passed.`);
     console.log(`==============================================\n`);
@@ -1646,6 +1992,97 @@ async function run() {
       t32_ttView.body.facultyView.length === 1 && t32_ttView.body.facultyView[0].subject === 'sub-bca101' &&
       !dashboardReadsLegacyTimetable && saveSubmitsAcademicYear && noWindowGlobalSemBug,
       'FP3 Standalone Test 32: Timetable save/faculty-view work on standalone MongoDB and dashboard uses authoritative timetable API'
+    );
+
+    // Test 33 (Step 2F-A): Authenticated 4 MiB scoped JSON parser & 2 MiB decoded attachment contract
+    const sMinPdf = Buffer.from("%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n", "latin1");
+    const sPngHdr = Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D]);
+    const sJpgHdr = Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46]);
+    const sTwoMiB = 2 * 1024 * 1024;
+    const sSub2MiBPdf = Buffer.concat([sMinPdf, Buffer.alloc(1024 * 1024 - sMinPdf.length, 0x20)]); // 1 MiB (fails old 1 MiB JSON parser!)
+    const sExact2MiBPdf = Buffer.concat([sMinPdf, Buffer.alloc(sTwoMiB - sMinPdf.length, 0x20)]);
+    const sOver2MiBPdf = Buffer.concat([sMinPdf, Buffer.alloc(sTwoMiB - sMinPdf.length + 1, 0x20)]);
+    const sHugePayload = "A".repeat(4 * 1024 * 1024 + 1024); // > 4 MiB raw JSON
+    const sOver1MiBStr = "B".repeat(1024 * 1024 + 2048); // > 1 MiB raw JSON for global parser check
+
+    // 1. Assignment upload with valid 1 MiB decoded attachment (previously failed 413)
+    const sAsgn1m = await requestStandalone('POST', '/api/academic/assignments', { Authorization: `Bearer ${sFacToken}` }, {
+      id: `s_2fa_asgn_1m_${timeTag}`, subject: 'sub-bca101', title: '1MiB Assignment', due: '2026-12-30',
+      division: 'Div A', semester: '1st Semester', academicYear: sYear, student: 'all',
+      fileName: 'lab.pdf', fileData: `data:application/pdf;base64,${sSub2MiBPdf.toString('base64')}`
+    });
+    assertTest(sAsgn1m.status === 200 || sAsgn1m.status === 201, `Step 2F-A Test 33a: Assignment upload with 1 MiB PDF succeeds (got ${sAsgn1m.status})`);
+
+    // 2. Notes upload with valid 1 MiB decoded attachment (previously failed 413)
+    const sNote1m = await requestStandalone('POST', '/api/academic/notes', { Authorization: `Bearer ${sFacToken}` }, {
+      id: `s_2fa_note_1m_${timeTag}`, subject: 'sub-bca101', title: '1MiB Note',
+      division: 'Div A', semester: '1st Semester', academicYear: sYear,
+      fileName: 'unit1.pdf', fileData: `data:application/pdf;base64,${sSub2MiBPdf.toString('base64')}`
+    });
+    assertTest(sNote1m.status === 200 || sNote1m.status === 201, `Step 2F-A Test 33b: Note upload with 1 MiB PDF succeeds (got ${sNote1m.status})`);
+
+    // 3. Exact 2 MiB decoded attachment boundary on assignment
+    const sAsgnExact = await requestStandalone('POST', '/api/academic/assignments', { Authorization: `Bearer ${sFacToken}` }, {
+      id: `s_2fa_asgn_2m_${timeTag}`, subject: 'sub-bca101', title: '2MiB Exact Assignment', due: '2026-12-30',
+      division: 'Div A', semester: '1st Semester', academicYear: sYear, student: 'all',
+      fileName: 'exact2m.pdf', fileData: `data:application/pdf;base64,${sExact2MiBPdf.toString('base64')}`
+    });
+    assertTest(sAsgnExact.status === 200 || sAsgnExact.status === 201, `Step 2F-A Test 33c: Assignment upload at exact 2 MiB decoded limit succeeds (got ${sAsgnExact.status})`);
+
+    // 4. Exceeding 2 MiB by 1 byte rejected by decoded-size validator (HTTP 400, NOT 413)
+    const sNoteOver = await requestStandalone('POST', '/api/academic/notes', { Authorization: `Bearer ${sFacToken}` }, {
+      id: `s_2fa_note_over_${timeTag}`, subject: 'sub-bca101', title: 'Over 2MiB Note',
+      division: 'Div A', semester: '1st Semester', academicYear: sYear,
+      fileName: 'over2m.pdf', fileData: `data:application/pdf;base64,${sOver2MiBPdf.toString('base64')}`
+    });
+    assertTest(sNoteOver.status === 400 && String(sNoteOver.body?.message || '').includes('2 MB'), `Step 2F-A Test 33d: Note >2 MiB rejected with HTTP 400 max 2 MB message (got ${sNoteOver.status})`);
+
+    // 5-7. Malformed Base64, MIME/signature mismatch, invalid PDF signature
+    const sBadB64 = await requestStandalone('POST', '/api/academic/notes', { Authorization: `Bearer ${sFacToken}` }, {
+      id: `s_2fa_bad64_${timeTag}`, subject: 'sub-bca101', title: 'Bad B64', division: 'Div A', semester: '1st Semester', academicYear: sYear,
+      fileName: 'bad.pdf', fileData: 'data:application/pdf;base64,!!!not-base64!!!'
+    });
+    const sMismatch = await requestStandalone('POST', '/api/academic/notes', { Authorization: `Bearer ${sFacToken}` }, {
+      id: `s_2fa_mm_${timeTag}`, subject: 'sub-bca101', title: 'MIME Mismatch', division: 'Div A', semester: '1st Semester', academicYear: sYear,
+      fileName: 'fake.png', fileData: `data:image/png;base64,${sJpgHdr.toString('base64')}`
+    });
+    const sBadPdf = await requestStandalone('POST', '/api/academic/assignments', { Authorization: `Bearer ${sFacToken}` }, {
+      id: `s_2fa_badpdf_${timeTag}`, subject: 'sub-bca101', title: 'Bad PDF', due: '2026-12-30', division: 'Div A', semester: '1st Semester', academicYear: sYear, student: 'all',
+      fileName: 'poly.pdf', fileData: `data:application/pdf;base64,${Buffer.from('<html>%PDF-1.4</html>').toString('base64')}`
+    });
+    assertTest(
+      sBadB64.status === 400 && sMismatch.status === 400 && sBadPdf.status === 400,
+      `Step 2F-A Test 33e: Malformed Base64 (${sBadB64.status}), MIME mismatch (${sMismatch.status}), and HTML/%PDF polyglot (${sBadPdf.status}) rejected with HTTP 400`
+    );
+
+    // 8-9. Unauthenticated oversized requests rejected 401 before larger parser
+    const sUnauthAsgn = await requestStandalone('POST', '/api/academic/assignments', {}, {
+      title: 'Unauth', fileData: `data:application/pdf;base64,${sExact2MiBPdf.toString('base64')}`
+    });
+    const sUnauthNote = await requestStandalone('POST', '/api/academic/notes', {}, {
+      title: 'Unauth', fileData: `data:application/pdf;base64,${sExact2MiBPdf.toString('base64')}`
+    });
+    assertTest(
+      sUnauthAsgn.status === 401 && sUnauthNote.status === 401,
+      `Step 2F-A Test 33f: Unauthenticated >2 MiB assignment (${sUnauthAsgn.status}) & note (${sUnauthNote.status}) rejected 401 before 4 MiB parser`
+    );
+
+    // 10. Authenticated request > 4 MiB JSON limit receives structured HTTP 413
+    const sAsgn413 = await requestStandalone('POST', '/api/academic/assignments', { Authorization: `Bearer ${sFacToken}` }, {
+      subject: 'sub-bca101', title: 'Too Large JSON', due: '2026-12-30', fileData: sHugePayload
+    });
+    assertTest(
+      sAsgn413.status === 413 && sAsgn413.body?.success === false && String(sAsgn413.body?.message || '').includes('4MB'),
+      `Step 2F-A Test 33g: Authenticated >4 MiB assignment receives structured HTTP 413 (got ${sAsgn413.status})`
+    );
+
+    // 11. Global 1 MiB limit preserved on unrelated routes (POST /api/users)
+    const sUsers413 = await requestStandalone('POST', '/api/users', {}, {
+      name: 'Oversized', username: 'oversized_2fa', role: 'student', padding: sOver1MiBStr
+    });
+    assertTest(
+      sUsers413.status === 413 && sUsers413.body?.success === false,
+      `Step 2F-A Test 33h: POST /api/users preserves global 1 MiB HTTP 413 limit (got ${sUsers413.status})`
     );
 
     console.log(`\n==============================================`);

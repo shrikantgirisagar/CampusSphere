@@ -6,35 +6,69 @@ document.addEventListener("DOMContentLoaded", () => {
   const yearEl = document.getElementById("coursesCurrentYear");
   if (yearEl) yearEl.textContent = String(new Date().getFullYear());
 
-  const token = sessionStorage.getItem("portalAuthToken") || "";
-  let user = null;
-  try {
-    user = JSON.parse(sessionStorage.getItem("portalUser") || "null");
-  } catch (_) {}
-
-  // Contextual Admin/Faculty/Student Portal Ribbon
+  // Validate persistent HttpOnly session with server (no secrets in Web Storage)
+  let sessionAuthenticated = false;
+  let sessionUser = null;
   const adminBanner = document.getElementById("coursesAdminBanner");
   const adminName = document.getElementById("coursesAdminName");
   const manageLink = document.getElementById("coursesManageLink");
 
-  if (token && user) {
-    if (adminBanner) adminBanner.style.display = "block";
-    if (adminName) adminName.textContent = user.name || user.username || "User";
-
-    if (user.role === "admin") {
-      if (manageLink) {
-        manageLink.innerHTML = (window.renderIcon ? renderIcon("settings", { size: 16, className: "cs-icon-inline" }) : "") + " Open Syllabus Management Studio";
-        manageLink.href = "admin-courses-syllabus.html";
-        manageLink.style.display = "inline-flex";
-      }
-    } else {
-      if (manageLink) {
-        manageLink.textContent = "← Return to CampusSphere Portal";
-        manageLink.href = "index.html#portal";
-        manageLink.style.display = "inline-flex";
-      }
+  const hideAdminBanner = () => {
+    if (adminBanner) {
+      adminBanner.classList.add("hidden");
+      adminBanner.style.display = "none";
     }
-  }
+    if (adminName) adminName.textContent = "";
+  };
+
+  const applySessionRibbon = (user) => {
+    if (!user || user.role !== "admin") {
+      hideAdminBanner();
+      return;
+    }
+    if (adminBanner) {
+      adminBanner.classList.remove("hidden");
+      adminBanner.style.display = "flex";
+    }
+    if (adminName) {
+      const displayName = String(user.name || user.username || "").trim();
+      adminName.textContent = displayName ? ("— " + displayName) : "";
+    }
+    if (manageLink) {
+      manageLink.innerHTML = (window.renderIcon ? renderIcon("settings", { size: 16, className: "cs-icon-inline" }) : "") + " Manage Syllabus PDFs &rarr;";
+      manageLink.href = "admin-courses-syllabus.html";
+      manageLink.style.display = "inline-flex";
+    }
+  };
+
+  let sessionUnavailable = false;
+  const sessionCheckPromise = fetch("/api/auth/session", {
+    credentials: "include",
+    cache: "no-store"
+  })
+    .then(async r => {
+      if (r.status === 503) {
+        sessionUnavailable = true;
+        return null;
+      }
+      if (r.status === 401 || r.status === 403) {
+        return null;
+      }
+      return r.ok ? r.json() : null;
+    })
+    .then(data => {
+      if (data && data.authenticated && data.user) {
+        sessionAuthenticated = true;
+        sessionUser = data.user;
+        applySessionRibbon(sessionUser);
+      } else {
+        hideAdminBanner();
+      }
+    })
+    .catch(() => {
+      sessionUnavailable = true;
+      hideAdminBanner();
+    });
 
   // Navigation Menu Toggle on Mobile (Matches Homepage Behavior)
   const menuToggle = document.getElementById("coursesMenuToggle") || document.querySelector(".public-menu-toggle");
@@ -128,8 +162,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   // Query syllabus availability from server
-  const fetchHeaders = token ? { "Authorization": "Bearer " + token } : {};
-  fetch("/api/syllabus", { headers: fetchHeaders })
+  fetch("/api/syllabus", { credentials: "include" })
     .then(async r => {
       if (!r.ok) {
         throw new Error("SYLLABUS_HTTP_ERROR");
@@ -211,8 +244,12 @@ document.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
-    const currentToken = sessionStorage.getItem("portalAuthToken") || "";
-    if (!currentToken) {
+    await sessionCheckPromise;
+    if (sessionUnavailable) {
+      showCoursesToast("Authentication service is temporarily unavailable. Please try again shortly.", false, 4500);
+      return;
+    }
+    if (!sessionAuthenticated) {
       showCoursesToast('<span>Please <a href="index.html#login" style="color:#60a5fa; text-decoration:underline; font-weight:700;">Login</a> to download official syllabus PDFs.</span>', true, 4500);
       return;
     }
@@ -221,17 +258,22 @@ document.addEventListener("DOMContentLoaded", () => {
 
     try {
       const res = await fetch("/api/syllabus/" + yearLevel + "/download", {
-        headers: {
-          "Authorization": "Bearer " + currentToken
-        }
+        credentials: "include"
       });
 
       if (!res.ok) {
         let errorMsg = "Failed to download syllabus.";
-        if (res.status === 401) {
+        if (res.status === 503) {
+          errorMsg = "Service temporarily unavailable. Please try again shortly.";
+        } else if (res.status === 401) {
           errorMsg = "Your session has expired. Please log in again.";
-          sessionStorage.removeItem("portalAuthToken");
-          sessionStorage.removeItem("portalUser");
+          sessionAuthenticated = false;
+          sessionUser = null;
+          hideAdminBanner();
+          try {
+            sessionStorage.removeItem("portalAuthToken");
+            sessionStorage.removeItem("portalUser");
+          } catch (_) {}
         } else {
           try {
             const errData = await res.json();

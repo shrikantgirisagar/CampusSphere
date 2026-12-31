@@ -422,6 +422,218 @@ async function run() {
       /^[a-f0-9]{64}$/i.test(regRes.data.pushEnrollmentToken) &&
       regRes.data?.user?.pendingPushTokenHash === undefined);
 
+    // 16. Step 2G-C HTTP error-sanitization tests against real pushService-wired Express routes
+    const os = require("os");
+    const express = require("express");
+    const liveTmpUploadDir = fs.mkdtempSync(path.join(os.tmpdir(), "campussphere-push-2gc-"));
+    const prevSkip = process.env.CAMPUSSPHERE_SKIP_STARTUP;
+    const prevUploadDir = process.env.UPLOAD_DIR;
+    const origAppListen = express.application.listen;
+    const origSaveSub = pushService.saveSubscription;
+    const origUserFindOne = User.findOne;
+    let livePushServer = null;
+
+    try {
+      const liveEnrollToken = regRes.data.pushEnrollmentToken;
+      process.env.CAMPUSSPHERE_SKIP_STARTUP = "0";
+      process.env.UPLOAD_DIR = liveTmpUploadDir;
+      express.application.listen = function () {
+        return { close: (cb) => { if (typeof cb === "function") cb(); } };
+      };
+      delete require.cache[require.resolve("../server")];
+      const livePushApp = require("../server");
+      express.application.listen = origAppListen;
+      if (typeof livePushApp.initDatabase === "function") {
+        await livePushApp.initDatabase().catch(() => {});
+      }
+      livePushServer = http.createServer(livePushApp);
+      await new Promise((resolve) => livePushServer.listen(0, "127.0.0.1", resolve));
+      const liveBaseUrl = `http://127.0.0.1:${livePushServer.address().port}`;
+
+      const pushRoutes = [
+        {
+          label: "POST /api/push/faculty-registration/subscribe",
+          route: "/api/push/faculty-registration/subscribe",
+          body: (sub) => ({ enrollmentToken: liveEnrollToken, subscription: sub }),
+          token: ""
+        },
+        {
+          label: "POST /api/push/subscribe",
+          route: "/api/push/subscribe",
+          body: (sub) => ({ subscription: sub }),
+          token: studentToken
+        }
+      ];
+      const leakTerms = [
+        "pushsubscriptions",
+        "endpoint_1",
+        "mongo-internal-01",
+        "27017",
+        "keys.p256dh",
+        "path \"_id\"",
+        "secretInternalProp",
+        "untrusted_forged_reason",
+        "synthetic_secret_endpoint",
+        "raw_error_secret_text"
+      ];
+      const hasLeak = (data) => leakTerms.some((t) => JSON.stringify(data || {}).includes(t));
+      const validTestSub = makeSub("step2gc_valid");
+
+      // 16a-f & 16i: Stubbed failure scenarios on BOTH push-subscribe routes
+      for (const target of pushRoutes) {
+        // 1. Unexpected ordinary Error -> 500
+        pushService.saveSubscription = async () => { throw new Error("raw_error_secret_text ordinary crash"); };
+        const rErr = await reqJson(liveBaseUrl, "POST", target.route, target.body(validTestSub), target.token);
+        check(`16. [${target.label}] Unexpected Error sanitized to 500 PUSH_SUBSCRIBE_ERROR`,
+          rErr.status === 500 && rErr.data?.code === "PUSH_SUBSCRIBE_ERROR" &&
+          rErr.data?.message === "Failed to register push subscription." && !hasLeak(rErr.data),
+          `got ${rErr.status} ${JSON.stringify(rErr.data)}`);
+
+        // 2. Unexpected TypeError -> 500
+        pushService.saveSubscription = async () => { throw new TypeError("Cannot read properties of undefined (reading 'secretInternalProp')"); };
+        const rType = await reqJson(liveBaseUrl, "POST", target.route, target.body(validTestSub), target.token);
+        check(`16. [${target.label}] Unexpected TypeError sanitized to 500 PUSH_SUBSCRIBE_ERROR`,
+          rType.status === 500 && rType.data?.code === "PUSH_SUBSCRIBE_ERROR" &&
+          rType.data?.message === "Failed to register push subscription." && !hasLeak(rType.data),
+          `got ${rType.status} ${JSON.stringify(rType.data)}`);
+
+        // 3. Untrusted non-operational error with forged 4xx statusCode/code -> MUST NOT be trusted (500)
+        pushService.saveSubscription = async () => {
+          const e = new Error("untrusted_forged_reason");
+          e.statusCode = 403;
+          e.code = "FORGED_CODE";
+          throw e;
+        };
+        const rForged = await reqJson(liveBaseUrl, "POST", target.route, target.body(validTestSub), target.token);
+        check(`16. [${target.label}] Non-operational error with forged statusCode/code sanitized to 500`,
+          rForged.status === 500 && rForged.data?.code === "PUSH_SUBSCRIBE_ERROR" &&
+          rForged.data?.message === "Failed to register push subscription." && !hasLeak(rForged.data),
+          `got ${rForged.status} ${JSON.stringify(rForged.data)}`);
+
+        // 4. Duplicate-key E11000 -> 409 ENDPOINT_CONFLICT
+        pushService.saveSubscription = async () => {
+          const e = new Error('E11000 duplicate key error collection: CampusSphere.pushsubscriptions index: endpoint_1 dup key: { endpoint: "synthetic_secret_endpoint" }');
+          e.code = 11000;
+          throw e;
+        };
+        const rDup = await reqJson(liveBaseUrl, "POST", target.route, target.body(validTestSub), target.token);
+        check(`16. [${target.label}] MongoDB E11000 sanitized to 409 ENDPOINT_CONFLICT`,
+          rDup.status === 409 && rDup.data?.code === "ENDPOINT_CONFLICT" &&
+          typeof rDup.data?.message === "string" && rDup.data.message.length > 0 && !hasLeak(rDup.data),
+          `got ${rDup.status} ${JSON.stringify(rDup.data)}`);
+
+        // 5. MongoDB connectivity error -> 503 SERVICE_UNAVAILABLE
+        pushService.saveSubscription = async () => {
+          const e = new Error("failed to connect to server mongo-internal-01.local:27017");
+          e.name = "MongoNetworkError";
+          throw e;
+        };
+        const rNet = await reqJson(liveBaseUrl, "POST", target.route, target.body(validTestSub), target.token);
+        check(`16. [${target.label}] MongoNetworkError sanitized to 503 SERVICE_UNAVAILABLE`,
+          rNet.status === 503 && rNet.data?.code === "SERVICE_UNAVAILABLE" &&
+          typeof rNet.data?.message === "string" && !hasLeak(rNet.data),
+          `got ${rNet.status} ${JSON.stringify(rNet.data)}`);
+
+        // 6. Mongoose ValidationError -> 400 INVALID_PUSH_SUBSCRIPTION
+        pushService.saveSubscription = async () => {
+          const e = new Error("PushSubscription validation failed: keys.p256dh: Path `keys.p256dh` is required.");
+          e.name = "ValidationError";
+          throw e;
+        };
+        const rVal = await reqJson(liveBaseUrl, "POST", target.route, target.body(validTestSub), target.token);
+        check(`16. [${target.label}] Mongoose ValidationError sanitized to 400 INVALID_PUSH_SUBSCRIPTION`,
+          rVal.status === 400 && rVal.data?.code === "INVALID_PUSH_SUBSCRIPTION" &&
+          rVal.data?.message === "Invalid push subscription data." && !hasLeak(rVal.data),
+          `got ${rVal.status} ${JSON.stringify(rVal.data)}`);
+
+        // 7. Mongoose CastError -> 400 INVALID_PUSH_SUBSCRIPTION
+        pushService.saveSubscription = async () => {
+          const e = new Error('Cast to ObjectId failed for value "bad" at path "_id"');
+          e.name = "CastError";
+          throw e;
+        };
+        const rCast = await reqJson(liveBaseUrl, "POST", target.route, target.body(validTestSub), target.token);
+        check(`16. [${target.label}] Mongoose CastError sanitized to 400 INVALID_PUSH_SUBSCRIPTION`,
+          rCast.status === 400 && rCast.data?.code === "INVALID_PUSH_SUBSCRIPTION" &&
+          rCast.data?.message === "Invalid push subscription data." && !hasLeak(rCast.data),
+          `got ${rCast.status} ${JSON.stringify(rCast.data)}`);
+
+        // 8. Null / undefined / string / number / boolean thrown values do not crash catch handler
+        let allPrimSafe = true;
+        for (const prim of [null, undefined, "raw_error_secret_text", 42, false]) {
+          pushService.saveSubscription = async () => { throw prim; };
+          const rPrim = await reqJson(liveBaseUrl, "POST", target.route, target.body(validTestSub), target.token);
+          if (rPrim.status !== 500 || rPrim.data?.code !== "PUSH_SUBSCRIBE_ERROR" || hasLeak(rPrim.data)) {
+            allPrimSafe = false;
+          }
+        }
+        check(`16. [${target.label}] Null/undefined/primitive throws handled safely as 500 PUSH_SUBSCRIBE_ERROR`, allPrimSafe);
+      }
+
+      // Restore real saveSubscription for operational & positive HTTP workflow verification
+      pushService.saveSubscription = origSaveSub;
+
+      // 9. Operational push validation errors preserve exact status/code/message on both routes
+      for (const target of pushRoutes) {
+        const rBadUrl = await reqJson(liveBaseUrl, "POST", target.route, target.body({
+          endpoint: "javascript:alert(1)",
+          keys: { p256dh: crypto.randomBytes(32).toString("base64url"), auth: crypto.randomBytes(16).toString("base64url") }
+        }), target.token);
+        const rBadKeys = await reqJson(liveBaseUrl, "POST", target.route, target.body({
+          endpoint: "https://fcm.googleapis.com/fcm/send/valid_ep_bad_keys",
+          keys: { p256dh: "short", auth: "x" }
+        }), target.token);
+        check(`16. [${target.label}] Operational INVALID_PUSH_ENDPOINT & INVALID_PUSH_KEYS preserved`,
+          rBadUrl.status === 400 && rBadUrl.data?.code === "INVALID_PUSH_ENDPOINT" &&
+          rBadUrl.data?.message === "Push subscription endpoint must use HTTPS (or localhost HTTP in development)." &&
+          rBadKeys.status === 400 && rBadKeys.data?.code === "INVALID_PUSH_KEYS" &&
+          rBadKeys.data?.message === "Invalid or missing p256dh subscription key.",
+          `badUrl=${rBadUrl.status}/${rBadUrl.data?.code} badKeys=${rBadKeys.status}/${rBadKeys.data?.code}`);
+      }
+
+      // 10. Ownership conflict ENDPOINT_OWNED_BY_OTHER_USER remains 409 via HTTP on both routes
+      const rOwnStu = await reqJson(liveBaseUrl, "POST", "/api/push/subscribe", { subscription: otherFacSub }, studentToken);
+      const rOwnFac = await reqJson(liveBaseUrl, "POST", "/api/push/faculty-registration/subscribe", {
+        enrollmentToken: liveEnrollToken,
+        subscription: otherFacSub
+      });
+      check("16. ENDPOINT_OWNED_BY_OTHER_USER remains 409 via HTTP on both push-subscribe routes",
+        rOwnStu.status === 409 && rOwnStu.data?.code === "ENDPOINT_OWNED_BY_OTHER_USER" &&
+        rOwnFac.status === 409 && rOwnFac.data?.code === "ENDPOINT_OWNED_BY_OTHER_USER",
+        `stu=${rOwnStu.status}/${rOwnStu.data?.code} fac=${rOwnFac.status}/${rOwnFac.data?.code}`);
+
+      // 11. Invalid enrollment token continues returning 401 INVALID_ENROLLMENT_TOKEN on live route
+      const rBadTok = await reqJson(liveBaseUrl, "POST", "/api/push/faculty-registration/subscribe", {
+        enrollmentToken: "b".repeat(64),
+        subscription: makeSub("bad_tok_live")
+      });
+      check("16. Invalid enrollment token continues returning 401 INVALID_ENROLLMENT_TOKEN",
+        rBadTok.status === 401 && rBadTok.data?.code === "INVALID_ENROLLMENT_TOKEN");
+
+      // 12. Valid pre-approval & authenticated HTTP subscriptions still succeed (200) and persist
+      const liveFacSub = makeSub("step2gc_live_fac");
+      const liveStuSub = makeSub("step2gc_live_stu");
+      const rOkFac = await reqJson(liveBaseUrl, "POST", "/api/push/faculty-registration/subscribe", {
+        enrollmentToken: liveEnrollToken,
+        subscription: liveFacSub
+      });
+      const rOkStu = await reqJson(liveBaseUrl, "POST", "/api/push/subscribe", { subscription: liveStuSub }, studentToken);
+      const savedLiveFac = await PushSubscription.findOne({ endpoint: liveFacSub.endpoint }).lean();
+      const savedLiveStu = await PushSubscription.findOne({ endpoint: liveStuSub.endpoint }).lean();
+      check("16. Valid pre-approval & authenticated HTTP subscriptions succeed (200) and persist",
+        rOkFac.status === 200 && rOkFac.data?.success === true && Boolean(savedLiveFac) &&
+        rOkStu.status === 200 && rOkStu.data?.success === true && Boolean(savedLiveStu),
+        `fac=${rOkFac.status} stu=${rOkStu.status}`);
+    } finally {
+      express.application.listen = origAppListen;
+      pushService.saveSubscription = origSaveSub;
+      User.findOne = origUserFindOne;
+      if (prevSkip === undefined) delete process.env.CAMPUSSPHERE_SKIP_STARTUP; else process.env.CAMPUSSPHERE_SKIP_STARTUP = prevSkip;
+      if (prevUploadDir === undefined) delete process.env.UPLOAD_DIR; else process.env.UPLOAD_DIR = prevUploadDir;
+      if (livePushServer) await new Promise((r) => livePushServer.close(r));
+      try { fs.rmSync(liveTmpUploadDir, { recursive: true, force: true }); } catch (_) {}
+    }
+
     console.log(`\nSummary: ${passed} passed, ${failed} failed`);
     if (failed > 0) process.exitCode = 1;
   } finally {

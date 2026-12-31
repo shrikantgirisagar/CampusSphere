@@ -18,6 +18,14 @@ const DEFAULT_SEMESTER_CONFIG = [
   { semester: "6th Semester", cycle: "even", courseYear: "3rd Year", isOperational: false, status: "upcoming" }
 ];
 
+function createAcademicYearError(message, status = 400, code = "INVALID_ACADEMIC_YEAR") {
+  const err = new Error(message);
+  err.status = status;
+  err.code = code;
+  err.isOperational = true;
+  return err;
+}
+
 class AcademicYearService {
   constructor() {
     // Re-entrant context so nested lifecycle delegation (e.g. completeAcademicYear -> activateAcademicYear)
@@ -188,31 +196,31 @@ class AcademicYearService {
     const { yearCode, title, startDate, endDate, notes, semesterConfiguration, activeCycle } = data;
 
     if (!yearCode || !String(yearCode).trim()) {
-      throw new Error("Academic year code is required (e.g. 2028–29).");
+      throw createAcademicYearError("Academic year code is required (e.g. 2028–29).");
     }
 
     const rawCode = String(yearCode).trim();
     const cleanCode = normalizeAcademicYear(rawCode);
     if (!cleanCode) {
-      throw new Error(`Invalid academic year code "${rawCode}". Expected consecutive format such as "2026-27" or "2026-2027".`);
+      throw createAcademicYearError(`Invalid academic year code "${rawCode}". Expected consecutive format such as "2026-27" or "2026-2027".`);
     }
     const variants = getAcademicYearQueryVariants(cleanCode);
     const existing = await AcademicYear.findOne({ yearCode: { $in: variants } }).exec();
     if (existing) {
-      throw new Error(`Academic year with code "${cleanCode}" already exists.`);
+      throw createAcademicYearError(`Academic year with code "${cleanCode}" already exists.`);
     }
 
     if (!startDate || !endDate) {
-      throw new Error("Both start date and end date are required.");
+      throw createAcademicYearError("Both start date and end date are required.");
     }
 
     const sDate = new Date(startDate);
     const eDate = new Date(endDate);
     if (isNaN(sDate.getTime()) || isNaN(eDate.getTime())) {
-      throw new Error("Invalid start date or end date format.");
+      throw createAcademicYearError("Invalid start date or end date format.");
     }
     if (sDate >= eDate) {
-      throw new Error("End date must be strictly after start date.");
+      throw createAcademicYearError("End date must be strictly after start date.");
     }
 
     const newYear = new AcademicYear({
@@ -242,7 +250,7 @@ class AcademicYearService {
    */
   async updateAcademicYear(id, data, adminUser = "admin") {
     const year = await this.getAcademicYearByIdOrCode(id);
-    if (!year) throw new Error("Academic year not found.");
+    if (!year) throw createAcademicYearError("Academic year not found.");
 
     if (data.title !== undefined) year.title = String(data.title).trim();
     if (data.notes !== undefined) year.notes = String(data.notes).trim();
@@ -250,18 +258,18 @@ class AcademicYearService {
 
     if (data.startDate) {
       const sDate = new Date(data.startDate);
-      if (isNaN(sDate.getTime())) throw new Error("Invalid start date.");
+      if (isNaN(sDate.getTime())) throw createAcademicYearError("Invalid start date.");
       year.startDate = sDate;
     }
 
     if (data.endDate) {
       const eDate = new Date(data.endDate);
-      if (isNaN(eDate.getTime())) throw new Error("Invalid end date.");
+      if (isNaN(eDate.getTime())) throw createAcademicYearError("Invalid end date.");
       year.endDate = eDate;
     }
 
     if (year.startDate >= year.endDate) {
-      throw new Error("End date must be strictly after start date.");
+      throw createAcademicYearError("End date must be strictly after start date.");
     }
 
     year.updatedBy = adminUser;
@@ -274,10 +282,10 @@ class AcademicYearService {
    */
   async updateSemesterConfiguration(id, semestersList, adminUser = "admin") {
     const year = await this.getAcademicYearByIdOrCode(id);
-    if (!year) throw new Error("Academic year not found.");
+    if (!year) throw createAcademicYearError("Academic year not found.");
 
     if (!Array.isArray(semestersList)) {
-      throw new Error("Semester configuration must be an array of semester settings.");
+      throw createAcademicYearError("Semester configuration must be an array of semester settings.");
     }
 
     const validNames = [
@@ -300,10 +308,10 @@ class AcademicYearService {
       if (!rawName) continue;
       const canonical = validNames.find(v => v.toLowerCase() === rawName.toLowerCase());
       if (!canonical) {
-        throw new Error(`Invalid semester value: "${rawName}". Valid semesters are: ${validNames.join(", ")}`);
+        throw createAcademicYearError(`Invalid semester value: "${rawName}". Valid semesters are: ${validNames.join(", ")}`);
       }
       if (seen.has(canonical)) {
-        throw new Error(`Duplicate semester configuration detected for "${canonical}". Each semester may only be configured once.`);
+        throw createAcademicYearError(`Duplicate semester configuration detected for "${canonical}". Each semester may only be configured once.`);
       }
       seen.add(canonical);
 
@@ -364,47 +372,43 @@ class AcademicYearService {
             txResult = null;
             const targetYear = await this.getAcademicYearByIdOrCode(id, session);
             if (!targetYear) {
-              throw new Error("Target academic year not found.");
+              throw createAcademicYearError("Target academic year not found.");
             }
 
             if (targetYear.status === "archived") {
-              throw new Error(`Archived academic year "${targetYear.yearCode}" cannot be directly activated. Restore to completed or upcoming first.`);
+              throw createAcademicYearError(`Archived academic year "${targetYear.yearCode}" cannot be directly activated. Restore to completed or upcoming first.`);
             }
 
             if (requireSuccessorUpcoming && targetYear.status !== "upcoming") {
-              const conflictErr = new Error(`Successor academic year "${targetYear.yearCode}" is now '${targetYear.status}' and can no longer be activated as upcoming.`);
-              conflictErr.code = "LIFECYCLE_CONFLICT";
-              conflictErr.status = 409;
+              const conflictErr = createAcademicYearError(`Successor academic year "${targetYear.yearCode}" is now '${targetYear.status}' and can no longer be activated as upcoming.`, 409, "LIFECYCLE_CONFLICT");
               throw conflictErr;
             }
 
             const currentActive = await AcademicYear.findOne({ status: "active" }).session(session).exec();
 
             if (requireNoActiveYear && currentActive) {
-              const conflictErr = new Error(`Concurrent lifecycle transition detected: expected no active academic year, found '${currentActive.yearCode}'.`);
-              conflictErr.code = "LIFECYCLE_CONFLICT";
-              conflictErr.status = 409;
+              const conflictErr = createAcademicYearError(`Concurrent lifecycle transition detected: expected no active academic year, found '${currentActive.yearCode}'.`, 409, "LIFECYCLE_CONFLICT");
               throw conflictErr;
             }
 
             if (expectedActiveYearId) {
               if (!currentActive || String(currentActive._id) !== String(expectedActiveYearId)) {
-                const conflictErr = new Error(
-                  `Concurrent lifecycle transition detected: expected active year '${expectedActiveYearCode || expectedActiveYearId}', found '${currentActive ? currentActive.yearCode : "none"}'.`
+                const conflictErr = createAcademicYearError(
+                  `Concurrent lifecycle transition detected: expected active year '${expectedActiveYearCode || expectedActiveYearId}', found '${currentActive ? currentActive.yearCode : "none"}'.`,
+                  409,
+                  "LIFECYCLE_CONFLICT"
                 );
-                conflictErr.code = "LIFECYCLE_CONFLICT";
-                conflictErr.status = 409;
                 throw conflictErr;
               }
             }
 
             if (expectedActiveYearCode) {
               if (!currentActive || !areAcademicYearsEqual(currentActive.yearCode, expectedActiveYearCode)) {
-                const conflictErr = new Error(
-                  `Concurrent lifecycle transition detected: expected active year '${expectedActiveYearCode}', found '${currentActive ? currentActive.yearCode : "none"}'.`
+                const conflictErr = createAcademicYearError(
+                  `Concurrent lifecycle transition detected: expected active year '${expectedActiveYearCode}', found '${currentActive ? currentActive.yearCode : "none"}'.`,
+                  409,
+                  "LIFECYCLE_CONFLICT"
                 );
-                conflictErr.code = "LIFECYCLE_CONFLICT";
-                conflictErr.status = 409;
                 throw conflictErr;
               }
             }
@@ -468,47 +472,43 @@ class AcademicYearService {
       const isConnectedStandalone = mongoose.connection && mongoose.connection.readyState === 1;
       const targetYear = await this.getAcademicYearByIdOrCode(id);
       if (!targetYear) {
-        throw new Error("Target academic year not found.");
+        throw createAcademicYearError("Target academic year not found.");
       }
 
       if (targetYear.status === "archived") {
-        throw new Error(`Archived academic year "${targetYear.yearCode}" cannot be directly activated. Restore to completed or upcoming first.`);
+        throw createAcademicYearError(`Archived academic year "${targetYear.yearCode}" cannot be directly activated. Restore to completed or upcoming first.`);
       }
 
       if (requireSuccessorUpcoming && targetYear.status !== "upcoming") {
-        const conflictErr = new Error(`Successor academic year "${targetYear.yearCode}" must have status 'upcoming' to be activated upon completion.`);
-        conflictErr.code = "LIFECYCLE_CONFLICT";
-        conflictErr.status = 409;
+        const conflictErr = createAcademicYearError(`Successor academic year "${targetYear.yearCode}" must have status 'upcoming' to be activated upon completion.`, 409, "LIFECYCLE_CONFLICT");
         throw conflictErr;
       }
 
       const currentActive = await AcademicYear.findOne({ status: "active" }).exec();
 
       if (requireNoActiveYear && currentActive) {
-        const conflictErr = new Error(`Concurrent lifecycle transition detected: expected no active academic year, found '${currentActive.yearCode}'.`);
-        conflictErr.code = "LIFECYCLE_CONFLICT";
-        conflictErr.status = 409;
+        const conflictErr = createAcademicYearError(`Concurrent lifecycle transition detected: expected no active academic year, found '${currentActive.yearCode}'.`, 409, "LIFECYCLE_CONFLICT");
         throw conflictErr;
       }
 
       if (expectedActiveYearId) {
         if (!currentActive || String(currentActive._id) !== String(expectedActiveYearId)) {
-          const conflictErr = new Error(
-            `Concurrent lifecycle transition detected: expected active year '${expectedActiveYearCode || expectedActiveYearId}', found '${currentActive ? currentActive.yearCode : "none"}'.`
+          const conflictErr = createAcademicYearError(
+            `Concurrent lifecycle transition detected: expected active year '${expectedActiveYearCode || expectedActiveYearId}', found '${currentActive ? currentActive.yearCode : "none"}'.`,
+            409,
+            "LIFECYCLE_CONFLICT"
           );
-          conflictErr.code = "LIFECYCLE_CONFLICT";
-          conflictErr.status = 409;
           throw conflictErr;
         }
       }
 
       if (expectedActiveYearCode) {
         if (!currentActive || !areAcademicYearsEqual(currentActive.yearCode, expectedActiveYearCode)) {
-          const conflictErr = new Error(
-            `Concurrent lifecycle transition detected: expected active year '${expectedActiveYearCode}', found '${currentActive ? currentActive.yearCode : "none"}'.`
+          const conflictErr = createAcademicYearError(
+            `Concurrent lifecycle transition detected: expected active year '${expectedActiveYearCode}', found '${currentActive ? currentActive.yearCode : "none"}'.`,
+            409,
+            "LIFECYCLE_CONFLICT"
           );
-          conflictErr.code = "LIFECYCLE_CONFLICT";
-          conflictErr.status = 409;
           throw conflictErr;
         }
       }
@@ -594,9 +594,7 @@ class AcademicYearService {
             { returnDocument: "after" }
           );
           if (!deactivatedCurrent) {
-            const conflictErr = new Error(`Concurrent modification prevented deactivating active academic year "${currentActive.yearCode}".`);
-            conflictErr.code = "LIFECYCLE_CONFLICT";
-            conflictErr.status = 409;
+            const conflictErr = createAcademicYearError(`Concurrent modification prevented deactivating active academic year "${currentActive.yearCode}".`, 409, "LIFECYCLE_CONFLICT");
             throw conflictErr;
           }
         }
@@ -623,9 +621,7 @@ class AcademicYearService {
           { returnDocument: "after" }
         );
         if (!activatedTarget) {
-          const conflictErr = new Error(`Concurrent modification prevented activating academic year "${targetYear.yearCode}".`);
-          conflictErr.code = "LIFECYCLE_CONFLICT";
-          conflictErr.status = 409;
+          const conflictErr = createAcademicYearError(`Concurrent modification prevented activating academic year "${targetYear.yearCode}".`, 409, "LIFECYCLE_CONFLICT");
           throw conflictErr;
         }
 
@@ -725,16 +721,16 @@ class AcademicYearService {
   async completeAcademicYear(id, adminUser = "admin", options = {}) {
     return this.runWithLifecycleTransition(async () => {
       const year = await this.getAcademicYearByIdOrCode(id);
-      if (!year) throw new Error("Academic year not found.");
+      if (!year) throw createAcademicYearError("Academic year not found.");
 
       if (year.status === "upcoming") {
-        throw new Error(`Cannot complete upcoming academic year "${year.yearCode}". An academic year must be activated before it can be completed.`);
+        throw createAcademicYearError(`Cannot complete upcoming academic year "${year.yearCode}". An academic year must be activated before it can be completed.`);
       }
       if (year.status === "completed") {
-        throw new Error(`Academic year "${year.yearCode}" is already marked as completed.`);
+        throw createAcademicYearError(`Academic year "${year.yearCode}" is already marked as completed.`);
       }
       if (year.status === "archived") {
-        throw new Error(`Cannot complete archived academic year "${year.yearCode}".`);
+        throw createAcademicYearError(`Cannot complete archived academic year "${year.yearCode}".`);
       }
 
       // Guard against accidental zero-active-year state
@@ -743,10 +739,10 @@ class AcademicYearService {
         if (successorId) {
           const successor = await this.getAcademicYearByIdOrCode(successorId);
           if (!successor) {
-            throw new Error("Specified successor academic year not found.");
+            throw createAcademicYearError("Specified successor academic year not found.");
           }
           if (successor.status !== "upcoming") {
-            throw new Error(`Successor academic year "${successor.yearCode}" must have status 'upcoming' to be activated upon completion.`);
+            throw createAcademicYearError(`Successor academic year "${successor.yearCode}" must have status 'upcoming' to be activated upon completion.`);
           }
           // Enforce inside activateAcademicYear's transaction/CAS that `year._id` is STILL active
           // and `successor` is still upcoming when committed
@@ -759,7 +755,7 @@ class AcademicYearService {
 
         const isIntentional = Boolean(options.intentionalDeactivation || options.allowZeroActive);
         if (!isIntentional) {
-          throw new Error(
+          throw createAcademicYearError(
             `Cannot complete active academic year "${year.yearCode}" without an explicitly selected successor upcoming academic year to activate. To transition academic years, provide a successorId or activate the successor year directly.`
           );
         }
@@ -772,11 +768,9 @@ class AcademicYearService {
           await session.withTransaction(async () => {
             completedYear = null;
             const txYear = await this.getAcademicYearByIdOrCode(id, session);
-            if (!txYear) throw new Error("Academic year not found.");
+            if (!txYear) throw createAcademicYearError("Academic year not found.");
             if (txYear.status !== "active") {
-              const conflictErr = new Error(`Academic year "${txYear.yearCode}" is already '${txYear.status}' and cannot be completed.`);
-              conflictErr.code = "LIFECYCLE_CONFLICT";
-              conflictErr.status = 409;
+              const conflictErr = createAcademicYearError(`Academic year "${txYear.yearCode}" is already '${txYear.status}' and cannot be completed.`, 409, "LIFECYCLE_CONFLICT");
               throw conflictErr;
             }
             txYear.status = "completed";
@@ -823,9 +817,7 @@ class AcademicYearService {
           { returnDocument: "after" }
         );
         if (!updatedYear) {
-          const conflictErr = new Error(`Concurrent lifecycle transition prevented completing "${year.yearCode}".`);
-          conflictErr.code = "LIFECYCLE_CONFLICT";
-          conflictErr.status = 409;
+          const conflictErr = createAcademicYearError(`Concurrent lifecycle transition prevented completing "${year.yearCode}".`, 409, "LIFECYCLE_CONFLICT");
           throw conflictErr;
         }
         try {
@@ -883,13 +875,13 @@ class AcademicYearService {
           await session.withTransaction(async () => {
             archivedYear = null;
             const txYear = await this.getAcademicYearByIdOrCode(id, session);
-            if (!txYear) throw new Error("Academic year not found.");
+            if (!txYear) throw createAcademicYearError("Academic year not found.");
 
             if (txYear.status === "active") {
-              throw new Error(`Cannot archive the currently active academic year "${txYear.yearCode}". Activate another year first.`);
+              throw createAcademicYearError(`Cannot archive the currently active academic year "${txYear.yearCode}". Activate another year first.`);
             }
             if (txYear.status === "archived") {
-              throw new Error(`Academic year "${txYear.yearCode}" is already archived.`);
+              throw createAcademicYearError(`Academic year "${txYear.yearCode}" is already archived.`);
             }
 
             txYear.status = "archived";
@@ -905,13 +897,13 @@ class AcademicYearService {
       }
 
       const year = await this.getAcademicYearByIdOrCode(id);
-      if (!year) throw new Error("Academic year not found.");
+      if (!year) throw createAcademicYearError("Academic year not found.");
 
       if (year.status === "active") {
-        throw new Error(`Cannot archive the currently active academic year "${year.yearCode}". Activate another year first.`);
+        throw createAcademicYearError(`Cannot archive the currently active academic year "${year.yearCode}". Activate another year first.`);
       }
       if (year.status === "archived") {
-        throw new Error(`Academic year "${year.yearCode}" is already archived.`);
+        throw createAcademicYearError(`Academic year "${year.yearCode}" is already archived.`);
       }
 
       if (mongoose.connection && mongoose.connection.readyState === 1) {
@@ -925,9 +917,7 @@ class AcademicYearService {
           { returnDocument: "after" }
         );
         if (!archivedYear) {
-          const conflictErr = new Error(`Concurrent lifecycle transition prevented archiving "${year.yearCode}".`);
-          conflictErr.code = "LIFECYCLE_CONFLICT";
-          conflictErr.status = 409;
+          const conflictErr = createAcademicYearError(`Concurrent lifecycle transition prevented archiving "${year.yearCode}".`, 409, "LIFECYCLE_CONFLICT");
           throw conflictErr;
         }
         return archivedYear;
