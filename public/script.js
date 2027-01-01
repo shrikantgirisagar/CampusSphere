@@ -717,6 +717,7 @@ function handleSessionExpired(customMessage) {
 
   // 1. Stop treating the user as authenticated
   currentUser = null;
+  if (typeof resetAcademicHydrationState === "function") resetAcademicHydrationState();
   sessionStorage.removeItem("portalUser");
   setStoredAuthToken("");
 
@@ -3213,6 +3214,7 @@ if ($("loginForm")) $("loginForm").addEventListener("submit", async e => {
 
         const user = await loginOnServer(currentRole, username, password);
         currentUser = user;
+        if (typeof resetAcademicHydrationState === "function") resetAcademicHydrationState();
         const roleList = USERS[currentRole] || [];
         const knownIndex = roleList.findIndex(u => u.username.toLowerCase() === user.username.toLowerCase());
         if (knownIndex >= 0) roleList[knownIndex] = user;
@@ -4252,6 +4254,13 @@ function openPortal() {
     $("app").classList.remove("hidden");
     if (currentUser && currentUser.role) {
       $("app").setAttribute("data-portal-role", currentUser.role);
+    }
+    const nextOwnerKey = currentUser ? `${currentUser.role || ""}:${String(currentUser.username || "").toLowerCase()}` : "";
+    if (_academicHydrationState && _academicHydrationState.ownerKey && _academicHydrationState.ownerKey !== nextOwnerKey) {
+      resetAcademicHydrationState();
+    }
+    if (_academicHydrationState && !_academicHydrationState.ownerKey && nextOwnerKey) {
+      _academicHydrationState.ownerKey = nextOwnerKey;
     }
     const isStudentRole = Boolean(currentUser && currentUser.role === "student");
     let savedCollapsed = false;
@@ -10549,6 +10558,12 @@ const pages = {
     }
 
     // Student view
+    const _attHydrationHtml = typeof renderStudentAcademicHydrationBannerHtml === "function"
+      ? renderStudentAcademicHydrationBannerHtml("attendance")
+      : "";
+    if (_attHydrationHtml && shouldBlockEmptyStudentAcademicView()) {
+      return `${getStudentPlacementPendingBannerMarkup(currentUser)}${_attHydrationHtml}`;
+    }
     const record = getStudentRecord(currentUser.username);
     const studentSubjects = getSubjectsForStudent(currentUser);
     const ids = studentSubjects.map(s => s.id);
@@ -11045,6 +11060,12 @@ const pages = {
     }
 
     // Student View
+    const _marksHydrationHtml = typeof renderStudentAcademicHydrationBannerHtml === "function"
+      ? renderStudentAcademicHydrationBannerHtml("marks")
+      : "";
+    if (_marksHydrationHtml && shouldBlockEmptyStudentAcademicView()) {
+      return `${getStudentPlacementPendingBannerMarkup(currentUser)}${_marksHydrationHtml}`;
+    }
     const record = getStudentRecord(currentUser.username);
     const studentSubjects = getSubjectsForStudent(currentUser);
     const stuPlacement = getEffectiveStudentDisplayPlacement(currentUser);
@@ -11386,6 +11407,12 @@ const pages = {
         `}
       </section>`;
     }
+    const _assignHydrationHtml = typeof renderStudentAcademicHydrationBannerHtml === "function"
+      ? renderStudentAcademicHydrationBannerHtml("assignments")
+      : "";
+    if (_assignHydrationHtml && shouldBlockEmptyStudentAcademicView()) {
+      return `${getStudentPlacementPendingBannerMarkup(currentUser)}${_assignHydrationHtml}`;
+    }
     const list = getStudentAssignments(currentUser.username);
     const pendingCount = list.filter(a => String((a && a.status) || "Pending").trim().toLowerCase() !== "submitted").length;
     const submittedCount = Math.max(0, list.length - pendingCount);
@@ -11585,6 +11612,12 @@ const pages = {
     }
 
     // Student view
+    const _notesHydrationHtml = typeof renderStudentAcademicHydrationBannerHtml === "function"
+      ? renderStudentAcademicHydrationBannerHtml("notes")
+      : "";
+    if (_notesHydrationHtml && shouldBlockEmptyStudentAcademicView()) {
+      return `${getStudentPlacementPendingBannerMarkup(currentUser)}${_notesHydrationHtml}`;
+    }
     const studentUser = currentUser;
     const studentSubjects = getSubjectsForStudent(studentUser);
     const allNotes = getRelevantNotesForUser(studentUser);
@@ -13210,6 +13243,7 @@ async function logout() {
   window.__cachedSyllabi = [];
   window.__selectedSyllabusAcademicYear = null;
   if (typeof r4dResetSessionStates === "function") r4dResetSessionStates();
+  if (typeof resetAcademicHydrationState === "function") resetAcademicHydrationState();
   adminFacultyTab = "active";
   adminFacultyRegState = {
     loaded: false,
@@ -13366,8 +13400,132 @@ function syncAcademicDataToBackend() {
   });
 }
 
+function createInitialAcademicHydrationState(ownerKey = "") {
+  return {
+    ownerKey: String(ownerKey || ""),
+    status: "idle",
+    hasHydratedOnce: false,
+    lastStatus: 0,
+    lastCode: "",
+    lastErrorMessage: "",
+    placementVerificationRequired: false
+  };
+}
+
+let _academicHydrationState = createInitialAcademicHydrationState();
 let _hydrateAcademicInFlight = null;
 let _lastHydratedAcademicSig = "";
+
+function resetAcademicHydrationState(nextOwnerKey = "") {
+  _academicHydrationState = createInitialAcademicHydrationState(nextOwnerKey);
+  _hydrateAcademicInFlight = null;
+  _lastHydratedAcademicSig = "";
+}
+
+function getCurrentHydrationOwnerKey() {
+  if (!currentUser) return "";
+  return `${String(currentUser.role || "").trim().toLowerCase()}:${String(currentUser.username || "").trim().toLowerCase()}`;
+}
+
+function shouldBlockEmptyStudentAcademicView() {
+  return Boolean(
+    currentUser &&
+    currentUser.role === "student" &&
+    _academicHydrationState &&
+    !_academicHydrationState.hasHydratedOnce &&
+    (_academicHydrationState.status === "error" ||
+      _academicHydrationState.status === "loading" ||
+      _academicHydrationState.placementVerificationRequired)
+  );
+}
+
+function renderStudentAcademicHydrationBannerHtml(sectionName = "records") {
+  if (!currentUser || currentUser.role !== "student" || !_academicHydrationState) return "";
+  if (_academicHydrationState.hasHydratedOnce && !_academicHydrationState.placementVerificationRequired) {
+    return "";
+  }
+  const activeOwner = getCurrentHydrationOwnerKey();
+  if (_academicHydrationState.ownerKey && activeOwner && _academicHydrationState.ownerKey !== activeOwner) {
+    return "";
+  }
+
+  if (_academicHydrationState.status === "loading" && !_academicHydrationState.hasHydratedOnce) {
+    return `<section class="panel stu-page-panel stu-hydration-panel is-loading" role="status" aria-live="polite">
+      <div class="stu-hydration-body">
+        <span class="stu-hydration-icon is-info" aria-hidden="true">${renderIcon("loader-2", 20)}</span>
+        <div class="stu-hydration-copy">
+          <h4>Loading Academic Records</h4>
+          <p>Synchronizing your verified ${escapeHtml(sectionName)} data with the server...</p>
+        </div>
+      </div>
+    </section>`;
+  }
+
+  const isPlacementReq = Boolean(
+    _academicHydrationState.placementVerificationRequired ||
+    _academicHydrationState.lastCode === "PLACEMENT_VERIFICATION_REQUIRED" ||
+    _academicHydrationState.lastCode === "OFFICIAL_PLACEMENT_REQUIRED"
+  );
+
+  if (isPlacementReq) {
+    const hasPendingBanner = String(currentUser.placementState || "").trim().toLowerCase() === "student_modified_pending_review";
+    if (hasPendingBanner) {
+      return `<section class="panel stu-page-panel stu-hydration-panel is-warn" role="status">
+        <div class="stu-hydration-body">
+          <span class="stu-hydration-icon is-warn" aria-hidden="true">${renderIcon("shield-check", 20)}</span>
+          <div class="stu-hydration-copy">
+            <h4>Official Placement Review Required</h4>
+            <p>Your ${escapeHtml(sectionName)} view will unlock automatically once administration confirms your official semester and division placement.</p>
+          </div>
+        </div>
+      </section>`;
+    }
+    return `<section class="panel stu-page-panel stu-hydration-panel is-warn" role="status">
+      <div class="stu-hydration-body">
+        <span class="stu-hydration-icon is-warn" aria-hidden="true">${renderIcon("alert-triangle", 20)}</span>
+        <div class="stu-hydration-copy">
+          <h4>Official Placement Verification Pending</h4>
+          <p>Your academic placement has not yet been verified by administration. Verified ${escapeHtml(sectionName)} records cannot be displayed until placement verification is completed.</p>
+        </div>
+      </div>
+    </section>`;
+  }
+
+  if (_academicHydrationState.status !== "error") return "";
+
+  if (_academicHydrationState.lastStatus === 403) {
+    return `<section class="panel stu-page-panel stu-hydration-panel is-error" role="alert">
+      <div class="stu-hydration-body">
+        <span class="stu-hydration-icon is-error" aria-hidden="true">${renderIcon("lock", 20)}</span>
+        <div class="stu-hydration-copy">
+          <h4>Access Restricted</h4>
+          <p>${escapeHtml(_academicHydrationState.lastErrorMessage || `You are not currently authorized to view ${sectionName} records.`)}</p>
+        </div>
+      </div>
+    </section>`;
+  }
+
+  const isNetwork = !_academicHydrationState.lastStatus || _academicHydrationState.lastStatus === 0;
+  const heading = isNetwork ? "Unable to Connect to Server" : `Temporary Server Error (HTTP ${_academicHydrationState.lastStatus})`;
+  const detail = _academicHydrationState.lastErrorMessage || (isNetwork
+    ? `Could not load your ${sectionName} data due to a network connection issue. Check your connection and try again.`
+    : `The server could not load your ${sectionName} data right now. Please try again shortly.`);
+
+  return `<section class="panel stu-page-panel stu-hydration-panel is-error" role="alert">
+    <div class="stu-hydration-body">
+      <span class="stu-hydration-icon is-error" aria-hidden="true">${renderIcon("alert-triangle", 20)}</span>
+      <div class="stu-hydration-copy">
+        <h4>${escapeHtml(heading)}</h4>
+        <p>${escapeHtml(detail)}</p>
+      </div>
+      <div class="stu-hydration-actions">
+        <button type="button" class="stu-btn-primary" data-action="retry-academic-hydration">
+          ${renderIcon("rotate-cw", 15)}<span>Retry</span>
+        </button>
+      </div>
+    </div>
+  </section>`;
+}
 
 async function hydrateAcademicDataFromServer(options = {}) {
   if (!getStoredAuthToken() && !currentUser) return { success: false, changed: false };
@@ -13375,15 +13533,64 @@ async function hydrateAcademicDataFromServer(options = {}) {
   const force = Boolean(opts.force);
   const skipRender = Boolean(opts.skipRender);
 
+  const activeOwnerKey = getCurrentHydrationOwnerKey();
+  if (activeOwnerKey && _academicHydrationState.ownerKey !== activeOwnerKey) {
+    resetAcademicHydrationState(activeOwnerKey);
+    ACADEMIC = loadAcademicData();
+  } else if (!activeOwnerKey && _academicHydrationState.ownerKey) {
+    resetAcademicHydrationState("");
+  } else if (!_academicHydrationState.ownerKey && activeOwnerKey) {
+    _academicHydrationState.ownerKey = activeOwnerKey;
+  }
+
   if (_hydrateAcademicInFlight && !force) {
     return _hydrateAcademicInFlight;
   }
 
+  if (!_academicHydrationState.hasHydratedOnce && _academicHydrationState.status !== "error") {
+    _academicHydrationState.status = "loading";
+  }
+
+  const reqOwnerKey = activeOwnerKey;
   const run = (async () => {
     try {
       const res = await authenticatedFetch(API_BASE_URL + "/api/academic/data");
-      const json = await res.json();
-      if (json.success && json.data) {
+      let json = null;
+      try {
+        json = await res.json();
+      } catch (_) {
+        json = null;
+      }
+
+      if (getCurrentHydrationOwnerKey() !== reqOwnerKey) {
+        return { success: false, changed: false, staleAccount: true };
+      }
+
+      if (res.ok && json && json.success && json.data) {
+        if (json.placementVerificationRequired === true) {
+          _academicHydrationState.ownerKey = reqOwnerKey;
+          _academicHydrationState.placementVerificationRequired = true;
+          _academicHydrationState.lastStatus = res.status;
+          _academicHydrationState.lastCode = "PLACEMENT_VERIFICATION_REQUIRED";
+          _academicHydrationState.lastErrorMessage = "";
+          if (!_academicHydrationState.hasHydratedOnce) {
+            _academicHydrationState.status = "error";
+            if (Array.isArray(json.data.subjects) && json.data.subjects.length) {
+              ACADEMIC.subjects = json.data.subjects;
+            }
+            if (json.data.divisions) {
+              ACADEMIC.divisions = normalizeAcademicDivisions(json.data.divisions);
+            }
+            if (json.data.activeAcademicYear) {
+              window.activeInstitutionalAcademicYear = json.data.activeAcademicYear;
+            }
+            if (!skipRender && typeof render === "function" && currentUser && currentUser.role === "student") {
+              render({ skipBackgroundHydrate: true, preserveMotion: true });
+            }
+          }
+          return { success: false, changed: false, placementVerificationRequired: true };
+        }
+
         const nextSig = JSON.stringify(json.data);
         const dataChanged = nextSig !== _lastHydratedAcademicSig;
         _lastHydratedAcademicSig = nextSig;
@@ -13397,21 +13604,70 @@ async function hydrateAcademicDataFromServer(options = {}) {
         if (json.data.activeAcademicYear) {
           window.activeInstitutionalAcademicYear = json.data.activeAcademicYear;
         }
-        if (dataChanged || force) {
+        const wasReady = _academicHydrationState.hasHydratedOnce;
+        _academicHydrationState = {
+          ownerKey: reqOwnerKey,
+          status: "ready",
+          hasHydratedOnce: true,
+          lastStatus: 200,
+          lastCode: "",
+          lastErrorMessage: "",
+          placementVerificationRequired: false
+        };
+        if (dataChanged || force || !wasReady) {
           fetchAcademicYearsData().catch(() => {});
           window.dispatchEvent(new CustomEvent("academicDataUpdated"));
           updateNotesBadges();
-          if (!skipRender && typeof render === "function" && (force || !isUserInteractingInsideContent())) {
+          if (!skipRender && typeof render === "function" && (force || !wasReady || !isUserInteractingInsideContent())) {
             render({ skipBackgroundHydrate: true, preserveMotion: true });
           }
         }
         return { success: true, changed: dataChanged };
-      } else if (res.status === 403) {
+      }
+
+      const errStatus = Number(res.status || 0);
+      const errCode = (json && typeof json.code === "string") ? json.code : "";
+      const errMsg = (json && typeof json.message === "string")
+        ? json.message
+        : (typeof getStatusErrorMessage === "function"
+          ? getStatusErrorMessage(errStatus, "Failed to load academic data.")
+          : "Failed to load academic data.");
+
+      if (errStatus === 403) {
         console.warn("Access forbidden when fetching academic data.");
       }
-      return { success: false, changed: false };
+
+      _academicHydrationState.ownerKey = reqOwnerKey;
+      _academicHydrationState.lastStatus = errStatus;
+      _academicHydrationState.lastCode = errCode;
+      _academicHydrationState.lastErrorMessage = errMsg;
+      _academicHydrationState.placementVerificationRequired =
+        errCode === "PLACEMENT_VERIFICATION_REQUIRED" || errCode === "OFFICIAL_PLACEMENT_REQUIRED";
+
+      if (!_academicHydrationState.hasHydratedOnce) {
+        _academicHydrationState.status = "error";
+        if (!skipRender && typeof render === "function" && currentUser && currentUser.role === "student" && $("app") && !$("app").classList.contains("hidden")) {
+          render({ skipBackgroundHydrate: true, preserveMotion: true });
+        }
+      }
+      return { success: false, changed: false, status: errStatus };
     } catch (e) {
+      if (getCurrentHydrationOwnerKey() !== reqOwnerKey) {
+        return { success: false, changed: false, staleAccount: true };
+      }
       console.warn("Could not hydrate academic data from MongoDB backend:", e);
+      _academicHydrationState.ownerKey = reqOwnerKey;
+      _academicHydrationState.lastStatus = 0;
+      _academicHydrationState.lastCode = "NETWORK_ERROR";
+      _academicHydrationState.lastErrorMessage = (e && e.message) || "Unable to connect to the server.";
+      _academicHydrationState.placementVerificationRequired = false;
+
+      if (!_academicHydrationState.hasHydratedOnce) {
+        _academicHydrationState.status = "error";
+        if (!skipRender && typeof render === "function" && currentUser && currentUser.role === "student" && $("app") && !$("app").classList.contains("hidden")) {
+          render({ skipBackgroundHydrate: true, preserveMotion: true });
+        }
+      }
       return { success: false, changed: false, error: e };
     } finally {
       if (_hydrateAcademicInFlight === run) {
@@ -15323,6 +15579,8 @@ async function restorePersistentSession(options = {}) {
   // Confirmed unauthenticated (HTTP 200 authenticated: false) — hide protected portal and clear stale state
   currentUser = null;
   if (typeof window !== "undefined") window.currentUser = null;
+  if (typeof resetAcademicHydrationState === "function") resetAcademicHydrationState();
+  ACADEMIC = loadAcademicData();
   try {
     sessionStorage.removeItem("portalUser");
     sessionStorage.removeItem("portalAuthToken");
@@ -18312,6 +18570,17 @@ document.addEventListener("click", (e) => {
       const username = decodeURIComponent(actEl.getAttribute("data-username") || "");
       const analysisType = actEl.getAttribute("data-analysis-type") || "attendance";
       if (typeof openAiAnalysisModal === "function") openAiAnalysisModal(username, analysisType);
+      break;
+    }
+
+    case "retry-academic-hydration": {
+      e.preventDefault();
+      withActionLock(actEl, async () => {
+        await hydrateAcademicDataFromServer({ force: true });
+        if (typeof render === "function") {
+          render({ skipBackgroundHydrate: true, preserveMotion: true });
+        }
+      }, { loadingText: "Retrying..." });
       break;
     }
 

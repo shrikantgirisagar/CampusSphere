@@ -13487,15 +13487,18 @@ button:not(.primary-btn):not(.danger-btn) .btn-spinner {
 
 @media (max-width: 640px) {
   .notif-toast-container {
-    bottom: 16px !important;
-    right: 16px !important;
-    left: 16px !important;
+    bottom: max(16px, env(safe-area-inset-bottom)) !important;
+    right: max(16px, env(safe-area-inset-right)) !important;
+    left: max(16px, env(safe-area-inset-left)) !important;
     gap: 8px !important;
     max-width: calc(100% - 32px) !important;
   }
   .notif-toast {
     max-width: 100% !important;
     width: 100% !important;
+  }
+  body:has(.notif-permission-toast) #app[data-portal-role="student"] .content {
+    padding-bottom: calc(176px + env(safe-area-inset-bottom, 0px)) !important;
   }
 }
 
@@ -21327,6 +21330,7 @@ body.stu-drawer-open {
 #app[data-portal-role="student"] .stu-note-card {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   justify-content: space-between;
   gap: 12px;
   padding: 16px 18px;
@@ -21345,6 +21349,7 @@ body.stu-drawer-open {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  width: 100%;
 }
 
 .stu-note-badges {
@@ -22194,6 +22199,86 @@ body.stu-drawer-open {
   .stu-profile-actions button {
     width: 100% !important;
   }
+}
+
+/* Academic Data Hydration Error / Loading Banner */
+.stu-hydration-panel {
+  border-left: 4px solid #CBD5E1;
+}
+
+.stu-hydration-panel.is-error {
+  border-color: #FECACA;
+  border-left-color: #DC2626;
+  background: #FFFBFB;
+}
+
+.stu-hydration-panel.is-warn {
+  border-color: #FDE68A;
+  border-left-color: #D97706;
+  background: #FFFDF7;
+}
+
+.stu-hydration-panel.is-loading {
+  border-color: #BFDBFE;
+  border-left-color: #2563EB;
+  background: #F8FAFF;
+}
+
+.stu-hydration-body {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+}
+
+.stu-hydration-icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.stu-hydration-icon.is-error {
+  background: #FEE2E2;
+  color: #B91C1C;
+}
+
+.stu-hydration-icon.is-warn {
+  background: #FEF3C7;
+  color: #B45309;
+}
+
+.stu-hydration-icon.is-info {
+  background: #DBEAFE;
+  color: #1D4ED8;
+}
+
+.stu-hydration-copy {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+
+.stu-hydration-copy h4 {
+  margin: 0 0 4px 0;
+  font-size: 15px;
+  font-weight: 700;
+  color: #0F172A;
+}
+
+.stu-hydration-copy p {
+  margin: 0;
+  font-size: 13.5px;
+  color: #475569;
+  line-height: 1.45;
+}
+
+.stu-hydration-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
 }
 
 
