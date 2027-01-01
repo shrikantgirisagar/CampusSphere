@@ -1,7 +1,7 @@
 /* =========================================================
    CAMPUSSPHERE
    style.css — Premium Blue SaaS Design System
-   Typography: Playfair Display • Aclonica • Cookie • Inter
+   Typography: Aclonica • Cookie • Carter One • DM Sans
    ========================================================= */
 
 :root {
@@ -135,21 +135,21 @@
   --shadow-card-elevated: 0 8px 18px -4px rgba(16, 42, 86, 0.08), 0 18px 36px -8px rgba(37, 99, 235, 0.12);
 
   /* =========================================================
-     PREMIUM TYPOGRAPHY SYSTEM
-     Playfair Display • Aclonica • Cookie • Inter
+     STRICT FOUR-FONT TYPOGRAPHY SYSTEM
+     Aclonica • Cookie • Carter One • DM Sans
      ========================================================= */
-  --font-title-display: "Aclonica", "Playfair Display", Georgia, serif;
+  --font-title-display: "Aclonica", Georgia, serif;
   --font-subtitle-script: "Cookie", Georgia, cursive;
-  --font-brand: "Aclonica", "Playfair Display", Georgia, serif;
-  --font-heading: "Playfair Display", Georgia, "Times New Roman", serif;
-  --font-ui: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-reading: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-brand: "Aclonica", Georgia, serif;
+  --font-ui: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-reading: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-heading: var(--font-ui);
 
-  /* Standardized Three-Font Hierarchy Tokens */
+  /* Standardized Institutional Role & Card Tokens */
   --font-college-heading: "Carter One", Georgia, serif;
-  --font-card-heading: "Manrope", sans-serif;
-  --font-card-body: "DM Sans", sans-serif;
-  --font-campussphere-heading: "Aclonica", "Playfair Display", Georgia, serif;
+  --font-card-heading: var(--font-ui);
+  --font-card-body: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-campussphere-heading: "Aclonica", Georgia, serif;
 
   --font-weight-regular: 400;
   --font-weight-medium: 500;
@@ -324,9 +324,11 @@ select {
 }
 
 /* ==========================================================================
-   Phase 7.3: Premium Institutional Typography System Rules
-   1. Sora (600/700/800): Institutional branding, headings, card titles, numerical emphasis
-   2. DM Sans (400/500/600): Navigation, controls, body content, forms, tables, reading
+   Phase 7.3: Standardized Four-Font Institutional Typography Rules
+   1. Aclonica   -> CampusSphere branding & display marks
+   2. Cookie     -> Institutional tagline only
+   3. Carter One -> Header college name only
+   4. DM Sans    -> Headings, navigation, controls, cards, forms, tables, body
    ========================================================================== */
 
 /* 1. CampusSphere Display Title (Aclonica) & Brand Marks */
@@ -350,7 +352,7 @@ select {
   font-weight: 600 !important;
 }
 
-/* 2. Main Page Headings - H1 (Sora 700) */
+/* 2. Main Page Headings - H1 (DM Sans 700) */
 h1,
 .home-hero h1,
 .courses-hero-banner h1,
@@ -363,7 +365,7 @@ h1,
   font-weight: 700;
 }
 
-/* 3. Section Headings - H2 (Sora 700) */
+/* 3. Section Headings - H2 (DM Sans 700) */
 h2,
 .home-section-heading h2,
 .about-block-header h2,
@@ -376,7 +378,7 @@ h2,
   font-weight: 700;
 }
 
-/* 4. Subheadings - H3 (Sora 600) */
+/* 4. Subheadings - H3 (DM Sans 600) */
 h3,
 .panel-head h3,
 .about-dev-copy h3,
@@ -424,7 +426,7 @@ button,
   font-weight: 600;
 }
 
-/* 7. Card Titles (Sora 600) */
+/* 7. Card Titles (DM Sans 600) */
 .card-title,
 .feature-card h3,
 .quick-access-title,
@@ -534,7 +536,7 @@ tbody td,
   font-weight: 400;
 }
 
-/* 15. Dashboard Metric Values (Playfair Display 700, Lining Tabular Numerals) */
+/* 15. Dashboard Metric Values (DM Sans 700, Lining Tabular Numerals) */
 .stat > b,
 .ai-metric-card h4,
 .metric-value,
@@ -3264,7 +3266,7 @@ animated-background,
   margin: 3px 0 4px;
   font-family: var(--cs-font-heading);
   font-size: 22px;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--cs-navy, #0A2540);
   letter-spacing: -0.02em;
 }
@@ -9385,7 +9387,7 @@ body.courses-page-body {
 }
 
 #publicHome .home-hero .hero-fc-title {
-  font-family: "Sora", "DM Sans", sans-serif;
+  font-family: var(--font-heading);
   font-size: 12.25px;
   font-weight: 700;
   color: #0B1F42;
@@ -15387,7 +15389,7 @@ cs-icon {
 
 /* ============================================================================
    ROUND 4D: ACADEMIC PROGRESSION, LIFECYCLE & STUDENT ADVANCEMENT PORTAL
-   Clean institutional light-mode styles preserving Sora + DM Sans tokens.
+   Clean institutional light-mode styles preserving DM Sans tokens.
    ============================================================================ */
 
 .cs-r4d-role-banner {
@@ -17570,9 +17572,9 @@ h5 .cs-icon,
 }
 
 /* ============================================================================
-   GLOBAL TYPOGRAPHY STANDARDIZATION & THREE-FONT HIERARCHY
+   GLOBAL TYPOGRAPHY STANDARDIZATION & FOUR-FONT HIERARCHY
    A. College Name in Shared Header  -> Carter One  (--font-college-heading)
-   B. All Card Body Headings         -> Manrope     (--font-card-heading)
+   B. All Card Body Headings         -> DM Sans     (--font-card-heading)
    C. All Card Body Text             -> DM Sans     (--font-card-body)
    Typography-only rules: zero changes to sizes, weights, colors, or layout.
    ============================================================================ */
@@ -17584,7 +17586,7 @@ h5 .cs-icon,
   font-weight: 400;
 }
 
-/* B. All Card Body Headings — Manrope */
+/* B. All Card Body Headings — DM Sans */
 .card-title,
 .feature-card h3,
 .quick-access-title,
@@ -17794,7 +17796,7 @@ h5 .cs-icon,
 }
 
 #publicHome #students-faculty-count .stats-section-heading h2 {
-  font-family: "Sora", "DM Sans", sans-serif;
+  font-family: var(--font-heading);
   font-size: clamp(24px, 3vw, 34px);
   font-weight: 700;
   letter-spacing: -0.025em;
@@ -17933,7 +17935,7 @@ h5 .cs-icon,
 }
 
 #publicHome #students-faculty-count .hero-stat-card .student-stat-number {
-  font-family: "Sora", "DM Sans", sans-serif;
+  font-family: var(--font-heading);
   font-size: clamp(22px, 2.2vw, 28px);
   font-weight: 700;
   line-height: 1.1;
@@ -18042,20 +18044,20 @@ h5 .cs-icon,
   }
 }
 
-/* Stage 1: Scoped Sora + DM Sans typography & HTML/CSS/SVG laptop mockup (#publicHome only) */
+/* Stage 1: Scoped four-font typography & HTML/CSS/SVG laptop mockup (#publicHome only) */
 #publicHome {
-  --font-heading: "Sora", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-title-display: "Aclonica", "Playfair Display", Georgia, serif;
-  --font-campussphere-heading: "Aclonica", "Playfair Display", Georgia, serif;
+  --font-heading: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-title-display: "Aclonica", Georgia, serif;
+  --font-campussphere-heading: "Aclonica", Georgia, serif;
   --font-college-heading: "Carter One", Georgia, serif;
-  --font-card-heading: "Sora", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-card-heading: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
   --font-subtitle-script: "Cookie", Georgia, cursive;
-  --font-ui: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-reading: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-card-body: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --cs-font-heading: "Sora", "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --cs-font-body: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  font-family: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-ui: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-reading: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --font-card-body: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  --cs-font-heading: var(--font-heading);
+  --cs-font-body: var(--font-reading);
+  font-family: var(--font-reading);
 }
 
 #publicHome .hero-title,
@@ -18321,7 +18323,7 @@ h5 .cs-icon,
 }
 
 #publicHome .home-hero .mock-page-title {
-  font-family: "Sora", "DM Sans", sans-serif;
+  font-family: var(--font-heading);
   font-size: 2.9cqw;
   font-weight: 700;
   color: #0B1F42;
@@ -18355,7 +18357,7 @@ h5 .cs-icon,
   border-radius: 50%;
   background: #102A56;
   color: #FFFFFF;
-  font-family: "Sora", "DM Sans", sans-serif;
+  font-family: var(--font-heading);
   font-size: 1.3cqw;
   font-weight: 700;
   display: inline-flex;
@@ -18397,7 +18399,7 @@ h5 .cs-icon,
 }
 
 #publicHome .home-hero .mock-kpi-val {
-  font-family: "Sora", "DM Sans", sans-serif;
+  font-family: var(--font-heading);
   font-size: 2.8cqw;
   font-weight: 700;
   color: #0B1F42;
@@ -18451,7 +18453,7 @@ h5 .cs-icon,
 }
 
 #publicHome .home-hero .mock-panel-title {
-  font-family: "Sora", "DM Sans", sans-serif;
+  font-family: var(--font-heading);
   font-size: 1.95cqw;
   font-weight: 700;
   color: #0B1F42;
@@ -18649,7 +18651,7 @@ h5 .cs-icon,
 /* Shared Section Headings */
 #publicHome #quick-access .home-section-heading h2,
 #publicHome #about-campussphere .home-section-heading h2 {
-  font-family: "Sora", "DM Sans", sans-serif;
+  font-family: var(--font-heading);
   font-size: clamp(26px, 3.2vw, 36px);
   font-weight: 700;
   letter-spacing: -0.025em;
@@ -18833,7 +18835,7 @@ h5 .cs-icon,
 
 #publicHome #quick-access .quick-access-title,
 #publicHome #about-campussphere .portal-card-title {
-  font-family: "Sora", "DM Sans", sans-serif;
+  font-family: var(--font-heading);
   font-size: 17px;
   font-weight: 700;
   letter-spacing: -0.015em;
@@ -19093,7 +19095,7 @@ h5 .cs-icon,
 }
 
 #publicHome #how-it-works .home-section-heading h2 {
-  font-family: "Sora", "DM Sans", sans-serif;
+  font-family: var(--font-heading);
   font-size: clamp(26px, 3.2vw, 36px);
   font-weight: 700;
   letter-spacing: -0.025em;
@@ -19221,7 +19223,7 @@ h5 .cs-icon,
 #publicHome .step-accent-green:hover { border-color: #86EFAC; }
 
 #publicHome .step-title {
-  font-family: "Sora", "DM Sans", sans-serif;
+  font-family: var(--font-heading);
   font-size: 17px;
   font-weight: 700;
   letter-spacing: -0.015em;
@@ -19262,7 +19264,7 @@ h5 .cs-icon,
 }
 
 #publicHome #public-footer .footer-brand strong {
-  font-family: "Sora", "DM Sans", sans-serif;
+  font-family: var(--font-heading);
   font-size: 14px;
   font-weight: 700;
   line-height: 1.35;

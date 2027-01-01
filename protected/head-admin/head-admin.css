@@ -581,10 +581,11 @@ code {
 
 .hap-page-title {
   margin: 0 0 6px;
-  font-family: "Aclonica", Georgia, serif;
-  font-weight: 400;
+  font-family: var(--hap-font-ui);
+  font-weight: 700;
   font-size: 25px;
   line-height: 1.2;
+  letter-spacing: -0.015em;
   color: var(--hap-navy);
 }
 

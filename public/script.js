@@ -533,7 +533,7 @@ function getStudentPresetAvatars(nameStr = "S") {
       <rect width="120" height="120" rx="60" fill="url(#g)" />
       <circle cx="60" cy="46" r="22" fill="#ffffff" opacity="0.92" />
       <path d="M 24 104 C 24 76, 38 68, 60 68 C 82 68, 96 76, 96 104 Z" fill="#ffffff" opacity="0.92" />
-      <text x="60" y="53" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="20" font-weight="800" fill="${accent}" text-anchor="middle">${initial}</text>
+      <text x="60" y="53" font-family="'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="20" font-weight="800" fill="${accent}" text-anchor="middle">${initial}</text>
     </svg>
   `)}`;
 
@@ -8153,7 +8153,7 @@ function printColorTimetablePDF(division) {
           color-adjust: exact !important;
         }
         body {
-          font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+          font-family: 'DM Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
           padding: 24px;
           margin: 0;
           color: #0A2540;

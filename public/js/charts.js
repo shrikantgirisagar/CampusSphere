@@ -76,8 +76,8 @@
       borderWidth: 1,
       cornerRadius: 10,
       padding: 12,
-      titleFont: { family: "Inter, sans-serif", size: 12, weight: "700" },
-      bodyFont: { family: "Inter, sans-serif", size: 12, weight: "500" },
+      titleFont: { family: "\"DM Sans\", sans-serif", size: 12, weight: "700" },
+      bodyFont: { family: "\"DM Sans\", sans-serif", size: 12, weight: "500" },
       displayColors: true,
       boxPadding: 5
     };
@@ -151,7 +151,7 @@
               border: { display: false },
               ticks: {
                 color: PALETTE.muted,
-                font: { family: "Inter, sans-serif", size: 11, weight: "500" },
+                font: { family: "\"DM Sans\", sans-serif", size: 11, weight: "500" },
                 callback: v => `${v}%`
               }
             },
@@ -160,7 +160,7 @@
               border: { display: false },
               ticks: {
                 color: PALETTE.text,
-                font: { family: "Inter, sans-serif", size: 11, weight: "600" }
+                font: { family: "\"DM Sans\", sans-serif", size: 11, weight: "600" }
               }
             }
           }
@@ -232,7 +232,7 @@
               border: { display: false },
               ticks: {
                 color: PALETTE.muted,
-                font: { family: "Inter, sans-serif", size: 11, weight: "500" },
+                font: { family: "\"DM Sans\", sans-serif", size: 11, weight: "500" },
                 callback: v => usesPct ? `${v}%` : v
               }
             },
@@ -241,7 +241,7 @@
               border: { display: false },
               ticks: {
                 color: PALETTE.text,
-                font: { family: "Inter, sans-serif", size: 11, weight: "600" }
+                font: { family: "\"DM Sans\", sans-serif", size: 11, weight: "600" }
               }
             }
           }
@@ -297,12 +297,12 @@
               beginAtZero: true,
               grid: { color: PALETTE.border },
               border: { display: false },
-              ticks: { precision: 0, color: PALETTE.muted, font: { family: "Inter, sans-serif", size: 11 } }
+              ticks: { precision: 0, color: PALETTE.muted, font: { family: "\"DM Sans\", sans-serif", size: 11 } }
             },
             x: {
               grid: { display: false },
               border: { display: false },
-              ticks: { color: PALETTE.text, font: { family: "Inter, sans-serif", size: 11, weight: "600" } }
+              ticks: { color: PALETTE.text, font: { family: "\"DM Sans\", sans-serif", size: 11, weight: "600" } }
             }
           }
         }
@@ -358,7 +358,7 @@
                 pointStyle: "circle",
                 boxWidth: 8,
                 color: PALETTE.text,
-                font: { family: "Inter, sans-serif", size: 11.5, weight: "600" }
+                font: { family: "\"DM Sans\", sans-serif", size: 11.5, weight: "600" }
               }
             },
             tooltip: getTooltipConfig()
@@ -368,12 +368,12 @@
               beginAtZero: true,
               grid: { color: PALETTE.border },
               border: { display: false },
-              ticks: { precision: 0, color: PALETTE.muted, font: { family: "Inter, sans-serif", size: 11 } }
+              ticks: { precision: 0, color: PALETTE.muted, font: { family: "\"DM Sans\", sans-serif", size: 11 } }
             },
             x: {
               grid: { display: false },
               border: { display: false },
-              ticks: { color: PALETTE.text, font: { family: "Inter, sans-serif", size: 11, weight: "600" } }
+              ticks: { color: PALETTE.text, font: { family: "\"DM Sans\", sans-serif", size: 11, weight: "600" } }
             }
           }
         }
@@ -424,12 +424,12 @@
               beginAtZero: true,
               grid: { color: PALETTE.border },
               border: { display: false },
-              ticks: { precision: 0, color: PALETTE.muted, font: { family: "Inter, sans-serif", size: 11 } }
+              ticks: { precision: 0, color: PALETTE.muted, font: { family: "\"DM Sans\", sans-serif", size: 11 } }
             },
             x: {
               grid: { display: false },
               border: { display: false },
-              ticks: { color: PALETTE.text, font: { family: "Inter, sans-serif", size: 11, weight: "600" } }
+              ticks: { color: PALETTE.text, font: { family: "\"DM Sans\", sans-serif", size: 11, weight: "600" } }
             }
           }
         }
@@ -483,7 +483,7 @@
                 pointStyle: "circle",
                 boxWidth: 8,
                 color: PALETTE.text,
-                font: { family: "Inter, sans-serif", size: 11.5, weight: "600" }
+                font: { family: "\"DM Sans\", sans-serif", size: 11.5, weight: "600" }
               }
             },
             tooltip: getTooltipConfig()
@@ -493,12 +493,12 @@
               beginAtZero: true,
               grid: { color: PALETTE.border },
               border: { display: false },
-              ticks: { precision: 0, color: PALETTE.muted, font: { family: "Inter, sans-serif", size: 11 } }
+              ticks: { precision: 0, color: PALETTE.muted, font: { family: "\"DM Sans\", sans-serif", size: 11 } }
             },
             x: {
               grid: { display: false },
               border: { display: false },
-              ticks: { color: PALETTE.text, font: { family: "Inter, sans-serif", size: 11, weight: "600" } }
+              ticks: { color: PALETTE.text, font: { family: "\"DM Sans\", sans-serif", size: 11, weight: "600" } }
             }
           }
         }
@@ -545,7 +545,7 @@
                 pointStyle: "circle",
                 padding: 14,
                 color: PALETTE.text,
-                font: { family: "Inter, sans-serif", size: 11.5, weight: "600" }
+                font: { family: "\"DM Sans\", sans-serif", size: 11.5, weight: "600" }
               }
             },
             tooltip: getTooltipConfig(c => `${c.label}: ${c.raw} student${c.raw === 1 ? "" : "s"}`)
