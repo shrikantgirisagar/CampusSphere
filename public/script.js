@@ -7874,6 +7874,39 @@ function initAssignmentsPage() {
         navigate("assignments");
       });
     }
+  } else if (currentUser && currentUser.role === "student") {
+    let activeAssignStatus = "all";
+    const statusTabs = document.querySelectorAll("[data-stu-assign-filter]");
+    const subjectSelect = $("stuAssignSubjectFilter");
+    const applyStudentAssignFilters = () => {
+      const subVal = subjectSelect ? subjectSelect.value : "all";
+      let visibleCount = 0;
+      document.querySelectorAll("#studentAssignmentList .assignment").forEach(card => {
+        const cardStatus = String(card.dataset.assignStatus || "pending").toLowerCase();
+        const cardSub = String(card.dataset.assignSubject || "");
+        const matchStatus = activeAssignStatus === "all" || cardStatus === activeAssignStatus;
+        const matchSub = subVal === "all" || cardSub === subVal;
+        const show = matchStatus && matchSub;
+        card.style.display = show ? "" : "none";
+        if (show) visibleCount++;
+      });
+      const emptyEl = $("stuAssignFilteredEmpty");
+      if (emptyEl) emptyEl.classList.toggle("hidden", visibleCount > 0);
+    };
+    statusTabs.forEach(tab => {
+      tab.addEventListener("click", () => {
+        activeAssignStatus = tab.dataset.stuAssignFilter || "all";
+        statusTabs.forEach(t => {
+          const isAct = t === tab;
+          t.classList.toggle("is-active", isAct);
+          t.setAttribute("aria-pressed", isAct ? "true" : "false");
+        });
+        applyStudentAssignFilters();
+      });
+    });
+    if (subjectSelect) {
+      subjectSelect.addEventListener("change", applyStudentAssignFilters);
+    }
   }
 }
 
@@ -9570,68 +9603,99 @@ const pages = {
       const labSubjects = allEnrolled.filter(s => s.name.toLowerCase().includes("lab") || s.id.toLowerCase().includes("lab"));
 
       const renderStudentSubjectTag = (s, isLab) => {
-        const bg = isLab ? "#e0f2fe" : "#eff6ff";
-        const color = isLab ? "#075985" : "#102a56";
-        const border = isLab ? "#bae6fd" : "#bfdbfe";
         const icon = isLab ? "flask-conical" : "book-open";
-        const creditsBadge = s.credits ? ` <span style="font-size:11px; opacity:0.85; font-weight:500;">(${escapeHtml(s.credits)} cr)</span>` : "";
-        return `<span class="subject-tag ${isLab ? 'lab-tag' : 'theory-tag'}" style="background:${bg}; color:${color}; padding:6px 14px; border-radius:10px; font-size:13px; font-weight:600; border:1px solid ${border};">${renderIcon(icon, 16)} ${escapeHtml(s.name)}${creditsBadge}</span>`;
+        const creditsBadge = s.credits ? ` <span class="stu-subchip-credits">${escapeHtml(s.credits)} cr</span>` : "";
+        return `<span class="stu-curriculum-chip ${isLab ? 'is-lab' : 'is-theory'}"><span class="stu-chip-ico" aria-hidden="true">${renderIcon(icon, 15)}</span><span>${escapeHtml(s.name)}</span>${creditsBadge}</span>`;
       };
 
       const theorySubjectsMarkup = theorySubjects.length
-        ? `<div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:4px;">` +
-        theorySubjects.map(s => renderStudentSubjectTag(s, false)).join("") +
-        `</div>`
-        : `<b style="color: #64748b; font-size: 14px; display: block;">${isConfigured ? "No theory subjects listed for this semester" : "Please select your semester in Edit Profile to view enrolled subjects"}</b>`;
+        ? `<div class="stu-curriculum-chips">${theorySubjects.map(s => renderStudentSubjectTag(s, false)).join("")}</div>`
+        : `<p class="stu-muted-note">${isConfigured ? "No theory subjects listed for this semester." : "Complete academic setup to view enrolled subjects."}</p>`;
 
       const labSubjectsMarkup = labSubjects.length
-        ? `<div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:4px;">` +
-        labSubjects.map(s => renderStudentSubjectTag(s, true)).join("") +
-        `</div>`
-        : `<b style="color: #64748b; font-size: 14px; display: block;">${isConfigured ? "No practical lab subjects for this semester" : "Please select your semester in Edit Profile to view enrolled labs"}</b>`;
+        ? `<div class="stu-curriculum-chips">${labSubjects.map(s => renderStudentSubjectTag(s, true)).join("")}</div>`
+        : `<p class="stu-muted-note">${isConfigured ? "No practical lab subjects for this semester." : "Complete academic setup to view enrolled labs."}</p>`;
+
+      const pState = String(currentUser.placementState || "aligned");
+      const placementVerifiedBadge = pState === "student_modified_pending_review"
+        ? "Pending Admin Review"
+        : (pState === "legacy_verification_required" ? "Verification Pending" : "Institution Verified");
 
       return `<section class="panel profile stu-profile-panel">
         ${archiveBanner}
         ${getStudentPlacementPendingBannerMarkup(currentUser)}
         ${setupBanner}
-        <div class="profile-head stu-profile-head">
-          <div class="profile-avatar-container">
-            <img src="${escapeHtml(getProfilePicUrl(currentUser))}" alt="${escapeHtml(currentUser.name)}" class="profile-picture-img">
+        <div class="stu-prof-banner">
+          <div class="stu-prof-identity">
+            <div class="profile-avatar-container stu-prof-avatar">
+              <img src="${escapeHtml(getProfilePicUrl(currentUser))}" alt="${escapeHtml(currentUser.name)}" class="profile-picture-img">
+            </div>
+            <div class="stu-prof-title-block">
+              <div class="stu-prof-name-row">
+                <h2>${escapeHtml(currentUser.name)}</h2>
+                <span class="stu-role-pill">${renderIcon("graduation-cap", 15)} Student</span>
+              </div>
+              <p class="stu-prof-sub">${escapeHtml(subtitleText)}</p>
+              <div class="stu-prof-badges">
+                <span class="stu-meta-pill">${renderIcon("shield-check", 14)} ${escapeHtml(placementVerifiedBadge)}</span>
+                <span class="stu-meta-pill">${renderIcon("calendar", 14)} Cohort ${escapeHtml(currentUser.admissionYear || "Not recorded")}</span>
+              </div>
+            </div>
           </div>
-          <div class="profile-main-info">
-            <h2>${escapeHtml(currentUser.name)} <span class="role-badge-chip">${renderIcon("graduation-cap", 18)} Student</span></h2>
-            <p>${escapeHtml(subtitleText)}</p>
-          </div>
-          ${isGraduatedArchive ? `<span class="status warn" style="padding:6px 12px;">Read-Only Archive</span>` : `<div class="stu-profile-actions">
-            <button id="openStudentCredentialsBtn" class="primary-btn profile-edit-btn" type="button" style="width: auto !important; margin: 0; padding: 10px 18px;">
-              <span>${renderIcon("pen-square", 18)} Edit Details</span>
+          ${isGraduatedArchive ? `<span class="status warn" style="padding:8px 14px;">Read-Only Alumni Archive</span>` : `<div class="stu-profile-actions">
+            <button id="openStudentCredentialsBtn" class="stu-btn-primary profile-edit-btn" type="button">
+              ${renderIcon("pen-square", 16)}<span>Edit Account Details</span>
             </button>
-            <button id="openEditProfileBtn" class="secondary-btn profile-edit-btn" type="button" style="width: auto !important; margin: 0; padding: 10px 16px;">
-              <span>${renderIcon("settings", 18)} Academic Setup</span>
+            <button id="openEditProfileBtn" class="stu-btn-secondary profile-edit-btn" type="button">
+              ${renderIcon("settings", 16)}<span>Academic Setup</span>
             </button>
           </div>`}
         </div>
         ${statusMarkup}
-        <div class="profile-subhead">
-          <h3>Personal &amp; Academic Information</h3>
+
+        <div class="stu-prof-sections">
+          <div class="stu-prof-section-card">
+            <div class="stu-prof-section-head">
+              <div>
+                <h3>Personal &amp; Account Details</h3>
+                <p>Editable via Edit Account Details</p>
+              </div>
+              <span class="stu-section-tag is-editable">${renderIcon("pen-square", 13)} Editable</span>
+            </div>
+            <div class="stu-prof-kv-grid">
+              <div class="stu-prof-kv"><small>Full Name</small><b>${escapeHtml(currentUser.name)}</b></div>
+              <div class="stu-prof-kv"><small>Username</small><b>${escapeHtml(currentUser.username)}</b></div>
+              <div class="stu-prof-kv"><small>Email Address</small><b>${escapeHtml(email)}</b></div>
+              <div class="stu-prof-kv"><small>Account Role</small><b>Student</b></div>
+            </div>
+          </div>
+
+          <div class="stu-prof-section-card is-verified-card">
+            <div class="stu-prof-section-head">
+              <div>
+                <h3>Verified Institutional Placement</h3>
+                <p>Official placement managed by Administration</p>
+              </div>
+              <span class="stu-section-tag is-locked">${renderIcon("lock", 13)} Read-Only</span>
+            </div>
+            <div class="stu-prof-kv-grid cols-3">
+              <div class="stu-prof-kv"><small>Course</small><b>${escapeHtml(course)}</b></div>
+              <div class="stu-prof-kv"><small>Course Year</small><b>${escapeHtml(year)}</b></div>
+              <div class="stu-prof-kv"><small>Semester</small><b>${escapeHtml(sem)}</b></div>
+              <div class="stu-prof-kv"><small>Division</small><b>${escapeHtml(div)}</b></div>
+              <div class="stu-prof-kv"><small>Admission Cohort</small><b>${escapeHtml(currentUser.admissionYear || "Not recorded")}</b></div>
+              <div class="stu-prof-kv"><small>Academic Year</small><b>${escapeHtml(window.activeInstitutionalAcademicYear || "Not configured")}</b></div>
+            </div>
+          </div>
         </div>
-        <div class="info-grid profile-info-grid stu-profile-info-grid">
-          <div><small>Full Name</small><b>${escapeHtml(currentUser.name)}</b></div>
-          <div><small>Username</small><b>${escapeHtml(currentUser.username)}</b></div>
-          <div><small>Division</small><b>${escapeHtml(div)}</b></div>
-          <div><small>Semester</small><b>${escapeHtml(sem)}</b></div>
-          <div><small>Course Year</small><b>${escapeHtml(year)}</b></div>
-          <div><small>Admission Year</small><b>${escapeHtml(currentUser.admissionYear || "Not recorded")}</b></div>
-          <div><small>Operational Academic Year</small><b>${escapeHtml(window.activeInstitutionalAcademicYear || "Not configured")}</b></div>
-          <div><small>Course</small><b>${escapeHtml(course)}</b></div>
-          <div><small>Email Address</small><b>${escapeHtml(email)}</b></div>
-          <div><small>Account Role</small><b>Student</b></div>
-          <div style="grid-column: 1 / -1; background: #f8fafc; padding: 16px 20px; border-radius: 14px; border: 1px solid #e2e8f0; margin-top: 8px;">
-            <small style="color: #2563EB; font-weight: 700; text-transform: uppercase; font-size: 11px; display: block; margin-bottom: 8px; letter-spacing: 0.5px;">${renderIcon("book-open", 18)} Enrolled Semester Subjects (${escapeHtml(sem)})</small>
+
+        <div class="stu-prof-curriculum">
+          <div class="stu-prof-curriculum-box is-theory">
+            <div class="stu-prof-box-title">${renderIcon("book-open", 16)}<span>Enrolled Theory Subjects (${escapeHtml(sem)})</span></div>
             ${theorySubjectsMarkup}
           </div>
-          <div style="grid-column: 1 / -1; background: #f0f9ff; padding: 16px 20px; border-radius: 14px; border: 1px solid #bae6fd; margin-top: 8px;">
-            <small style="color: #0284c7; font-weight: 700; text-transform: uppercase; font-size: 11px; display: block; margin-bottom: 8px; letter-spacing: 0.5px;">${renderIcon("test-tube-2", 18)} Enrolled Semester Labs (${escapeHtml(sem)})</small>
+          <div class="stu-prof-curriculum-box is-lab">
+            <div class="stu-prof-box-title">${renderIcon("test-tube-2", 16)}<span>Enrolled Practical Labs (${escapeHtml(sem)})</span></div>
             ${labSubjectsMarkup}
           </div>
         </div>
@@ -10576,40 +10640,161 @@ const pages = {
       `;
     }).join("");
 
+    const attCardsMeta = ids.map(id => {
+      const s = subjectById(id);
+      const stats = getSubjectClassesSummary(currentUser.username, id);
+      const isLegacyPctOnly = stats.hasData && !stats.hasSessionCount;
+      return { s, stats, isLegacyPctOnly };
+    });
+    const attActiveRows = attCardsMeta.filter(r => r.stats.hasData);
+    const aggAttPct = attActiveRows.length
+      ? Math.round(attActiveRows.reduce((sum, r) => sum + r.stats.overallPct, 0) / attActiveRows.length)
+      : null;
+    const totalConductedCount = attActiveRows.reduce((sum, r) => sum + (typeof r.stats.classesTaken === "number" ? r.stats.classesTaken : 0), 0);
+    const totalAttendedCount = attActiveRows.reduce((sum, r) => sum + (typeof r.stats.classesAttended === "number" ? r.stats.classesAttended : 0), 0);
+    const eligibleCount = attActiveRows.filter(r => r.stats.overallPct >= 75).length;
+    const shortageCount = attActiveRows.filter(r => r.stats.overallPct >= 65 && r.stats.overallPct < 75).length;
+    const criticalCount = attActiveRows.filter(r => r.stats.overallPct < 65).length;
+    const notCommencedCount = attCardsMeta.length - attActiveRows.length;
+    const attentionCount = shortageCount + criticalCount;
+    const aggTone = aggAttPct === null ? "is-neutral" : (aggAttPct >= 75 ? "is-good" : (aggAttPct >= 65 ? "is-warn" : "is-critical"));
+    const aggLabel = aggAttPct === null ? "Not Commenced" : (aggAttPct >= 75 ? "Eligible" : (aggAttPct >= 65 ? "Shortage" : "Critical"));
+
+    const subjectAttendanceMarkup = attCardsMeta.map(({ s, stats, isLegacyPctOnly }) => {
+      let statusBadge = "";
+      let marginText = "";
+      let pctBadge = "";
+      let cardTone = "is-neutral";
+
+      if (!stats.hasData) {
+        pctBadge = `<span class="stu-att-pill is-neutral">--</span>`;
+        statusBadge = `<span class="attendance-status-chip status-neutral">Not Commenced</span>`;
+        marginText = `<span class="stu-muted-cell">Classes have not begun</span>`;
+      } else if (isLegacyPctOnly) {
+        cardTone = stats.overallPct >= 75 ? "is-good" : (stats.overallPct >= 65 ? "is-warn" : "is-critical");
+        const legChip = stats.overallPct >= 75 ? "status-eligible" : (stats.overallPct >= 65 ? "status-warning" : "status-critical");
+        const legLabel = stats.overallPct >= 75 ? "✓ Eligible" : (stats.overallPct >= 65 ? "⚠ Shortage" : "✕ Critical");
+        pctBadge = `<div class="att-circle-badge ${stats.overallPct >= 75 ? 'good' : (stats.overallPct >= 65 ? 'shortage' : 'warn')}">${stats.overallPct}%</div>`;
+        statusBadge = `<span class="attendance-status-chip ${legChip}">${legLabel}</span>`;
+        marginText = `<span class="stu-muted-cell">Session count unavailable</span>`;
+      } else if (stats.overallPct >= 75) {
+        cardTone = "is-good";
+        pctBadge = `<div class="att-circle-badge good">${stats.overallPct}%</div>`;
+        statusBadge = `<span class="attendance-status-chip status-eligible">✓ Eligible</span>`;
+        marginText = `<span class="stu-margin-pos">+${stats.canMiss} ${stats.canMiss === 1 ? 'class' : 'classes'} buffer</span>`;
+      } else if (stats.overallPct >= 65) {
+        cardTone = "is-warn";
+        pctBadge = `<div class="att-circle-badge shortage">${stats.overallPct}%</div>`;
+        statusBadge = `<span class="attendance-status-chip status-warning">⚠ Shortage</span>`;
+        marginText = `<span class="stu-margin-warn">Needs ${stats.neededFor75} ${stats.neededFor75 === 1 ? 'class' : 'classes'} for 75%</span>`;
+      } else {
+        cardTone = "is-critical";
+        pctBadge = `<div class="att-circle-badge warn">${stats.overallPct}%</div>`;
+        statusBadge = `<span class="attendance-status-chip status-critical">✕ Critical</span>`;
+        marginText = `<span class="stu-margin-crit">Needs ${stats.neededFor75} ${stats.neededFor75 === 1 ? 'class' : 'classes'} for 75%</span>`;
+      }
+
+      const conductedCell = stats.hasData && stats.classesTaken !== null ? stats.classesTaken : '--';
+      const attendedCell = stats.hasData && stats.classesAttended !== null ? stats.classesAttended : '--';
+
+      return {
+        rowHtml: `
+          <tr>
+            <td>
+              <div class="stu-subj-cell">
+                <strong>${s.icon ? renderIcon(s.icon, 16) + ' ' : ''}${escapeHtml(s.name)}</strong>
+                <small>${escapeHtml(s.short)} • ${escapeHtml(s.credits || 3)} Credits</small>
+              </div>
+            </td>
+            <td class="stu-num-cell">${conductedCell}</td>
+            <td class="stu-num-cell">${attendedCell}</td>
+            <td class="stu-center-cell">${pctBadge}</td>
+            <td class="stu-center-cell">${statusBadge}</td>
+            <td class="stu-center-cell">${marginText}</td>
+          </tr>
+        `,
+        mobileHtml: `
+          <article class="stu-mobile-stat-card ${cardTone}">
+            <div class="stu-mobile-card-top">
+              <div>
+                <strong>${escapeHtml(s.name)}</strong>
+                <small>${escapeHtml(s.short)} • ${escapeHtml(s.credits || 3)} Credits</small>
+              </div>
+              ${pctBadge}
+            </div>
+            <div class="stu-mobile-card-row">
+              <span>Conducted / Attended: <b>${attendedCell} / ${conductedCell}</b></span>
+              ${statusBadge}
+            </div>
+            <div class="stu-mobile-card-foot">${marginText}</div>
+          </article>
+        `
+      };
+    });
+
     return `
       ${getStudentPlacementPendingBannerMarkup(currentUser)}
+      <div class="stu-summary-strip cols-4">
+        <div class="stu-summary-tile">
+          <div class="stu-summary-top">
+            <span class="stu-summary-icon is-blue">${renderIcon("bar-chart-3", 18)}</span>
+            <span class="stu-kpi-status ${escapeAttr(aggTone)}">${escapeHtml(aggLabel)}</span>
+          </div>
+          <div class="stu-summary-val">${aggAttPct !== null ? `${aggAttPct}%` : '--'}</div>
+          <div class="stu-summary-lbl">Aggregate Attendance</div>
+          <small class="stu-summary-sub">${aggAttPct !== null ? '75% eligibility benchmark' : 'Classes have not begun'}</small>
+        </div>
+        <div class="stu-summary-tile">
+          <div class="stu-summary-top">
+            <span class="stu-summary-icon is-emerald">${renderIcon("check-circle-2", 18)}</span>
+            <span class="stu-kpi-status is-neutral">${attActiveRows.length} Active</span>
+          </div>
+          <div class="stu-summary-val">${totalConductedCount > 0 ? `${totalAttendedCount}/${totalConductedCount}` : '--'}</div>
+          <div class="stu-summary-lbl">Classes Attended</div>
+          <small class="stu-summary-sub">${totalConductedCount > 0 ? 'Attended vs conducted' : 'No sessions logged yet'}</small>
+        </div>
+        <div class="stu-summary-tile">
+          <div class="stu-summary-top">
+            <span class="stu-summary-icon is-emerald">${renderIcon("award", 18)}</span>
+            <span class="stu-kpi-status is-good">&gt;= 75%</span>
+          </div>
+          <div class="stu-summary-val">${eligibleCount}</div>
+          <div class="stu-summary-lbl">Eligible Subjects</div>
+          <small class="stu-summary-sub">Of ${attCardsMeta.length} semester subjects</small>
+        </div>
+        <div class="stu-summary-tile">
+          <div class="stu-summary-top">
+            <span class="stu-summary-icon ${attentionCount > 0 ? 'is-amber' : 'is-neutral'}">${renderIcon("alert-triangle", 18)}</span>
+            <span class="stu-kpi-status ${attentionCount > 0 ? 'is-warn' : 'is-neutral'}">${attentionCount > 0 ? 'Below 75%' : 'On Track'}</span>
+          </div>
+          <div class="stu-summary-val">${attentionCount}</div>
+          <div class="stu-summary-lbl">Needs Attention</div>
+          <small class="stu-summary-sub">${notCommencedCount} Not Commenced</small>
+        </div>
+      </div>
+
       <section class="panel stu-page-panel">
         <div class="panel-head stu-page-header">
           <div>
-            <h3>Subject Attendance Summary</h3>
-            <small class="stu-page-subtitle">Course-wise attendance tracking &amp; 75% mandatory eligibility criteria • ${escapeHtml(stuPlacement.semester || "1st Semester")}</small>
+            <h3>Subject-Wise Attendance</h3>
+            <small class="stu-page-subtitle">Minimum 75% aggregate attendance is mandatory for university examination eligibility • ${escapeHtml(stuPlacement.semester || "1st Semester")}</small>
           </div>
           <div class="stu-header-actions">
             <button type="button" class="ai-analysis-btn ai-analysis-btn-sm" data-action="open-ai-analysis" data-username="${encodeURIComponent(currentUser.username)}" data-analysis-type="attendance">
-              <span>${renderIcon("bar-chart-3", 18)} AI Attendance Analysis</span>
+              ${renderIcon("bar-chart-3", 17)}<span>AI Attendance Analysis</span>
             </button>
           </div>
         </div>
 
-        <div class="attendance-criteria-card stu-info-callout">
-          <div>
-            <h4 class="stu-callout-title">
-              <span>${renderIcon("shield-alert", 17)}</span> Institutional Eligibility Standard: Minimum 75% Attendance
-            </h4>
-            <p class="stu-callout-desc">
-              Continuous tracking per subject. Minimum 75% aggregate attendance is required for university examination hall ticket eligibility.
-            </p>
-          </div>
-          <div class="stu-att-legend">
-            <span class="attendance-status-chip status-eligible">✓ &gt;= 75% Eligible</span>
-            <span class="attendance-status-chip status-warning">⚠ 65–74% Shortage</span>
-            <span class="attendance-status-chip status-critical">✕ &lt; 65% Critical</span>
-            <span class="attendance-status-chip status-neutral">-- Not Commenced</span>
-          </div>
+        <div class="stu-legend-bar">
+          <span class="attendance-status-chip status-eligible">✓ &gt;= 75% Eligible</span>
+          <span class="attendance-status-chip status-warning">⚠ 65–74% Shortage</span>
+          <span class="attendance-status-chip status-critical">✕ &lt; 65% Critical</span>
+          <span class="attendance-status-chip status-neutral">-- Not Commenced</span>
         </div>
 
-        <div class="table-wrap">
-          <table>
+        <div class="table-wrap stu-desktop-table-wrap">
+          <table class="stu-data-table">
             <thead>
               <tr>
                 <th>Subject Name &amp; Code</th>
@@ -10621,72 +10806,27 @@ const pages = {
               </tr>
             </thead>
             <tbody>
-              ${ids.map(id => {
-                const s = subjectById(id);
-                const stats = getSubjectClassesSummary(currentUser.username, id);
-                const isLegacyPctOnly = stats.hasData && !stats.hasSessionCount;
-
-                let statusBadge = "";
-                let marginText = "";
-                let pctBadge = "";
-
-                if (!stats.hasData) {
-                  pctBadge = `<span class="chip-sm" style="background:#f1f5f9; color:#64748b; font-weight:700;">--</span>`;
-                  statusBadge = `<span class="attendance-status-chip status-neutral">Not Commenced</span>`;
-                  marginText = `<span style="color:#64748b; font-size:12px;">Classes have not begun</span>`;
-                } else if (isLegacyPctOnly) {
-                  const legTone = stats.overallPct >= 75 ? "good" : (stats.overallPct >= 65 ? "warn" : "bad");
-                  const legChip = stats.overallPct >= 75 ? "status-eligible" : (stats.overallPct >= 65 ? "status-warning" : "status-critical");
-                  const legLabel = stats.overallPct >= 75 ? "✓ Eligible" : (stats.overallPct >= 65 ? "⚠ Shortage" : "✕ Critical");
-                  pctBadge = `<div class="att-circle-badge ${legTone}">${stats.overallPct}%</div>`;
-                  statusBadge = `<span class="attendance-status-chip ${legChip}">${legLabel}</span>`;
-                  marginText = `<span style="color:#64748b; font-size:12px;">Session count unavailable</span>`;
-                } else if (stats.overallPct >= 75) {
-                  pctBadge = `<div class="att-circle-badge good">${stats.overallPct}%</div>`;
-                  statusBadge = `<span class="attendance-status-chip status-eligible">✓ Eligible</span>`;
-                  marginText = `<span style="color:#15803d; font-size:12px; font-weight:600;">+${stats.canMiss} ${stats.canMiss === 1 ? 'class' : 'classes'} buffer</span>`;
-                } else if (stats.overallPct >= 65) {
-                  pctBadge = `<div class="att-circle-badge warn">${stats.overallPct}%</div>`;
-                  statusBadge = `<span class="attendance-status-chip status-warning">⚠ Shortage</span>`;
-                  marginText = `<span style="color:#b45309; font-size:12px; font-weight:600;">Needs ${stats.neededFor75} ${stats.neededFor75 === 1 ? 'class' : 'classes'} for 75%</span>`;
-                } else {
-                  pctBadge = `<div class="att-circle-badge warn" style="background:#fee2e2; color:#b91c1c; border-color:#fecaca;">${stats.overallPct}%</div>`;
-                  statusBadge = `<span class="attendance-status-chip status-critical">✕ Critical</span>`;
-                  marginText = `<span style="color:#b91c1c; font-size:12px; font-weight:600;">Needs ${stats.neededFor75} ${stats.neededFor75 === 1 ? 'class' : 'classes'} for 75%</span>`;
-                }
-
-                return `
-                  <tr>
-                    <td>
-                      <div style="display:flex; flex-direction:column; gap:2px;">
-                        <strong style="color:#0A2540; font-size:13.5px;">${s.icon ? renderIcon(s.icon, 16) + ' ' : ''}${escapeHtml(s.name)}</strong>
-                        <small style="color:#64748b; font-size:11.5px;">${escapeHtml(s.short)} • ${escapeHtml(s.credits || 3)} Credits</small>
-                      </div>
-                    </td>
-                    <td style="text-align:center; font-weight:700; color:#334155; font-size:14px;">${stats.classesTaken !== null ? stats.classesTaken : '<span style="color:#64748b; font-size:12px; font-weight:600;">--</span>'}</td>
-                    <td style="text-align:center; font-weight:700; color:#334155; font-size:14px;">${stats.classesAttended !== null ? stats.classesAttended : '<span style="color:#64748b; font-size:12px; font-weight:600;">--</span>'}</td>
-                    <td style="text-align:center; vertical-align:middle;">${pctBadge}</td>
-                    <td style="text-align:center; vertical-align:middle;">${statusBadge}</td>
-                    <td style="text-align:center; vertical-align:middle;">${marginText}</td>
-                  </tr>
-                `;
-              }).join("")}
+              ${subjectAttendanceMarkup.map(r => r.rowHtml).join("")}
             </tbody>
           </table>
+        </div>
+
+        <div class="stu-att-mobile-cards">
+          ${subjectAttendanceMarkup.map(r => r.mobileHtml).join("")}
         </div>
       </section>
 
       <section class="panel stu-page-panel" style="margin-top:20px;">
-        <div class="panel-head">
+        <div class="panel-head stu-page-header">
           <div>
-            <h3>My Daily Attendance Log</h3>
-            <span class="panel-subtitle">Tap any date row to inspect subject-wise lecture records</span>
+            <h3>Daily Lecture Log</h3>
+            <small class="stu-page-subtitle">Select any date row to view individual theory and lab attendance</small>
           </div>
           <span class="badge">${sortedDateKeys.length} ${sortedDateKeys.length === 1 ? "Date" : "Dates"}</span>
         </div>
         ${myLogRows ? `
           <div class="table-wrap">
-            <table>
+            <table class="stu-data-table">
               <thead>
                 <tr>
                   <th>Date</th>
@@ -10700,7 +10840,7 @@ const pages = {
             </table>
           </div>
         ` : `
-          <div class="empty-state">No daily attendance records logged yet.</div>
+          <div class="empty-state">No daily attendance sessions recorded yet for ${escapeHtml(stuPlacement.semester || "this semester")}.</div>
         `}
       </section>
     `;
@@ -10909,91 +11049,161 @@ const pages = {
     const studentSubjects = getSubjectsForStudent(currentUser);
     const stuPlacement = getEffectiveStudentDisplayPlacement(currentUser);
 
-    const studentRows = studentSubjects.map((s, idx) => {
+    const marksEntries = studentSubjects.map((s, idx) => {
       const m = record.marks[s.id];
       const cie = computeCieMarkSummary(m, s.id);
+      return { s, idx, cie };
+    });
+
+    const postedEntries = marksEntries.filter(e => e.cie.hasMarks);
+    const postedCount = postedEntries.length;
+    const awaitingCount = Math.max(0, studentSubjects.length - postedCount);
+    const pctEntries = postedEntries.filter(e => typeof e.cie.pct === "number");
+    const avgMarksPct = pctEntries.length
+      ? Math.round(pctEntries.reduce((sum, e) => sum + e.cie.pct, 0) / pctEntries.length)
+      : null;
+
+    const studentMarkViews = marksEntries.map(({ s, idx, cie }) => {
       const { i1Val, i2Val, assignVal, m1Max, m2Max, assignMax, totMax, hasMarks, total: tot, pct } = cie;
 
-      const i1Text = i1Val !== null ? `${i1Val} / ${m1Max}` : `<span class="marks-pending">Not posted</span>`;
-      const i2Text = i2Val !== null ? `${i2Val} / ${m2Max}` : `<span class="marks-pending">Not posted</span>`;
-      const assignText = assignVal !== null ? `${assignVal} / ${assignMax}` : `<span class="marks-pending">Not posted</span>`;
+      const renderCompCell = (val, max) => {
+        if (val === null || val === undefined) {
+          return `<span class="stu-mark-chip is-unposted">Not Posted</span>`;
+        }
+        return `<span class="stu-mark-chip is-posted"><b>${val}</b> / ${max}</span>`;
+      };
 
-      let totalMarkup = `<span class="chip-sm" style="background:#f1f5f9; color:#94a3b8;">Pending Evaluation</span>`;
-      let tierBadge = `<span class="badge" style="background:#f8fafc; color:#64748b; border:1px solid #e2e8f0;">Awaiting Marks</span>`;
+      const i1Cell = renderCompCell(i1Val, m1Max);
+      const i2Cell = renderCompCell(i2Val, m2Max);
+      const assignCell = renderCompCell(assignVal, assignMax);
+
+      let totalCell = `<span class="stu-total-pill is-unposted">--</span>`;
+      let statusCell = `<span class="stu-eval-pill is-unposted">Awaiting Marks</span>`;
 
       if (hasMarks) {
-        totalMarkup = `<strong style="font-size:14px; color:#0A2540;">${tot}</strong> <span style="color:#64748b; font-size:12px;">/ ${totMax}</span>`;
-
+        totalCell = `<span class="stu-total-pill is-posted"><b>${tot}</b> / ${totMax}</span>`;
         if (pct >= 85) {
-          tierBadge = `<span class="marks-tier-badge tier-excellent">Outstanding (${pct}%)</span>`;
+          statusCell = `<span class="marks-tier-badge tier-excellent">Posted • ${pct}%</span>`;
         } else if (pct >= 70) {
-          tierBadge = `<span class="marks-tier-badge tier-good">Good (${pct}%)</span>`;
+          statusCell = `<span class="marks-tier-badge tier-good">Posted • ${pct}%</span>`;
         } else if (pct >= 50) {
-          tierBadge = `<span class="marks-tier-badge tier-satisfactory">Satisfactory (${pct}%)</span>`;
+          statusCell = `<span class="marks-tier-badge tier-satisfactory">Posted • ${pct}%</span>`;
         } else {
-          tierBadge = `<span class="marks-tier-badge tier-warning">Needs Focus (${pct}%)</span>`;
+          statusCell = `<span class="marks-tier-badge tier-warning">Posted • ${pct}%</span>`;
         }
       }
 
-      return `
-        <tr>
-          <td style="color:#64748b; font-weight:600;">${idx + 1}</td>
-          <td>
-            <div style="display:flex; flex-direction:column; gap:2px;">
-              <strong class="student-name" style="font-size:13.5px; color:#0A2540;">${escapeHtml(s.name)}</strong>
-              <small style="color:#64748b; font-size:11.5px;">${escapeHtml(s.short)} • ${escapeHtml(s.credits || 3)} Credits</small>
+      return {
+        rowHtml: `
+          <tr>
+            <td style="color:#64748b; font-weight:600;">${idx + 1}</td>
+            <td>
+              <div class="stu-subj-cell">
+                <strong>${escapeHtml(s.name)}</strong>
+                <small>${escapeHtml(s.short)} • ${escapeHtml(s.credits || 3)} Credits</small>
+              </div>
+            </td>
+            <td class="stu-center-cell">${i1Cell}</td>
+            <td class="stu-center-cell">${i2Cell}</td>
+            <td class="stu-center-cell">${assignCell}</td>
+            <td class="stu-center-cell">${totalCell}</td>
+            <td class="stu-center-cell">${statusCell}</td>
+          </tr>
+        `,
+        mobileHtml: `
+          <article class="stu-mobile-stat-card ${hasMarks ? 'is-info' : 'is-neutral'}">
+            <div class="stu-mobile-card-top">
+              <div>
+                <strong>${escapeHtml(s.name)}</strong>
+                <small>${escapeHtml(s.short)} • ${escapeHtml(s.credits || 3)} Credits</small>
+              </div>
+              ${totalCell}
             </div>
-          </td>
-          <td><span class="chip-sm">${i1Text}</span></td>
-          <td><span class="chip-sm">${i2Text}</span></td>
-          <td><span class="chip-sm">${assignText}</span></td>
-          <td><span class="badge-p" style="font-size:13px; padding:4px 10px;">${totalMarkup}</span></td>
-          <td>${tierBadge}</td>
-        </tr>
-      `;
-    }).join("");
+            <div class="stu-mobile-comp-grid">
+              <div><small>1st Internal (/${m1Max})</small><div>${i1Cell}</div></div>
+              <div><small>2nd Internal (/${m2Max})</small><div>${i2Cell}</div></div>
+              <div><small>Assignment (/${assignMax})</small><div>${assignCell}</div></div>
+            </div>
+            <div class="stu-mobile-card-foot">${statusCell}</div>
+          </article>
+        `
+      };
+    });
 
     return `
       ${getStudentPlacementPendingBannerMarkup(currentUser)}
+      <div class="stu-summary-strip cols-3">
+        <div class="stu-summary-tile">
+          <div class="stu-summary-top">
+            <span class="stu-summary-icon is-blue">${renderIcon("trending-up", 18)}</span>
+            <span class="stu-kpi-status ${postedCount > 0 ? 'is-info' : 'is-neutral'}">${postedCount > 0 ? 'Marks Posted' : 'Awaiting Marks'}</span>
+          </div>
+          <div class="stu-summary-val">${avgMarksPct !== null ? `${avgMarksPct}%` : '--'}</div>
+          <div class="stu-summary-lbl">Average Internal Score</div>
+          <small class="stu-summary-sub">${postedCount > 0 ? 'Across posted subjects' : 'Not Posted yet'}</small>
+        </div>
+        <div class="stu-summary-tile">
+          <div class="stu-summary-top">
+            <span class="stu-summary-icon is-emerald">${renderIcon("check-circle-2", 18)}</span>
+            <span class="stu-kpi-status is-neutral">${studentSubjects.length} Total</span>
+          </div>
+          <div class="stu-summary-val">${postedCount} / ${studentSubjects.length}</div>
+          <div class="stu-summary-lbl">Subjects Posted</div>
+          <small class="stu-summary-sub">Verified by subject faculty</small>
+        </div>
+        <div class="stu-summary-tile">
+          <div class="stu-summary-top">
+            <span class="stu-summary-icon is-amber">${renderIcon("hourglass", 18)}</span>
+            <span class="stu-kpi-status is-neutral">Pending Faculty</span>
+          </div>
+          <div class="stu-summary-val">${awaitingCount}</div>
+          <div class="stu-summary-lbl">Awaiting Marks</div>
+          <small class="stu-summary-sub">${awaitingCount > 0 ? 'Shows -- / Not Posted' : 'All subjects posted'}</small>
+        </div>
+      </div>
+
       <section class="panel stu-page-panel">
         <div class="panel-head stu-page-header">
           <div>
-            <h3>Academic Marks Statement</h3>
-            <small class="stu-page-subtitle">Internal Marks Ledger • ${escapeHtml(stuPlacement.semester || '1st Semester')} (${escapeHtml(stuPlacement.division || 'Div A')})</small>
+            <h3>Internal Marks Statement</h3>
+            <small class="stu-page-subtitle">Subject-wise internal assessment breakdown • ${escapeHtml(stuPlacement.semester || '1st Semester')} (${escapeHtml(stuPlacement.division || 'Div A')})</small>
           </div>
           <div class="stu-header-actions">
             <button type="button" class="ai-analysis-btn ai-analysis-btn-sm" data-action="open-ai-analysis" data-username="${encodeURIComponent(currentUser.username)}" data-analysis-type="marks">
-              <span>${renderIcon("trending-up", 18)} AI Marks Analysis</span>
+              ${renderIcon("trending-up", 17)}<span>AI Marks Analysis</span>
             </button>
-            <span class="badge" style="background:#e0f2fe; color:#0369a1; font-weight:700;">${escapeHtml(stuPlacement.division || 'Div A')} • Student Statement</span>
+            <span class="stu-meta-pill">${escapeHtml(stuPlacement.division || 'Div A')} • Statement</span>
           </div>
         </div>
 
-        <div class="marks-info-banner stu-info-callout">
-          <p style="margin:0; font-size:12.5px; color:#475569; display:flex; align-items:flex-start; gap:8px;">
-            <span style="flex-shrink:0; margin-top:2px;">${renderIcon("info", 16)}</span>
-            <span><strong>Internal Marks Assessment:</strong> Reflects verified classroom assessments and assignments. Unposted components display <strong>Not Posted</strong> / <strong>--</strong> / <strong>Awaiting Marks</strong>.</span>
+        <div class="stu-info-callout">
+          <p class="stu-callout-desc" style="display:flex; align-items:flex-start; gap:8px;">
+            <span style="flex-shrink:0; margin-top:2px; color:#1d4ed8;">${renderIcon("info", 16)}</span>
+            <span><strong>Internal Assessment Only:</strong> Displays verified 1st Internal, 2nd Internal, and Assignment marks. Unposted entries remain <strong>Not Posted</strong> / <strong>--</strong> / <strong>Awaiting Marks</strong> without placeholder zeros.</span>
           </p>
-          <span class="badge" style="background:#e0e7ff; color:#3730a3; font-weight:700;">Internal Assessment Only</span>
         </div>
 
-        <div class="table-wrap">
-          <table>
+        <div class="table-wrap stu-desktop-table-wrap">
+          <table class="stu-data-table">
             <thead>
               <tr>
                 <th>#</th>
                 <th>Subject Name</th>
-                <th>1st Internal</th>
-                <th>2nd Internal</th>
-                <th>Assignment</th>
-                <th>Total Marks</th>
-                <th>Evaluation Status</th>
+                <th style="text-align:center;">1st Internal</th>
+                <th style="text-align:center;">2nd Internal</th>
+                <th style="text-align:center;">Assignment</th>
+                <th style="text-align:center;">Total Marks</th>
+                <th style="text-align:center;">Status</th>
               </tr>
             </thead>
             <tbody>
-              ${studentRows.length ? studentRows : `<tr><td colspan="7" style="text-align:center;">No marks available.</td></tr>`}
+              ${studentMarkViews.length ? studentMarkViews.map(v => v.rowHtml).join("") : `<tr><td colspan="7" style="text-align:center;">No marks available.</td></tr>`}
             </tbody>
           </table>
+        </div>
+
+        <div class="stu-marks-mobile-cards">
+          ${studentMarkViews.length ? studentMarkViews.map(v => v.mobileHtml).join("") : `<div class="empty-state">No marks available.</div>`}
         </div>
       </section>
     `;
@@ -11180,29 +11390,97 @@ const pages = {
     const pendingCount = list.filter(a => String((a && a.status) || "Pending").trim().toLowerCase() !== "submitted").length;
     const submittedCount = Math.max(0, list.length - pendingCount);
     const isGraduatedArchive = (String(currentUser.status || "active").trim().toLowerCase() || "active") === "graduated";
-    return `${getStudentPlacementPendingBannerMarkup(currentUser)}<section class="panel stu-page-panel">
+    const assignSubjects = getSubjectsForStudent(currentUser);
+    return `${getStudentPlacementPendingBannerMarkup(currentUser)}
+    <div class="stu-summary-strip cols-3">
+      <div class="stu-summary-tile">
+        <div class="stu-summary-top">
+          <span class="stu-summary-icon is-amber">${renderIcon("hourglass", 18)}</span>
+          <span class="stu-kpi-status ${pendingCount > 0 ? 'is-warn' : 'is-neutral'}">${pendingCount > 0 ? 'Action Required' : 'Clear'}</span>
+        </div>
+        <div class="stu-summary-val">${pendingCount}</div>
+        <div class="stu-summary-lbl">Pending Assignments</div>
+        <small class="stu-summary-sub">Awaiting submission</small>
+      </div>
+      <div class="stu-summary-tile">
+        <div class="stu-summary-top">
+          <span class="stu-summary-icon is-emerald">${renderIcon("check-circle-2", 18)}</span>
+          <span class="stu-kpi-status is-good">Completed</span>
+        </div>
+        <div class="stu-summary-val">${submittedCount}</div>
+        <div class="stu-summary-lbl">Submitted</div>
+        <small class="stu-summary-sub">Marked submitted</small>
+      </div>
+      <div class="stu-summary-tile">
+        <div class="stu-summary-top">
+          <span class="stu-summary-icon is-blue">${renderIcon("file-edit", 18)}</span>
+          <span class="stu-kpi-status is-neutral">${isGraduatedArchive ? 'Read-Only' : 'Semester'}</span>
+        </div>
+        <div class="stu-summary-val">${list.length}</div>
+        <div class="stu-summary-lbl">Total Assigned</div>
+        <small class="stu-summary-sub">Across enrolled courses</small>
+      </div>
+    </div>
+
+    <section class="panel stu-page-panel">
       <div class="panel-head stu-page-header">
         <div>
-          <h3>My Assignments</h3>
-          <small class="stu-page-subtitle">View assignment instructions, downloads, and submission status</small>
+          <h3>Assignments</h3>
+          <small class="stu-page-subtitle">Review briefs, download faculty attachments, and track submission deadlines</small>
         </div>
         <div class="stu-header-actions">
-          <span class="chip-sm stu-pill-warn">${pendingCount} Pending</span>
-          <span class="chip-sm stu-pill-good">${submittedCount} Submitted</span>
-          <span class="badge">${isGraduatedArchive ? "Archive Read-Only" : "Student View"}</span>
+          <span class="stu-meta-pill">${isGraduatedArchive ? "Archive Read-Only" : "Active Semester"}</span>
         </div>
       </div>
-      <div class="assignment-list">${list.length ? list.map(a => {
+
+      ${list.length ? `
+        <div class="stu-assign-toolbar">
+          <div class="stu-filter-tabs" role="group" aria-label="Filter assignments by status">
+            <button type="button" class="stu-filter-tab is-active" data-stu-assign-filter="all" aria-pressed="true">All (${list.length})</button>
+            <button type="button" class="stu-filter-tab" data-stu-assign-filter="pending" aria-pressed="false">Pending (${pendingCount})</button>
+            <button type="button" class="stu-filter-tab" data-stu-assign-filter="submitted" aria-pressed="false">Submitted (${submittedCount})</button>
+          </div>
+          <div class="stu-filter-box">
+            <label for="stuAssignSubjectFilter">Subject:</label>
+            <select id="stuAssignSubjectFilter" class="filter-select">
+              <option value="all">All Subjects</option>
+              ${assignSubjects.map(s => `<option value="${escapeAttr(s.id)}">${escapeHtml(s.short)} (${escapeHtml(s.name)})</option>`).join("")}
+            </select>
+          </div>
+        </div>
+      ` : ""}
+
+      <div class="assignment-list stu-assign-list" id="studentAssignmentList">${list.length ? list.map(a => {
       const s = subjectById(a.subject);
       const hasAttachments = !!a.fileData;
       const formattedDue = formatDateDDOrdinalMonth(a.due);
       const isSub = a.status === "Submitted";
-      const submittedTag = (isSub && a.submittedDate) ? ` • <span style="color:#16a34a; font-weight:600;">Submitted on ${formatDateDDOrdinalMonth(a.submittedDate)}</span>` : "";
+      const submittedTag = (isSub && a.submittedDate) ? `<span class="stu-assign-submitted-at">${renderIcon("check-circle-2", 14)} Submitted on ${escapeHtml(formatDateDDOrdinalMonth(a.submittedDate))}</span>` : "";
       const actionCtrl = isGraduatedArchive
-        ? `<span class="chip-sm" style="background:#f1f5f9; color:#64748b;">Read-Only Archive</span>`
-        : `<button type="button" class="btn-student-toggle-status" data-student="${escapeHtml(currentUser.username)}" data-title="${encodeURIComponent(a.title || '')}" data-subject="${escapeHtml(a.subject || '')}" data-due="${escapeHtml(a.due || '')}" data-next-status="${isSub ? 'Pending' : 'Submitted'}" style="margin:0; padding:6px 12px; font-size:11.5px; font-weight:700; border-radius:6px; cursor:pointer; background:${isSub ? '#f8fafc' : '#0A2540'}; color:${isSub ? '#64748b' : '#ffffff'}; border:1px solid ${isSub ? '#cbd5e1' : '#0A2540'};"><span>${isSub ? renderIcon("corner-down-left", 16) + " Revert to Pending" : "✓ Mark as Submitted"}</span></button>`;
-      return `<article class="assignment"><div class="assignment-icon">${renderIcon(s && s.icon ? s.icon : 'file-edit', 21)}</div><div class="assignment-main"><b style="font-size:15px; color:#1e293b;">${escapeHtml(a.title)}</b>${a.description ? `<p class="assignment-desc">${escapeHtml(a.description)}</p>` : ''}${hasAttachments ? `<div class="assignment-attachments">${a.fileData ? `<a href="${sanitizeDownloadUrl(a.fileData)}" download="${escapeHtml(a.fileName || 'Assignment_Document')}" class="btn-doc-download"><span style="font-size:14px;">${renderIcon("file-text", 18)}</span> ${escapeHtml(a.fileName || 'Download Document')}</a>` : ''}</div>` : ''}<small style="margin-top:6px; color:#64748b;">${s ? escapeHtml(s.name) : ''} • <strong>Submission Date:</strong> ${formattedDue}${submittedTag}</small></div><div style="display:flex; flex-direction:column; align-items:flex-end; gap:8px;"><span class="status ${isSub ? "good" : "warn"}" style="padding:6px 14px; font-size:13px; font-weight:600; border-radius:20px; text-transform:uppercase;">${isSub ? "✓ Submitted" : renderIcon("hourglass", 18) + " Pending"}</span>${actionCtrl}</div></article>`;
-    }).join("") : `<div class="empty-state">No assignments assigned to you yet.</div>`}</div></section>`;
+        ? `<span class="chip-sm stu-readonly-chip">Read-Only Archive</span>`
+        : `<button type="button" class="btn-student-toggle-status stu-assign-btn ${isSub ? 'is-revert' : 'is-submit'}" data-student="${escapeHtml(currentUser.username)}" data-title="${encodeURIComponent(a.title || '')}" data-subject="${escapeHtml(a.subject || '')}" data-due="${escapeHtml(a.due || '')}" data-next-status="${isSub ? 'Pending' : 'Submitted'}">${isSub ? `${renderIcon("corner-down-left", 15)}<span>Revert to Pending</span>` : `${renderIcon("check-circle-2", 15)}<span>Mark as Submitted</span>`}</button>`;
+      return `<article class="assignment stu-assign-card ${isSub ? 'is-submitted' : 'is-pending'}" data-assign-status="${isSub ? 'submitted' : 'pending'}" data-assign-subject="${escapeAttr(a.subject || '')}">
+        <div class="assignment-icon stu-assign-icon">${renderIcon(s && s.icon ? s.icon : 'file-edit', 20)}</div>
+        <div class="assignment-main stu-assign-body">
+          <div class="stu-assign-top-meta">
+            <span class="stu-subject-pill-tag">${escapeHtml(s ? (s.short || s.name) : 'Subject')}</span>
+            <span class="stu-kpi-status ${isSub ? 'is-good' : 'is-warn'}">${isSub ? "✓ Submitted" : "Pending"}</span>
+          </div>
+          <h4>${escapeHtml(a.title)}</h4>
+          ${a.description ? `<p class="stu-assign-desc">${escapeHtml(a.description)}</p>` : ''}
+          <div class="stu-assign-footer">
+            <span class="stu-assign-due">${renderIcon("calendar", 14)} Due: <b>${escapeHtml(formattedDue)}</b></span>
+            ${submittedTag}
+          </div>
+        </div>
+        <div class="stu-assign-actions">
+          ${hasAttachments && a.fileData ? `<a href="${sanitizeDownloadUrl(a.fileData)}" download="${escapeHtml(a.fileName || 'Assignment_Document')}" class="btn-doc-download stu-doc-btn">${renderIcon("download", 15)}<span>${escapeHtml(a.fileName || 'Download Brief')}</span></a>` : ''}
+          ${actionCtrl}
+        </div>
+      </article>`;
+    }).join("") : `<div class="empty-state">No assignments assigned to you yet.</div>`}</div>
+      <div id="stuAssignFilteredEmpty" class="empty-state hidden" style="margin-top:12px;">No assignments match the selected filter.</div>
+    </section>`;
   },
   notes() {
     const isFaculty = currentUser.role === "faculty";
@@ -11310,22 +11588,56 @@ const pages = {
     const studentUser = currentUser;
     const studentSubjects = getSubjectsForStudent(studentUser);
     const allNotes = getRelevantNotesForUser(studentUser);
+    const unreadNotesCount = getUnreadNotesCount();
+    const coveredSubjectsCount = new Set(allNotes.map(n => n.subject || "general")).size;
 
-    return `${getStudentPlacementPendingBannerMarkup(studentUser)}<section class="panel stu-page-panel">
+    return `${getStudentPlacementPendingBannerMarkup(studentUser)}
+    <div class="stu-summary-strip cols-3">
+      <div class="stu-summary-tile">
+        <div class="stu-summary-top">
+          <span class="stu-summary-icon is-blue">${renderIcon("book-open", 18)}</span>
+          <span class="stu-kpi-status is-info">Library</span>
+        </div>
+        <div class="stu-summary-val">${allNotes.length}</div>
+        <div class="stu-summary-lbl">Study Materials</div>
+        <small class="stu-summary-sub">Verified faculty uploads</small>
+      </div>
+      <div class="stu-summary-tile">
+        <div class="stu-summary-top">
+          <span class="stu-summary-icon is-emerald">${renderIcon("layers", 18)}</span>
+          <span class="stu-kpi-status is-neutral">${studentSubjects.length} Enrolled</span>
+        </div>
+        <div class="stu-summary-val">${coveredSubjectsCount}</div>
+        <div class="stu-summary-lbl">Subjects Covered</div>
+        <small class="stu-summary-sub">With uploaded notes</small>
+      </div>
+      <div class="stu-summary-tile">
+        <div class="stu-summary-top">
+          <span class="stu-summary-icon ${unreadNotesCount > 0 ? 'is-amber' : 'is-neutral'}">${renderIcon("sparkles", 18)}</span>
+          <span class="stu-kpi-status ${unreadNotesCount > 0 ? 'is-warn' : 'is-good'}">${unreadNotesCount > 0 ? 'Unread' : 'Up to Date'}</span>
+        </div>
+        <div class="stu-summary-val">${unreadNotesCount}</div>
+        <div class="stu-summary-lbl">New Since Last Visit</div>
+        <small class="stu-summary-sub">${unreadNotesCount > 0 ? 'Highlighted below' : 'All notes viewed'}</small>
+      </div>
+    </div>
+
+    <section class="panel stu-page-panel">
       <div class="panel-head stu-page-header">
         <div>
-          <h3 style="margin:0;">Study Notes &amp; Course Materials</h3>
-          <small class="stu-page-subtitle">View and download verified study materials uploaded by your subject faculty</small>
+          <h3>Study Notes Library</h3>
+          <small class="stu-page-subtitle">Search, filter by course, and download lecture notes uploaded by faculty</small>
         </div>
         <div class="stu-header-actions">
-          <span class="chip-sm">${allNotes.length} ${allNotes.length === 1 ? "Material" : "Materials"}</span>
-          <span class="badge" style="background:#eff6ff; color:#1d4ed8; font-weight:700;">Student Portal</span>
+          ${unreadNotesCount > 0 ? `<span class="stu-new-pill">${unreadNotesCount} New Material${unreadNotesCount === 1 ? '' : 's'}</span>` : ''}
+          <span class="stu-meta-pill">${allNotes.length} Material${allNotes.length === 1 ? '' : 's'}</span>
         </div>
       </div>
 
       <div class="assignment-controls-wrap stu-notes-toolbar">
-        <div class="stu-search-box">
-          <input id="notesSearchInput" type="text" placeholder="Search notes by topic, module or title..." aria-label="Search study notes">
+        <div class="stu-search-box stu-search-with-icon">
+          <span class="stu-search-ico" aria-hidden="true">${renderIcon("search", 16)}</span>
+          <input id="notesSearchInput" type="text" placeholder="Search notes by topic, module, or title..." aria-label="Search study notes">
         </div>
         <div class="stu-filter-box">
           <label for="notesSubjectFilter">Subject:</label>
@@ -11336,25 +11648,32 @@ const pages = {
         </div>
       </div>
 
-      <div class="assignment-list" id="studentNotesContainer">
-        ${allNotes.length ? allNotes.map(n => {
+      <div class="assignment-list stu-notes-grid" id="studentNotesContainer">
+        ${allNotes.length ? allNotes.map((n, noteIdx) => {
       const sub = subjectById(n.subject) || { name: n.subject || "General", short: n.subject || "General", icon: "book-open" };
       const hasFile = !!n.fileData;
-      return `<article class="assignment note-card-item" data-title="${escapeHtml(n.title || '')}" data-subject="${escapeHtml(n.subject || '')}" style="border-left:4px solid #16a34a;">
-            <div class="assignment-icon">${renderIcon(sub.icon || 'book-open', 21)}</div>
-            <div class="assignment-main">
-              <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:4px;">
-                <b style="font-size:15px; color:#1e293b;">${escapeHtml(n.title)}</b>
-                <span class="badge" style="background:#dcfce7; color:#15803d; font-size:11px; padding:2px 8px; font-weight:700;">${escapeHtml(sub.short)}</span>
-                <span class="badge" style="background:#f1f5f9; color:#475569; font-size:11px; padding:2px 8px; font-weight:600;">${escapeHtml(n.division || 'All Divisions')}</span>
+      const isNewNote = noteIdx < unreadNotesCount;
+      return `<article class="assignment note-card-item stu-note-card ${isNewNote ? 'is-unread' : ''}" data-title="${escapeHtml(n.title || '')}" data-subject="${escapeHtml(n.subject || '')}">
+            <div class="stu-note-head">
+              <div class="stu-note-badges">
+                <span class="stu-subject-pill-tag">${escapeHtml(sub.short)}</span>
+                <span class="stu-div-pill">${escapeHtml(n.division || 'All Divisions')}</span>
+                ${isNewNote ? `<span class="stu-new-badge">NEW</span>` : ''}
               </div>
-              ${hasFile ? `<div class="assignment-attachments" style="margin-top:6px;"><a href="${sanitizeDownloadUrl(n.fileData)}" download="${escapeHtml(n.fileName || 'Study_Notes')}" class="btn-doc-download" style="display:inline-flex; align-items:center; gap:6px; background:#f0fdf4; border:1px solid #86efac; color:#166534; padding:6px 14px; border-radius:6px; font-weight:700; text-decoration:none; font-size:13px;"><span style="font-size:14px;">${renderIcon("file-text", 18)}</span> Download ${escapeHtml(n.fileName || 'Notes Document')}</a></div>` : ''}
-              <small style="margin-top:6px; color:#64748b; display:block;">
-                Shared by <strong>Prof. ${escapeHtml(n.uploadedByName || 'Faculty')}</strong> • Uploaded on ${escapeHtml(n.date || 'Recently')}
-              </small>
+              <span class="stu-note-icon" aria-hidden="true">${renderIcon(sub.icon || 'book-open', 18)}</span>
+            </div>
+            <h4 class="stu-note-title">${escapeHtml(n.title)}</h4>
+            <p class="stu-note-meta">
+              <span>${renderIcon("user", 13)} Prof. ${escapeHtml(n.uploadedByName || 'Faculty')}</span>
+              <span>${renderIcon("calendar", 13)} ${escapeHtml(n.date || 'Recently')}</span>
+            </p>
+            <div class="stu-note-foot">
+              ${hasFile
+                ? `<a href="${sanitizeDownloadUrl(n.fileData)}" download="${escapeHtml(n.fileName || 'Study_Notes')}" class="btn-doc-download stu-doc-btn">${renderIcon("download", 15)}<span>${escapeHtml(n.fileName || 'Download Notes')}</span></a>`
+                : `<span class="stu-muted-note">Reference note (no file attached)</span>`}
             </div>
           </article>`;
-    }).join("") : `<div class="empty-state">No study notes uploaded for your subjects yet.</div>`}
+    }).join("") : `<div class="empty-state" style="grid-column: 1 / -1;">No study notes uploaded for your subjects yet.</div>`}
       </div>
     </section>`;
   },
@@ -11525,12 +11844,13 @@ const pages = {
       if (!visibleDays.length) visibleDays = doc.days || [];
     }
 
-    return `<section class="panel ${isStudent ? "stu-page-panel" : ""}">
+    return `<section class="panel ${isStudent ? "stu-page-panel stu-timetable-panel" : ""}">
       <div class="panel-head ${isStudent ? "stu-page-header" : ""}" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
-        <div style="display:flex; align-items:center; gap:8px; min-width:0; max-width:100%;">
+        <div style="min-width:0; max-width:100%;">
           <h3 style="margin:0; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-            ${isStudent ? "Class Timetable" : "Daily Timetable"}
+            ${isStudent ? "Weekly Class Timetable" : "Daily Timetable"}
           </h3>
+          ${isStudent ? `<small class="stu-page-subtitle">Schedule for ${escapeHtml(displayDivision)} • ${escapeHtml(displaySemester)} • AY ${escapeHtml((doc && doc.academicYear) || window.activeInstitutionalAcademicYear || "Current")}</small>` : ''}
         </div>
         <div class="timetable-panel-header-controls" style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; white-space:nowrap;">
           ${canEditRole ? `
@@ -11558,13 +11878,13 @@ const pages = {
               </select>
             </div>
           ` : `
-            <span class="badge" style="background:#f1f5f9; color:#0A2540; padding:6px 14px; font-size:12px; font-weight:700; border-radius:20px;">
+            <span class="stu-meta-pill">
               ${escapeHtml(displayDivision)} • ${escapeHtml(displaySemester)}
             </span>
           `}
 
-          <button id="btnDownloadTimetable" type="button" class="btn-download-timetable" title="Download Timetable PDF">
-            <span>${renderIcon("download", 18)} Download Timetable (PDF)</span>
+          <button id="btnDownloadTimetable" type="button" class="btn-download-timetable stu-tt-download-btn" title="Download Timetable PDF">
+            ${renderIcon("download", 16)}<span>Download PDF</span>
           </button>
 
           ${canEditRole ? `
@@ -11755,7 +12075,39 @@ const pages = {
           <div class="timetable-grid-footer" style="display:flex; justify-content:center; align-items:center; flex-direction:column; gap:8px; margin-top:16px;">
             <p id="timetableSaveMsg" class="message" style="margin:0;"></p>
           </div>
-        ` : ''}
+        ` : (isStudent ? `
+          <div class="stu-tt-mobile-agenda">
+            ${visibleDays.map(d => {
+              const isTodayCol = d.label.toLowerCase() === currentDayName.toLowerCase();
+              const dayItems = (doc.timeSlots || []).map(slot => {
+                const cell = getTimetableCell(doc, d.dayIndex, slot.slotIndex);
+                const subText = (cell && cell.subject) ? String(cell.subject).trim() : "";
+                if (!subText || (cell && cell.mergedInto)) return "";
+                const sObj = subjectById(subText) || (ACADEMIC && ACADEMIC.subjects ? ACADEMIC.subjects.find(s => s.name.toLowerCase() === subText.toLowerCase() || s.short.toLowerCase() === subText.toLowerCase()) : null);
+                const isLab = sObj ? (sObj.name.toLowerCase().includes("lab") || sObj.id.toLowerCase().includes("lab")) : subText.toLowerCase().includes("lab");
+                const facList = sObj ? getFacultyForSubject(sObj.id, displayDivision) : [];
+                const facNames = facList.map(f => f.name).join(", ");
+                return `<div class="stu-tt-agenda-slot">
+                  <span class="stu-tt-slot-time">${escapeHtml(slot.label)}</span>
+                  <div class="stu-tt-slot-info">
+                    <strong>${escapeHtml(subText)}</strong>
+                    ${facNames ? `<small>${renderIcon("user", 12)} ${escapeHtml(facNames)}</small>` : ''}
+                  </div>
+                  <span class="stu-tt-slot-type ${isLab ? 'is-lab' : 'is-theory'}">${isLab ? 'Lab' : 'Lecture'}</span>
+                </div>`;
+              }).filter(Boolean).join("");
+              return `<article class="stu-tt-agenda-day ${isTodayCol ? 'is-today' : ''}">
+                <div class="stu-tt-day-head">
+                  <h4>${escapeHtml(d.label)}</h4>
+                  ${isTodayCol ? '<span class="stu-new-badge">TODAY</span>' : ''}
+                </div>
+                <div class="stu-tt-agenda-list">
+                  ${dayItems || '<div class="stu-muted-note">No scheduled lectures for this day.</div>'}
+                </div>
+              </article>`;
+            }).join("")}
+          </div>
+        ` : '')}
       </div>
       `}
     </section>`;
@@ -16813,12 +17165,67 @@ function formatSyllabusFileSize(bytes) {
 function renderSyllabusPageHtml() {
   const isAdmin = currentUser && currentUser.role === "admin";
   const isStudent = currentUser && currentUser.role === "student";
+  if (isStudent) {
+    const stuPlacement = getEffectiveStudentDisplayPlacement(currentUser);
+    const activeSemSubjects = getSubjectsForStudent(currentUser);
+    const semCreditsCount = activeSemSubjects.reduce((sum, s) => sum + (Number(s.credits) || 3), 0);
+    return `
+      <div class="syllabus-mgmt-page stu-syllabus-page">
+        <div class="stu-summary-strip cols-3">
+          <div class="stu-summary-tile">
+            <div class="stu-summary-top">
+              <span class="stu-summary-icon is-blue">${renderIcon("graduation-cap", 18)}</span>
+              <span class="stu-kpi-status is-info">${escapeHtml(stuPlacement.courseYear || "BCA")}</span>
+            </div>
+            <div class="stu-summary-val">${escapeHtml(stuPlacement.semester || "1st Semester")}</div>
+            <div class="stu-summary-lbl">Active Semester</div>
+            <small class="stu-summary-sub">RCUB NEP Curriculum</small>
+          </div>
+          <div class="stu-summary-tile">
+            <div class="stu-summary-top">
+              <span class="stu-summary-icon is-emerald">${renderIcon("book-open", 18)}</span>
+              <span class="stu-kpi-status is-neutral">${escapeHtml(stuPlacement.division || "Div A")}</span>
+            </div>
+            <div class="stu-summary-val">${activeSemSubjects.length}</div>
+            <div class="stu-summary-lbl">Semester Subjects</div>
+            <small class="stu-summary-sub">Theory &amp; practical courses</small>
+          </div>
+          <div class="stu-summary-tile">
+            <div class="stu-summary-top">
+              <span class="stu-summary-icon is-amber">${renderIcon("award", 18)}</span>
+              <span class="stu-kpi-status is-good">Credits</span>
+            </div>
+            <div class="stu-summary-val">${semCreditsCount}</div>
+            <div class="stu-summary-lbl">Semester Credits</div>
+            <small class="stu-summary-sub">Total allocated credits</small>
+          </div>
+        </div>
+
+        <section class="panel stu-page-panel">
+          <div class="panel-head stu-page-header">
+            <div>
+              <h3>Course Syllabus &amp; Curriculum</h3>
+              <small class="stu-page-subtitle">Semester-wise BCA subject catalog, credits, and official RCUB syllabus PDFs</small>
+            </div>
+            <span class="stu-meta-pill">${renderIcon("book", 14)} ${escapeHtml(stuPlacement.semester || "1st Semester")}</span>
+          </div>
+
+          <div id="syllabusContentContainer" class="syllabus-content-container">
+            <div class="syllabus-loading-state">
+              <div class="spinner"></div>
+              <p>Loading syllabus curriculum...</p>
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+  }
   return `
-    <div class="syllabus-mgmt-page ${isStudent ? "stu-syllabus-page" : ""}">
-      <div class="welcome ${isStudent ? "stu-page-hero" : ""}" style="margin-bottom: 24px;">
+    <div class="syllabus-mgmt-page">
+      <div class="welcome" style="margin-bottom: 24px;">
         <div>
           <p class="eyebrow">${isAdmin ? "Curriculum Administration" : "Academic Curriculum"}</p>
-          <h1>${isStudent ? "Course Syllabus" : "Courses &amp; Syllabus Management"}</h1>
+          <h1>Courses &amp; Syllabus Management</h1>
           <p>${isAdmin
             ? "Manage BCA syllabus PDFs for all six semesters."
             : "Access official BCA curriculum guidelines and download semester-wise syllabus PDFs."}</p>
@@ -16945,7 +17352,93 @@ function renderSyllabusCards(syllabi, maxMb) {
     return;
   }
 
-  // STUDENT & FACULTY VIEW: 3 clean cards with 1 DOWNLOAD SYLLABUS action per year card
+  // STUDENT & FACULTY VIEW
+  const isStudentRole = Boolean(effectiveUser && effectiveUser.role === "student" && !IS_STANDALONE_SYLLABUS_PAGE);
+  if (isStudentRole) {
+    const stuPlacement = getEffectiveStudentDisplayPlacement(effectiveUser);
+    const activeSem = stuPlacement.semester || "1st Semester";
+    const catalog = (ACADEMIC && Array.isArray(ACADEMIC.subjects) && ACADEMIC.subjects.length) ? ACADEMIC.subjects : SUBJECTS;
+    const allSems = ["1st Semester", "2nd Semester", "3rd Semester", "4th Semester", "5th Semester", "6th Semester"];
+    const orderedSems = [activeSem, ...allSems.filter(semLabel => semLabel !== activeSem)];
+
+    const curriculumCardsHtml = orderedSems.map(semLabel => {
+      const semSubjects = catalog.filter(s => s && s.semester === semLabel);
+      if (!semSubjects.length) return "";
+      const isCurrentSem = semLabel === activeSem;
+      const semCredits = semSubjects.reduce((sum, s) => sum + (Number(s.credits) || 3), 0);
+      return `<article class="stu-syl-sem-card ${isCurrentSem ? 'is-current' : ''}">
+        <div class="stu-syl-sem-head">
+          <div>
+            <h4>${escapeHtml(semLabel)}</h4>
+            <small>${semSubjects.length} Subjects • ${semCredits} Credits</small>
+          </div>
+          ${isCurrentSem ? '<span class="stu-kpi-status is-info">Your Semester</span>' : `<span class="stu-kpi-status is-neutral">${escapeHtml(getCourseYearForSemester(semLabel) || '')}</span>`}
+        </div>
+        <div class="stu-syl-subj-list">
+          ${semSubjects.map(s => {
+            const isLab = isLabSubject(s);
+            return `<div class="stu-syl-subj-item">
+              <span class="stu-syl-subj-name">${escapeHtml(s.name)}</span>
+              <span class="stu-syl-subj-meta">${isLab ? 'Lab' : 'Theory'} • ${escapeHtml(s.credits || 3)} cr</span>
+            </div>`;
+          }).join("")}
+        </div>
+      </article>`;
+    }).filter(Boolean).join("");
+
+    const pdfCardsHtml = SYLLABUS_ACADEMIC_YEARS.map(yearGroup => {
+      const doc = syllabiMap.get(yearGroup.yearLevel);
+      const isUp = Boolean(doc && doc.isUploaded);
+      const cardYear = (doc && doc.academicYear) || window.__selectedSyllabusAcademicYear || window.activeInstitutionalAcademicYear || "";
+      const safeFile = escapeHtml((doc && doc.originalFilename) || "Syllabus.pdf");
+      const safeSize = escapeHtml((doc && doc.formattedSize) || formatSyllabusFileSize(doc && doc.fileSize));
+
+      return `
+        <article class="stu-syl-pdf-card ${isUp ? 'is-ready' : 'is-pending'}" data-year-level="${yearGroup.yearLevel}">
+          <div class="stu-syl-pdf-top">
+            <span class="stu-meta-pill">${escapeHtml(yearGroup.semesterLabel)}${cardYear ? ` • ${escapeHtml(cardYear)}` : ""}</span>
+            <span class="stu-kpi-status ${isUp ? 'is-good' : 'is-neutral'}">${isUp ? '✓ Available' : 'Pending'}</span>
+          </div>
+          <div class="stu-syl-pdf-body">
+            <div class="stu-syl-pdf-icon" aria-hidden="true">${renderIcon("book-open", 20)}</div>
+            <div>
+              <h4>${escapeHtml(yearGroup.yearTitle)}</h4>
+              <small>RCUB NEP Curriculum</small>
+            </div>
+          </div>
+          <div class="stu-syl-pdf-file">
+            ${isUp
+              ? `${renderIcon("file-text", 15)} <span class="text-truncate">${safeFile} (${safeSize})</span>`
+              : `<span class="stu-muted-note">Official syllabus PDF will be available once uploaded.</span>`}
+          </div>
+          <button type="button" class="syllabus-download-btn stu-syl-dl-btn" ${!isUp ? "disabled" : ""} data-action="download-syllabus-pdf" data-year-level="${yearGroup.yearLevel}" data-filename="${escapeAttr((doc && doc.originalFilename) || '')}" aria-label="Download Syllabus for ${escapeAttr(yearGroup.yearTitle)}">
+            ${isUp ? `${renderIcon("download", 16)}<span>Download Syllabus PDF</span>` : `${renderIcon("hourglass", 16)}<span>Pending Upload</span>`}
+          </button>
+        </article>
+      `;
+    }).join("");
+
+    container.innerHTML = `
+      <div class="stu-syl-section-block">
+        <div class="stu-syl-section-title">
+          <h4>Official Year-Wise Syllabus PDFs</h4>
+          <span>Institutional RCUB NEP curriculum documents</span>
+        </div>
+        <div class="stu-syl-pdf-grid">${pdfCardsHtml}</div>
+      </div>
+
+      <div class="stu-syl-section-block">
+        <div class="stu-syl-section-title">
+          <h4>Semester &amp; Subject Curriculum</h4>
+          <span>Configured subjects across BCA semesters (${catalog.length} active subjects)</span>
+        </div>
+        <div class="stu-syl-sem-grid">${curriculumCardsHtml}</div>
+      </div>
+    `;
+    return;
+  }
+
+  // FACULTY & STANDALONE VIEW: 3 clean cards with 1 DOWNLOAD SYLLABUS action per year card
   let html = `<div class="syllabus-grid">`;
   SYLLABUS_ACADEMIC_YEARS.forEach(yearGroup => {
     const doc = syllabiMap.get(yearGroup.yearLevel);
@@ -19184,14 +19677,16 @@ function renderStudentAdvancementPageHtml() {
     return `<section class="panel"><div class="empty-state">Student portal access required.</div></section>`;
   }
   return `<section class="panel stu-page-panel stu-advancement-panel" id="studentAdvancementRoot">
-    <div class="panel-head stu-page-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+    <div class="panel-head stu-page-header">
       <div>
         <h3>Semester Advancement &amp; Official Placement</h3>
-        <span class="badge">${escapeHtml(currentUser.admissionYear ? `Cohort ${currentUser.admissionYear}` : "BCA Lifecycle")}</span>
+        <small class="stu-page-subtitle">Official institutional progression path, requests, and audit history • ${escapeHtml(currentUser.admissionYear ? `Cohort ${currentUser.admissionYear}` : "BCA Lifecycle")}</small>
       </div>
-      <button type="button" class="secondary-btn" id="r4dRefreshStudentAdvBtn" style="margin:0; min-height:40px; padding:6px 14px; font-size:12.5px; font-weight:700;">
-        ${renderIcon("rotate-cw", 16)} Refresh Status
-      </button>
+      <div class="stu-header-actions">
+        <button type="button" class="stu-btn-secondary" id="r4dRefreshStudentAdvBtn">
+          ${renderIcon("rotate-cw", 15)}<span>Refresh Status</span>
+        </button>
+      </div>
     </div>
     <div id="r4dStudentAdvMount">
       <div class="cs-r4d-loading">Loading official placement and semester advancement eligibility...</div>
@@ -19250,44 +19745,81 @@ function renderStudentAdvancementBody() {
     ? `<div class="cs-r4d-callout">Account is graduated; new semester advancement submissions are closed.</div>`
     : (elig.canSubmit
         ? `${transitionPreview}
-           <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px;">
-             <div style="font-size:12.5px; color:#475569;">Advancement requests are strictly resolved from your verified official placement.</div>
-             <button type="button" class="primary-btn" id="r4dStudentSubmitAdvBtn" style="margin:0; min-height:42px; padding:8px 18px; font-size:13.5px; font-weight:700;">
-               ${elig.graduates ? "Submit Final Graduation Request" : "Request Semester Advancement"}
+           <div class="stu-adv-action-row">
+             <p>Advancement requests are strictly resolved from your verified official placement.</p>
+             <button type="button" class="stu-btn-primary" id="r4dStudentSubmitAdvBtn">
+               ${renderIcon("arrow-up", 16)}<span>${elig.graduates ? "Submit Final Graduation Request" : "Request Semester Advancement"}</span>
              </button>
            </div>`
         : `${transitionPreview}<div class="cs-r4d-callout ${elig.code === "DUPLICATE_PENDING_REQUEST" ? "" : "warn"}">${escapeHtml(elig.message || "Semester advancement request is currently unavailable.")}</div>`);
 
+  const progressionStages = [
+    { key: "1st Semester", short: "Sem 1", yr: "1st Year" },
+    { key: "2nd Semester", short: "Sem 2", yr: "1st Year" },
+    { key: "3rd Semester", short: "Sem 3", yr: "2nd Year" },
+    { key: "4th Semester", short: "Sem 4", yr: "2nd Year" },
+    { key: "5th Semester", short: "Sem 5", yr: "3rd Year" },
+    { key: "6th Semester", short: "Sem 6", yr: "3rd Year" },
+    { key: "Graduated", short: "Alumni", yr: "Graduate" }
+  ];
+  const officialSemIdx = isGraduated
+    ? 6
+    : progressionStages.findIndex(st => st.key === official.semester);
+  const timelineHtml = progressionStages.map((st, stageIdx) => {
+    let stageCls = "is-upcoming";
+    if (officialSemIdx >= 0) {
+      if (stageIdx < officialSemIdx) stageCls = "is-done";
+      else if (stageIdx === officialSemIdx) stageCls = isGraduated ? "is-done" : "is-current";
+      else if (elig.canSubmit && stageIdx === officialSemIdx + 1) stageCls = "is-next";
+    }
+    return `<div class="stu-prog-step ${stageCls}">
+      <div class="stu-prog-dot" aria-hidden="true">${stageCls === "is-done" ? "✓" : stageIdx + 1}</div>
+      <div class="stu-prog-copy">
+        <b>${escapeHtml(st.short)}</b>
+        <small>${escapeHtml(st.yr)}</small>
+      </div>
+    </div>`;
+  }).join("");
+
   mount.innerHTML = `
     ${archiveBanner}
-    <div class="cs-r4d-placement-grid">
+
+    <div class="stu-prog-card">
+      <div class="stu-prog-head">
+        <h4>BCA Progression Roadmap</h4>
+        <span class="stu-meta-pill">${isGraduated ? "Alumni Archive" : escapeHtml(official.semester || "Pending Verification")}</span>
+      </div>
+      <div class="stu-prog-timeline">${timelineHtml}</div>
+    </div>
+
+    <div class="cs-r4d-placement-grid stu-adv-grid">
       <div class="cs-r4d-placement-cell">
         <small>Official Verified Placement</small>
-        <b>${escapeHtml(official.courseYear || "—")} - ${escapeHtml(official.semester || "Pending Verification")}</b>
-        <div style="font-size:12px; color:#475569; margin-top:4px;">Division: ${escapeHtml(official.division || "—")} | AY: ${escapeHtml(official.academicYear || "—")}</div>
+        <b>${escapeHtml(official.courseYear || "—")} • ${escapeHtml(official.semester || "Pending Verification")}</b>
+        <div class="stu-adv-sub">Division: ${escapeHtml(official.division || "—")} • AY: ${escapeHtml(official.academicYear || "—")}</div>
       </div>
       <div class="cs-r4d-placement-cell">
         <small>Admission Cohort</small>
         <b>${escapeHtml(currentUser.admissionYear || "—")}</b>
-        <div style="font-size:12px; color:#475569; margin-top:4px;">Status: ${escapeHtml(String(currentUser.status || "active").toUpperCase())}</div>
+        <div class="stu-adv-sub">Lifecycle: ${escapeHtml(String(currentUser.status || "active").toUpperCase())}</div>
       </div>
       <div class="cs-r4d-placement-cell">
         <small>Alignment Status</small>
         <div>${r4dFormatPlacementStateBadge(pState)}</div>
-        <div style="font-size:12px; color:#475569; margin-top:4px;">Profile: ${escapeHtml(editable.courseYear || "—")} - ${escapeHtml(editable.semester || "—")}</div>
+        <div class="stu-adv-sub">Profile: ${escapeHtml(editable.courseYear || "—")} • ${escapeHtml(editable.semester || "—")}</div>
       </div>
     </div>
     ${conflictNote}
 
-    <div class="cs-r4d-modal-summary" style="margin-bottom:18px; background:#ffffff;">
-      <h4 style="margin:0 0 10px 0; font-size:15px; color:var(--campus-navy);">Next Semester Advancement Request</h4>
+    <div class="cs-r4d-modal-summary stu-adv-request-box">
+      <h4 style="margin:0 0 10px 0; font-size:15px; color:#0B1F42;">Next Progression Step</h4>
       ${actionArea}
     </div>
 
     <div style="margin-bottom:20px;">
-      <h4 style="margin:0 0 10px 0; font-size:15px; color:var(--campus-navy);">My Advancement Requests (${requests.length})</h4>
+      <h4 style="margin:0 0 10px 0; font-size:15px; color:#0B1F42;">Advancement Requests (${requests.length})</h4>
       <div class="table-wrap">
-        <table>
+        <table class="stu-data-table">
           <thead>
             <tr>
               <th>Request ID</th>
@@ -19315,16 +19847,19 @@ function renderStudentAdvancementBody() {
     </div>
 
     <div>
-      <h4 style="margin:0 0 10px 0; font-size:15px; color:var(--campus-navy);">Academic Lifecycle History (${ledger.length})</h4>
-      <div class="cs-r4d-ledger-list">
-        ${ledger.length ? ledger.map(ev => `<div class="cs-r4d-ledger-item">
-          <div class="cs-r4d-ledger-top">
-            <span class="chip-sm" style="background:#e0f2fe; color:#0369a1;">${escapeHtml(ev.eventType || "lifecycle_event")}</span>
-            <small style="color:#64748b;">${r4dEscapeDate(ev.createdAt)}</small>
-          </div>
-          <div style="font-size:12.5px; color:#1e293b;">
-            Updated by <code>${escapeHtml(ev.actorUsername || "system")}</code> (${escapeHtml(ev.actorRole || "system")})
-            ${ev.newPlacement && ev.newPlacement.semester ? ` &rarr; <strong>${escapeHtml(ev.newPlacement.courseYear || "")} - ${escapeHtml(ev.newPlacement.semester)}</strong>` : ""}
+      <h4 style="margin:0 0 10px 0; font-size:15px; color:#0B1F42;">Academic Lifecycle History (${ledger.length})</h4>
+      <div class="stu-ledger-timeline">
+        ${ledger.length ? ledger.map(ev => `<div class="stu-ledger-node">
+          <div class="stu-ledger-dot" aria-hidden="true"></div>
+          <div class="stu-ledger-body">
+            <div class="cs-r4d-ledger-top">
+              <span class="stu-subject-pill-tag">${escapeHtml(ev.eventType || "lifecycle_event")}</span>
+              <small style="color:#64748b;">${r4dEscapeDate(ev.createdAt)}</small>
+            </div>
+            <div style="font-size:13px; color:#1e293b;">
+              Updated by <code>${escapeHtml(ev.actorUsername || "system")}</code> (${escapeHtml(ev.actorRole || "system")})
+              ${ev.newPlacement && ev.newPlacement.semester ? ` &rarr; <strong>${escapeHtml(ev.newPlacement.courseYear || "")} - ${escapeHtml(ev.newPlacement.semester)}</strong>` : ""}
+            </div>
           </div>
         </div>`).join("") : `<div class="cs-r4d-callout">No lifecycle events recorded yet.</div>`}
       </div>
