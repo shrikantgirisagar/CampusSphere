@@ -354,26 +354,62 @@ async function main() {
     });
     check(dupEmail.status === 409, "13. Duplicate email rejected with 409");
 
-    // 14. Password minimum-length (10+ chars) enforcement across backend + frontend HTML/JS
-    const shortPwdApi = await request("POST", "/api/users", {
+    // 14. Password length policy (6-128 chars, string & non-empty, no letter/number complexity requirement) across backend + frontend HTML/JS
+    const shortPwd5Api = await request("POST", "/api/users", {
       role: "student",
-      name: "Short Pwd",
-      username: "adm_short_pwd",
-      email: "adm_short_pwd@bcca.edu",
-      password: "Short123",
+      name: "Short Pwd 5",
+      username: "adm_short_pwd5",
+      email: "adm_short_pwd5@bcca.edu",
+      password: "12345",
+      courseYear: "1st Year",
+      semester: "1st Semester"
+    });
+    const overPwd129Api = await request("POST", "/api/users", {
+      role: "student",
+      name: "Long Pwd 129",
+      username: "adm_long_pwd129",
+      email: "adm_long_pwd129@bcca.edu",
+      password: "a".repeat(129),
+      courseYear: "1st Year",
+      semester: "1st Semester"
+    });
+    const validPwd6DigitsApi = await request("POST", "/api/users", {
+      role: "student",
+      name: "Min Pwd 6",
+      username: "adm_valid_pwd6",
+      email: "adm_valid_pwd6@bcca.edu",
+      password: "123456",
+      courseYear: "1st Year",
+      semester: "1st Semester"
+    });
+    const validPwd128LettersApi = await request("POST", "/api/users", {
+      role: "student",
+      name: "Max Pwd 128",
+      username: "adm_valid_pwd128",
+      email: "adm_valid_pwd128@bcca.edu",
+      password: "a".repeat(128),
       courseYear: "1st Year",
       semester: "1st Semester"
     });
     const htmlSrc = fs.readFileSync(path.join(__dirname, "../public/index.html"), "utf8");
     const scriptSrc = fs.readFileSync(path.join(__dirname, "../public/script.js"), "utf8");
+    const utilsSrc = fs.readFileSync(path.join(__dirname, "../public/js/utils.js"), "utf8");
     check(
-      shortPwdApi.status === 400 &&
-      typeof utils.validatePasswordStrength("Short123") === "string" &&
-      utils.validatePasswordStrength(pwd) === null &&
-      htmlSrc.includes('id="pageSignupPassword" type="password" required minlength="10"') &&
-      !htmlSrc.includes('minlength="6"') &&
-      !scriptSrc.includes("at least 6 characters"),
-      "14. Password minimum 10-character complexity enforced consistently across backend API, HTML, and JS"
+      shortPwd5Api.status === 400 &&
+      overPwd129Api.status === 400 &&
+      (validPwd6DigitsApi.status === 200 || validPwd6DigitsApi.status === 201) &&
+      (validPwd128LettersApi.status === 200 || validPwd128LettersApi.status === 201) &&
+      typeof utils.validatePasswordStrength("") === "string" &&
+      typeof utils.validatePasswordStrength("12345") === "string" &&
+      typeof utils.validatePasswordStrength("a".repeat(129)) === "string" &&
+      utils.validatePasswordStrength("123456") === null &&
+      utils.validatePasswordStrength("abcdef") === null &&
+      utils.validatePasswordStrength("a".repeat(128)) === null &&
+      htmlSrc.includes('id="pageSignupPassword" type="password" required minlength="6" maxlength="128"') &&
+      !htmlSrc.includes('minlength="10"') &&
+      !scriptSrc.includes('minlength="10"') &&
+      !utilsSrc.includes("at least one letter and one number"),
+      "14. Password length policy (6-128 chars, no letter/number requirement) enforced consistently across backend API, HTML, and JS"
     );
 
     // 17. Unauthorized faculty signup rejection (backend 403 + public UI has no faculty signup tab/form)

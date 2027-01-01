@@ -138,15 +138,18 @@
     return "";
   }
 
+  const MIN_PASSWORD_LENGTH = 6;
+  const MAX_PASSWORD_LENGTH = 128;
+
   function validatePasswordStrength(password) {
     if (!password || typeof password !== "string") {
-      return "Password is required.";
+      return "Password is required and must be a string.";
     }
-    if (password.length < 10) {
-      return "Password must contain at least 10 characters.";
+    if (password.length < MIN_PASSWORD_LENGTH) {
+      return `Password must contain at least ${MIN_PASSWORD_LENGTH} characters.`;
     }
-    if (!/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
-      return "Password must contain at least one letter and one number.";
+    if (password.length > MAX_PASSWORD_LENGTH) {
+      return `Password cannot exceed ${MAX_PASSWORD_LENGTH} characters.`;
     }
     return null;
   }
@@ -248,6 +251,8 @@
     stripHtmlTags,
     sanitizeDownloadUrl,
     sanitizeImageUrl,
+    MIN_PASSWORD_LENGTH,
+    MAX_PASSWORD_LENGTH,
     validatePasswordStrength,
     validateUsername,
     isValidEmailAddress,

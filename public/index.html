@@ -1219,7 +1219,7 @@
               <label for="pageSignupPassword">Password</label>
               <div class="password-wrap">
                 <span class="input-icon"><cs-icon name="lock" size="17"></cs-icon></span>
-                <input id="pageSignupPassword" type="password" required minlength="10" placeholder="At least 10 chars (letters & numbers)" autocomplete="new-password" aria-describedby="pageSignupPasswordError">
+                <input id="pageSignupPassword" type="password" required minlength="6" maxlength="128" placeholder="6–128 characters" autocomplete="new-password" aria-describedby="pageSignupPasswordError">
                 <button type="button" id="togglePageSignupPassword" class="eye-btn" aria-label="Show password" title="Show password" aria-pressed="false">
                   <svg class="eye-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"></path><circle cx="12" cy="12" r="3"></circle></svg>
                 </button>
@@ -1922,7 +1922,7 @@
       </form>
     </div>
   </div>
-  <script src="/js/utils.js?v=20261222_ay1"></script>
+  <script src="/js/utils.js?v=20270101_pwd6"></script>
   <script src="/js/api.js?v=20261227_persist1"></script>
   <script src="/js/auth.js?v=20261227_persist1"></script>
   <script src="/js/charts.js?v=20261220_stab1"></script>

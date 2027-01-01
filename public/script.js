@@ -2357,7 +2357,7 @@ signupModal.innerHTML = `
       <label for="signupPassword">Password</label>
       <div class="password-wrap">
         <span class="input-icon">${renderIcon("lock", 17)}</span>
-        <input id="signupPassword" type="password" required minlength="10" placeholder="At least 10 chars (letters & numbers)" autocomplete="new-password">
+        <input id="signupPassword" type="password" required minlength="6" maxlength="128" placeholder="6–128 characters" autocomplete="new-password">
         <button type="button" id="toggleSignupPassword" class="eye-btn" aria-label="Show password" title="Show password" aria-pressed="false">
           <svg class="eye-icon" viewBox="0 0 24 24" aria-hidden="true">
             <path d="M2.2 12 C5.7 6 8.5 6 12 6 C15.5 6 18.3 6 21.8 12 C18.3 18 15.5 18 12 18 C8.5 18 5.7 18 2.2 12 Z"></path>
@@ -2967,7 +2967,7 @@ function openSignup(role, user = null) {
   $("signupPassword").value = "";
   $("signupPassword").type = "password";
   $("signupPassword").required = !user;
-  $("signupPassword").placeholder = user ? "Leave blank to keep current password" : "At least 10 chars (letters & numbers)";
+  $("signupPassword").placeholder = user ? "Leave blank to keep current password" : "6–128 characters";
   const signupToggleBtn = $("toggleSignupPassword");
   if (signupToggleBtn) {
     signupToggleBtn.classList.remove("is-visible");
@@ -9481,7 +9481,7 @@ const pages = {
                 </label>
                 <div class="password-wrap">
                   <span class="input-icon">${renderIcon("key", 18)}</span>
-                  <input id="studentNewPassword" type="password" minlength="10" placeholder="At least 10 chars (letters & numbers)" autocomplete="new-password">
+                  <input id="studentNewPassword" type="password" minlength="6" maxlength="128" placeholder="6–128 characters" autocomplete="new-password">
                   <button type="button" class="eye-btn student-eye-toggle" data-target="studentNewPassword" aria-label="Show password" title="Show password">
                     ${eyeOpenSVG}
                   </button>
@@ -9685,7 +9685,7 @@ const pages = {
                 </label>
                 <div class="password-wrap">
                   <span class="input-icon">${renderIcon("key", 18)}</span>
-                  <input id="facultyNewPassword" type="password" minlength="10" placeholder="At least 10 chars (letters & numbers)" autocomplete="new-password">
+                  <input id="facultyNewPassword" type="password" minlength="6" maxlength="128" placeholder="6–128 characters" autocomplete="new-password">
                   <button type="button" class="eye-btn faculty-eye-toggle" data-target="facultyNewPassword" aria-label="Show password" title="Show password">
                     ${eyeOpenSVG}
                   </button>
@@ -9879,7 +9879,7 @@ const pages = {
               </label>
               <div class="password-wrap">
                 <span class="input-icon">${renderIcon("key", 18)}</span>
-                <input id="adminNewPassword" type="password" minlength="10" placeholder="At least 10 chars (letters & numbers)" autocomplete="new-password">
+                <input id="adminNewPassword" type="password" minlength="6" maxlength="128" placeholder="6–128 characters" autocomplete="new-password">
                 <button type="button" class="eye-btn admin-eye-toggle" data-target="adminNewPassword" aria-label="Show password" title="Show password">
                   ${eyeOpenSVG}
                 </button>
@@ -17731,14 +17731,19 @@ document.addEventListener("submit", (e) => {
   if (sPass) {
     sPass.addEventListener("blur", () => {
       const v = sPass.value;
-      const err = typeof validatePasswordStrength === "function" ? validatePasswordStrength(v) : (v.length < 10 ? "Password must contain at least 10 characters." : null);
+      const err = typeof validatePasswordStrength === "function"
+        ? validatePasswordStrength(v)
+        : ((!v || v.length < 6) ? "Password must contain at least 6 characters." : (v.length > 128 ? "Password cannot exceed 128 characters." : null));
       if (err) {
         if (sPassErr) { sPassErr.textContent = err; sPassErr.classList.add("visible"); }
         sPass.classList.add("input-error");
       }
     });
     sPass.addEventListener("input", () => {
-      const err = typeof validatePasswordStrength === "function" ? validatePasswordStrength(sPass.value) : (sPass.value.length < 10 ? "Password must contain at least 10 characters." : null);
+      const v = sPass.value;
+      const err = typeof validatePasswordStrength === "function"
+        ? validatePasswordStrength(v)
+        : ((!v || v.length < 6) ? "Password must contain at least 6 characters." : (v.length > 128 ? "Password cannot exceed 128 characters." : null));
       if (!err) {
         if (sPassErr) { sPassErr.textContent = ""; sPassErr.classList.remove("visible"); }
         sPass.classList.remove("input-error");

@@ -1705,7 +1705,7 @@
     const nameIn = h("input", { type: "text", id: "haNewAdminName", className: "hap-input", required: true, placeholder: "Full name" });
     const userIn = h("input", { type: "text", id: "haNewAdminUser", className: "hap-input", required: true, placeholder: "4–30 chars (letters, numbers, . _ -)" });
     const emailIn = h("input", { type: "email", id: "haNewAdminEmail", className: "hap-input", placeholder: "Optional admin email" });
-    const pwdIn = h("input", { type: "password", id: "haNewAdminPwd", className: "hap-input", required: true, maxlength: "128", placeholder: "Min 10 chars, letter & number" });
+    const pwdIn = h("input", { type: "password", id: "haNewAdminPwd", className: "hap-input", required: true, minlength: "6", maxlength: "128", placeholder: "6–128 characters" });
     const check = h("input", {
       type: "checkbox",
       id: "haNewAdminConfirmCheck",

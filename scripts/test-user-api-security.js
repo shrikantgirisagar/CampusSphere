@@ -751,34 +751,58 @@ async function run() {
     );
 
     // -------------------------------------------------------------
-    // 11. Step 2H-C: Maximum Password Length (128 chars) Enforcement
+    // 11. Password Length Policy (6-128 chars, string & non-empty)
     // -------------------------------------------------------------
-    console.log('\n--- 11. Step 2H-C: Maximum Password Length (128 chars) ---');
+    console.log('\n--- 11. Password Length Policy (6-128 chars, string & non-empty) ---');
     const pwdUser = `pwd_u_${timeTag}`;
-    const pwd128 = `A1${'x'.repeat(126)}`;
-    const pwd129 = `A1${'x'.repeat(127)}`;
-    const pwdUpdated = 'UpdatedPass@123';
+    const pwd5 = '12345';
+    const pwd6Digits = '123456';
+    const pwd6Letters = 'abcdef';
+    const pwd128 = 'x'.repeat(128);
+    const pwd129 = 'x'.repeat(129);
+    const pwdUpdated = 'onlylettersupdated';
 
     const serverModuleForPwd = require('../server.js');
     assertTest(
+      serverModuleForPwd.MIN_PASSWORD_LENGTH === 6 &&
       serverModuleForPwd.MAX_PASSWORD_LENGTH === 128 &&
+      typeof serverModuleForPwd.validatePasswordStrength('') === 'string' &&
+      typeof serverModuleForPwd.validatePasswordStrength(null) === 'string' &&
+      typeof serverModuleForPwd.validatePasswordStrength(123456789012) === 'string' &&
+      typeof serverModuleForPwd.validatePasswordStrength(pwd5) === 'string' &&
+      serverModuleForPwd.validatePasswordStrength(pwd5).includes('6') &&
+      serverModuleForPwd.validatePasswordStrength(pwd6Digits) === null &&
+      serverModuleForPwd.validatePasswordStrength(pwd6Letters) === null &&
       serverModuleForPwd.validatePasswordStrength(pwd128) === null &&
       typeof serverModuleForPwd.validatePasswordStrength(pwd129) === 'string' &&
-      serverModuleForPwd.validatePasswordStrength(pwd129).includes('128') &&
-      typeof serverModuleForPwd.validatePasswordStrength('Short123') === 'string' &&
-      typeof serverModuleForPwd.validatePasswordStrength('OnlyLettersPass') === 'string' &&
-      typeof serverModuleForPwd.validatePasswordStrength(123456789012) === 'string',
-      'validatePasswordStrength enforces 128-char max while preserving min length, letter/number, and string checks'
+      serverModuleForPwd.validatePasswordStrength(pwd129).includes('128'),
+      'validatePasswordStrength enforces 6-128 char bounds, rejects empty/non-string, and allows letters-only or digits-only'
     );
 
-    // 129-char password rejected on POST /api/users; 128-char accepted
+    // 5-char & 129-char passwords rejected on POST /api/users; 6-char & 128-char accepted
+    const pwdCreate5 = await request('POST', '/api/users', { Authorization: `Bearer ${tokenAdmin}` }, {
+      role: 'faculty',
+      name: 'Pwd Short5 Faculty',
+      username: `${pwdUser}_5`,
+      email: `${pwdUser}_5@test.edu`,
+      subject: 'sub-cs101',
+      password: pwd5
+    });
     const pwdCreate129 = await request('POST', '/api/users', { Authorization: `Bearer ${tokenAdmin}` }, {
       role: 'faculty',
       name: 'Pwd Boundary Faculty',
-      username: pwdUser,
-      email: `${pwdUser}@test.edu`,
+      username: `${pwdUser}_129`,
+      email: `${pwdUser}_129@test.edu`,
       subject: 'sub-cs101',
       password: pwd129
+    });
+    const pwdCreate6 = await request('POST', '/api/users', { Authorization: `Bearer ${tokenAdmin}` }, {
+      role: 'faculty',
+      name: 'Pwd Min6 Faculty',
+      username: `${pwdUser}_6`,
+      email: `${pwdUser}_6@test.edu`,
+      subject: 'sub-cs101',
+      password: pwd6Digits
     });
     const pwdCreate128 = await request('POST', '/api/users', { Authorization: `Bearer ${tokenAdmin}` }, {
       role: 'faculty',
@@ -789,12 +813,72 @@ async function run() {
       password: pwd128
     });
     assertTest(
+      pwdCreate5.status === 400 && String(pwdCreate5.body?.message || '').includes('6') &&
       pwdCreate129.status === 400 && String(pwdCreate129.body?.message || '').includes('128') &&
+      (pwdCreate6.status === 200 || pwdCreate6.status === 201) && pwdCreate6.body?.success === true &&
       (pwdCreate128.status === 200 || pwdCreate128.status === 201) && pwdCreate128.body?.success === true,
-      'POST /api/users rejects 129-char password (400) and accepts 128-char password'
+      'POST /api/users rejects 5-char and 129-char passwords (400) and accepts 6-char and 128-char passwords'
     );
 
-    // 128-char login succeeds; 129-char login rejected (400); existing valid login still succeeds
+    // Ensure minimal AcademicStore subject catalog exists before public faculty registration check
+    const existingStorePwd = await AcademicStore.findOne({ storeKey: 'default_academic_store' }).lean();
+    if (!existingStorePwd || !Array.isArray(existingStorePwd.subjects) || existingStorePwd.subjects.length === 0) {
+      await AcademicStore.updateOne(
+        { storeKey: 'default_academic_store' },
+        {
+          $setOnInsert: {
+            storeKey: 'default_academic_store',
+            divisions: { '1st Year': ['Div A', 'Div B'] },
+            students: {},
+            dailyAttendance: [],
+            assignments: [],
+            notes: [],
+            notices: [],
+            timetable: []
+          },
+          $set: {
+            subjects: [{ id: 'sub-cs101', name: 'Computer Fundamentals', short: 'CS101', semester: '1st Semester' }]
+          }
+        },
+        { upsert: true }
+      );
+    }
+    const storeForPwdReg = await AcademicStore.findOne({ storeKey: 'default_academic_store' }).lean();
+    const pwdFacSubId = storeForPwdReg.subjects[0].id;
+
+    // Public faculty registration enforces 6-128 policy (5 rejected, 6 accepted, 129 rejected)
+    const facReg5 = await request('POST', '/api/auth/register-faculty', {}, {
+      name: 'Reg Short5 Faculty',
+      username: `${pwdUser}_r5`,
+      email: `${pwdUser}_r5@test.edu`,
+      subject: pwdFacSubId,
+      password: pwd5
+    });
+    const facReg129 = await request('POST', '/api/auth/register-faculty', {}, {
+      name: 'Reg Long129 Faculty',
+      username: `${pwdUser}_r129`,
+      email: `${pwdUser}_r129@test.edu`,
+      subject: pwdFacSubId,
+      password: pwd129
+    });
+    const facReg6 = await request('POST', '/api/auth/register-faculty', {}, {
+      name: 'Reg Min6 Faculty',
+      username: `${pwdUser}_r6`,
+      email: `${pwdUser}_r6@test.edu`,
+      subject: pwdFacSubId,
+      password: pwd6Letters
+    });
+    assertTest(
+      facReg5.status === 400 && String(facReg5.body?.message || '').includes('6') &&
+      facReg129.status === 400 && String(facReg129.body?.message || '').includes('128') &&
+      (facReg6.status === 200 || facReg6.status === 201) && facReg6.body?.success === true,
+      'POST /api/auth/register-faculty rejects 5-char and 129-char passwords (400) and accepts 6-char password'
+    );
+
+    // 6-char & 128-char logins succeed; 129-char login rejected (400); existing valid login still succeeds
+    const pwdLogin6 = await request('POST', '/api/auth/login', {}, {
+      role: 'faculty', username: `${pwdUser}_6`, password: pwd6Digits
+    });
     const pwdLogin128 = await request('POST', '/api/auth/login', {}, {
       role: 'faculty', username: pwdUser, password: pwd128
     });
@@ -805,14 +889,19 @@ async function run() {
       role: 'student', username: studentA, password: 'NewPassword999!'
     });
     assertTest(
+      pwdLogin6.status === 200 && pwdLogin6.body?.success === true &&
       pwdLogin128.status === 200 && pwdLogin128.body?.success === true &&
       pwdLogin129.status === 400 && String(pwdLogin129.body?.message || '').includes('128') &&
       pwdLoginExisting.status === 200 && pwdLoginExisting.body?.success === true,
-      'POST /api/auth/login accepts 128-char and existing valid passwords, rejects 129-char password (400)'
+      'POST /api/auth/login accepts 6-char, 128-char, and existing valid passwords, rejects 129-char password (400)'
     );
 
-    // PUT /api/users password change enforces 128-char max on both new password and currentPassword
+    // PUT /api/users password change & admin reset enforce 6-128 bounds and reject 5/129
     const pwdCookie = extractCookiePair(pwdLogin128.headers);
+    const pwdPutNew5 = await request('PUT', `/api/users/faculty/${pwdUser}`, { Cookie: pwdCookie.pair }, {
+      currentPassword: pwd128,
+      password: pwd5
+    });
     const pwdPutNew129 = await request('PUT', `/api/users/faculty/${pwdUser}`, { Cookie: pwdCookie.pair }, {
       currentPassword: pwd128,
       password: pwd129
@@ -825,20 +914,33 @@ async function run() {
       currentPassword: 1234567890,
       password: pwdUpdated
     });
-    const pwdPutValid = await request('PUT', `/api/users/faculty/${pwdUser}`, { Cookie: pwdCookie.pair }, {
+    const pwdPutValid6 = await request('PUT', `/api/users/faculty/${pwdUser}`, { Cookie: pwdCookie.pair }, {
       currentPassword: pwd128,
+      password: pwd6Letters
+    });
+    const pwdAdminReset5 = await request('PUT', `/api/users/faculty/${pwdUser}`, { Authorization: `Bearer ${tokenAdmin}` }, {
+      password: pwd5
+    });
+    const pwdAdminReset129 = await request('PUT', `/api/users/faculty/${pwdUser}`, { Authorization: `Bearer ${tokenAdmin}` }, {
+      password: pwd129
+    });
+    const pwdAdminResetValid = await request('PUT', `/api/users/faculty/${pwdUser}`, { Authorization: `Bearer ${tokenAdmin}` }, {
       password: pwdUpdated
     });
     const pwdLoginUpdated = await request('POST', '/api/auth/login', {}, {
       role: 'faculty', username: pwdUser, password: pwdUpdated
     });
     assertTest(
+      pwdPutNew5.status === 400 && String(pwdPutNew5.body?.message || '').includes('6') &&
       pwdPutNew129.status === 400 && String(pwdPutNew129.body?.message || '').includes('128') &&
       pwdPutCur129.status === 400 && String(pwdPutCur129.body?.message || '').includes('128') &&
       pwdPutCurNonStr.status === 400 &&
-      pwdPutValid.status === 200 && pwdPutValid.body?.success === true &&
+      pwdPutValid6.status === 200 && pwdPutValid6.body?.success === true &&
+      pwdAdminReset5.status === 400 && String(pwdAdminReset5.body?.message || '').includes('6') &&
+      pwdAdminReset129.status === 400 && String(pwdAdminReset129.body?.message || '').includes('128') &&
+      pwdAdminResetValid.status === 200 && pwdAdminResetValid.body?.success === true &&
       pwdLoginUpdated.status === 200 && pwdLoginUpdated.body?.success === true,
-      'PUT /api/users rejects 129-char new password, 129-char/non-string currentPassword, and accepts valid 128-char change'
+      'PUT /api/users enforces 6-128 policy on self-change and admin reset (5/129 rejected, 6/letters-only accepted) and preserves login'
     );
 
     // Deterministic spy check: over-limit passwords are rejected BEFORE crypto.scrypt is invoked
