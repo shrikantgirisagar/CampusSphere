@@ -432,24 +432,68 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
           const studentTab = document.querySelector('#loginPage .role-tab[data-role="student"]');
           const facultyTab = document.querySelector('#loginPage .role-tab[data-role="faculty"]');
           const adminTab = document.querySelector('#loginPage .role-tab[data-role="admin"]');
-          if (!studentTab || !facultyTab || !adminTab) return false;
+          const headAdminTab = document.querySelector('#loginPage .role-tab[data-role="head_admin"]');
+          if (!studentTab || !facultyTab || !adminTab || !headAdminTab) return false;
 
+          const isFocusedAndActive = (tab) => (
+            document.activeElement === tab &&
+            tab.getAttribute('aria-selected') === 'true' &&
+            tab.classList.contains('active')
+          );
+
+          studentTab.click();
           studentTab.focus();
+
           studentTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true }));
-          const facultyActive = (document.activeElement === facultyTab) || (facultyTab.getAttribute('aria-selected') === 'true');
+          const facultyActive = isFocusedAndActive(facultyTab);
 
-          facultyTab.focus();
           facultyTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true }));
-          const adminActive = (document.activeElement === adminTab) || (adminTab.getAttribute('aria-selected') === 'true');
+          const adminActive = isFocusedAndActive(adminTab);
 
-          adminTab.focus();
           adminTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true }));
-          const wrappedToStudent = (document.activeElement === studentTab) || (studentTab.getAttribute('aria-selected') === 'true');
+          const headAdminActive = isFocusedAndActive(headAdminTab);
 
-          return facultyActive && adminActive && wrappedToStudent;
+          headAdminTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', code: 'ArrowRight', bubbles: true }));
+          const wrappedToStudent = isFocusedAndActive(studentTab);
+
+          return facultyActive && adminActive && headAdminActive && wrappedToStudent;
         })()
       `);
-      logTest('CDP: Login role tabs arrow key cycling (Student -> Faculty -> Admin -> Student wrap)', loginArrowNavResult);
+      logTest('CDP: Login role tabs ArrowRight cycling (Student -> Faculty -> Admin -> Head Admin -> Student wrap)', loginArrowNavResult);
+
+      const loginArrowLeftNavResult = await evalInPage(`
+        (() => {
+          const studentTab = document.querySelector('#loginPage .role-tab[data-role="student"]');
+          const facultyTab = document.querySelector('#loginPage .role-tab[data-role="faculty"]');
+          const adminTab = document.querySelector('#loginPage .role-tab[data-role="admin"]');
+          const headAdminTab = document.querySelector('#loginPage .role-tab[data-role="head_admin"]');
+          if (!studentTab || !facultyTab || !adminTab || !headAdminTab) return false;
+
+          const isFocusedAndActive = (tab) => (
+            document.activeElement === tab &&
+            tab.getAttribute('aria-selected') === 'true' &&
+            tab.classList.contains('active')
+          );
+
+          studentTab.click();
+          studentTab.focus();
+
+          studentTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', code: 'ArrowLeft', bubbles: true }));
+          const wrappedToHeadAdmin = isFocusedAndActive(headAdminTab);
+
+          headAdminTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', code: 'ArrowLeft', bubbles: true }));
+          const backToAdmin = isFocusedAndActive(adminTab);
+
+          adminTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', code: 'ArrowLeft', bubbles: true }));
+          const backToFaculty = isFocusedAndActive(facultyTab);
+
+          facultyTab.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', code: 'ArrowLeft', bubbles: true }));
+          const backToStudent = isFocusedAndActive(studentTab);
+
+          return wrappedToHeadAdmin && backToAdmin && backToFaculty && backToStudent;
+        })()
+      `);
+      logTest('CDP: Login role tabs ArrowLeft cycling (Student -> Head Admin -> Admin -> Faculty -> Student wrap)', loginArrowLeftNavResult);
 
       // 3. Check Modal Escape key handling & focus restoration
       const modalEscapeResult = await evalInPage(`

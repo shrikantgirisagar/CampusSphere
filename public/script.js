@@ -1272,14 +1272,18 @@ async function deleteUserOnServer(role, username) {
   return data;
 }
 
-async function loginOnServer(role, username, password) {
+async function loginOnServer(role, username, password, options = {}) {
+  const payload = { role, username, password };
+  if (options && typeof options.portal === "string" && options.portal.trim()) {
+    payload.portal = options.portal.trim();
+  }
   let response;
   try {
     response = await fetch(`${API_BASE_URL}/api/auth/login`, {
       method: "POST",
       credentials: "include",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ role, username, password })
+      body: JSON.stringify(payload)
     });
   } catch (netErr) {
     throw new Error("Unable to connect to the server. Please check your connection and try again.");
@@ -1310,12 +1314,23 @@ async function loginOnServer(role, username, password) {
       throw err;
     }
     if (response.status === 400 || response.status === 401) {
-      throw new Error((data && data.message) || "Invalid username or password.");
+      const err = new Error((data && data.message) || "Invalid username or password.");
+      err.status = response.status;
+      throw err;
+    }
+    if (response.status === 503) {
+      const err = new Error("The authentication service is temporarily unavailable. Your session has not been cleared. Please try again shortly.");
+      err.status = 503;
+      throw err;
     }
     if (response.status >= 500) {
-      throw new Error("The authentication service is temporarily unavailable. Please try again later.");
+      const err = new Error("The authentication service is temporarily unavailable. Please try again later.");
+      err.status = response.status;
+      throw err;
     }
-    throw new Error((data && data.message) || getStatusErrorMessage(response.status, "Unable to log in."));
+    const err = new Error((data && data.message) || getStatusErrorMessage(response.status, "Unable to log in."));
+    err.status = response.status;
+    throw err;
   }
 
   // Persistent session is managed via HttpOnly cookie; purge any legacy tokens in Web Storage
@@ -2032,13 +2047,17 @@ if (typeof window !== "undefined") {
 }
 
 function setLoginRole(role = "student") {
-  const cleanRole = (role === "faculty" || role === "admin") ? role : "student";
+  const cleanRole = (role === "faculty" || role === "admin" || role === "head_admin") ? role : "student";
   document.querySelectorAll("#loginPage .role-tab").forEach(b => {
     const match = b.dataset.role === cleanRole;
     b.classList.toggle("active", match);
     b.setAttribute("aria-selected", match ? "true" : "false");
   });
   currentRole = cleanRole;
+  const authSwitchBar = document.querySelector("#loginPage .auth-switch-bar");
+  if (authSwitchBar) {
+    authSwitchBar.hidden = cleanRole === "head_admin";
+  }
   resetLoginForm();
   updateLoginUsernameLabel(currentRole);
 }
@@ -3172,6 +3191,26 @@ if ($("loginForm")) $("loginForm").addEventListener("submit", async e => {
   try {
     await withActionLock(submitButton, async () => {
       try {
+        if (currentRole === "head_admin") {
+          const user = await loginOnServer("admin", username, password, { portal: "head_admin" });
+          if (!user || user.role !== "admin" || user.isHeadAdmin !== true) {
+            if (passwordInput) passwordInput.value = "";
+            if ($("loginMessage")) {
+              $("loginMessage").textContent = "Access denied: This login is restricted to authorized Head Admin accounts.";
+              $("loginMessage").className = "message error auth-error-summary";
+            }
+            return;
+          }
+          try {
+            sessionStorage.removeItem("portalUser");
+            sessionStorage.removeItem("portalAuthToken");
+            localStorage.removeItem("portalAuthToken");
+          } catch (_) {}
+          if (passwordInput) passwordInput.value = "";
+          window.location.replace("/head-admin");
+          return;
+        }
+
         const user = await loginOnServer(currentRole, username, password);
         currentUser = user;
         const roleList = USERS[currentRole] || [];
@@ -3193,6 +3232,9 @@ if ($("loginForm")) $("loginForm").addEventListener("submit", async e => {
 
         openPortal();
       } catch (error) {
+        if (currentRole === "head_admin" && passwordInput && error.status !== 503) {
+          passwordInput.value = "";
+        }
         if ($("loginMessage")) {
           const errMsg = error.message || "Unable to log in.";
           $("loginMessage").textContent = errMsg;
@@ -14595,6 +14637,21 @@ async function restorePersistentSession(options = {}) {
   }
 
   if (data && data.authenticated && data.user) {
+    const hashLower = String(window.location.hash || "").toLowerCase();
+    if (
+      (hashLower === "#head-admin-login" || hashLower === "#headadminlogin") &&
+      data.user.role === "admin" &&
+      data.user.isHeadAdmin === true &&
+      data.isHeadAdmin === true
+    ) {
+      try {
+        sessionStorage.removeItem("portalUser");
+        sessionStorage.removeItem("portalAuthToken");
+        localStorage.removeItem("portalAuthToken");
+      } catch (_) {}
+      window.location.replace("/head-admin");
+      return "restored";
+    }
     currentUser = sanitizeClientUser(data.user);
     if (typeof window !== "undefined") window.currentUser = currentUser;
     // Only hydrate and open portal if we are not already showing it for the same active user
@@ -16074,15 +16131,23 @@ if (!IS_STANDALONE_SYLLABUS_PAGE) {
       e.preventDefault();
       closePublicMenu();
       const rawRole = String(btn.getAttribute("data-portal-login") || "student").toLowerCase();
-      const targetRole = (rawRole === "faculty" || rawRole === "admin") ? rawRole : "student";
+      const targetRole = (rawRole === "faculty" || rawRole === "admin" || rawRole === "head_admin") ? rawRole : "student";
       if (typeof setLoginRole === "function") setLoginRole(targetRole);
-      showLogin(true);
+      if (targetRole === "head_admin") {
+        showLogin(false);
+        if (window.location.hash.toLowerCase() !== "#head-admin-login") {
+          window.location.hash = "head-admin-login";
+        }
+      } else {
+        showLogin(true);
+      }
     });
   });
 
   document.querySelectorAll("[data-open-signup]").forEach(btn => {
     btn.addEventListener("click", () => {
       const isFromLoginPage = Boolean(login && login.contains(btn));
+      if (isFromLoginPage && currentRole === "head_admin") return;
       const targetRole = (isFromLoginPage && currentRole === "faculty") ? "faculty" : "student";
       showSignup(targetRole, true);
     });
@@ -16191,6 +16256,9 @@ if (!IS_STANDALONE_SYLLABUS_PAGE) {
       if (!isSignupVisible) {
         showSignup("student", false);
       }
+    } else if (h === "#head-admin-login" || h === "#headadminlogin") {
+      if (typeof setLoginRole === "function") setLoginRole("head_admin");
+      showLogin(false);
     } else if (h === "#faculty-login" || h === "#facultylogin") {
       if (typeof setLoginRole === "function") setLoginRole("faculty");
       showLogin(false);
@@ -16208,6 +16276,9 @@ if (!IS_STANDALONE_SYLLABUS_PAGE) {
      restorePersistentSession() hides this public layer and invokes openPortal(). */
   if (window.location.hash.toLowerCase() === "#signup" || window.location.pathname.toLowerCase().startsWith("/signup")) {
     showSignup("student", false);
+  } else if (window.location.hash.toLowerCase() === "#head-admin-login" || window.location.hash.toLowerCase() === "#headadminlogin") {
+    if (typeof setLoginRole === "function") setLoginRole("head_admin");
+    showLogin(false);
   } else if (window.location.hash.toLowerCase() === "#faculty-login" || window.location.hash.toLowerCase() === "#facultylogin") {
     if (typeof setLoginRole === "function") setLoginRole("faculty");
     showLogin(false);

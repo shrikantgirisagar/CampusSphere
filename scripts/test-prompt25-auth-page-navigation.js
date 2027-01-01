@@ -107,16 +107,16 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
   const footerSection = indexHtml.match(/id="public-footer"[\s\S]*?<\/footer>/)?.[0] || '';
   const portalRoles = Array.from(portalSection.matchAll(/data-portal-login="([^"]+)"/g)).map(m => m[1]);
   const footerPortalRoles = Array.from(footerSection.matchAll(/data-portal-login="([^"]+)"/g)).map(m => m[1]);
-  const expectedPortalRoles = ['student', 'faculty', 'admin', 'admin'];
-  logTest('Dedicated Portals and Footer both route 4 portal links via student/faculty/admin/admin (Head Admin uses admin)',
+  const expectedPortalRoles = ['student', 'faculty', 'admin', 'head_admin'];
+  logTest('Dedicated Portals and Footer both route 4 portal links via student/faculty/admin/head_admin',
     JSON.stringify(portalRoles) === JSON.stringify(expectedPortalRoles) &&
     JSON.stringify(footerPortalRoles) === JSON.stringify(expectedPortalRoles),
     `portals=[${portalRoles}], footer=[${footerPortalRoles}]`);
 
   const loginSection = indexHtml.match(/id="loginPage"[\s\S]*?<\/main>/)?.[0] || '';
   const loginTabRoles = Array.from(loginSection.matchAll(/class="role-tab[^"]*"[^>]*data-role="([^"]+)"/g)).map(m => m[1]);
-  logTest('Login card defines exactly 3 role tabs: student, faculty, admin (no separate Head Admin role tab)',
-    JSON.stringify(loginTabRoles) === JSON.stringify(['student', 'faculty', 'admin']),
+  logTest('Login card defines exactly 4 role tabs: student, faculty, admin, head_admin',
+    JSON.stringify(loginTabRoles) === JSON.stringify(['student', 'faculty', 'admin', 'head_admin']),
     `roles=[${loginTabRoles}]`);
 
   // Public signup supports Student (instant) and Faculty (pending Admin approval); Admin provisioning remains protected.
@@ -405,8 +405,8 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
       // Action 8: Verify Dedicated Portal Cards, Footer Portal Links, and Role Tabs
       console.log('--- Action 8: Dedicated Portals, Footer Links & Login Role Tabs ---');
       const domLoginRoles = await evalInPage(`Array.from(document.querySelectorAll("#loginPage .role-tabs .role-tab")).map(el => el.getAttribute("data-role"))`);
-      logTest('Login DOM contains exactly 3 role tabs: student, faculty, admin',
-        JSON.stringify(domLoginRoles) === JSON.stringify(['student', 'faculty', 'admin']),
+      logTest('Login DOM contains exactly 4 role tabs: student, faculty, admin, head_admin',
+        JSON.stringify(domLoginRoles) === JSON.stringify(['student', 'faculty', 'admin', 'head_admin']),
         `roles=[${domLoginRoles}]`);
 
       async function checkPortalLinks(selector, label) {
@@ -414,7 +414,7 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
           { idx: 0, name: 'Student Portal', role: 'student' },
           { idx: 1, name: 'Faculty Portal', role: 'faculty' },
           { idx: 2, name: 'Admin Portal', role: 'admin' },
-          { idx: 3, name: 'Head Admin Portal', role: 'admin' }
+          { idx: 3, name: 'Head Admin Portal', role: 'head_admin' }
         ];
         const results = [];
         for (const item of expected) {
@@ -436,7 +436,7 @@ const assetDir = fs.existsSync(path.join(rootDir, 'public')) ? path.join(rootDir
           results.push({ ...item, ok, gotRole: info.activeRole, path: info.path });
         }
         const allOk = results.every(r => r.ok);
-        logTest(`${label}: Student/Faculty/Admin/Head Admin map to student/faculty/admin/admin`,
+        logTest(`${label}: Student/Faculty/Admin/Head Admin map to student/faculty/admin/head_admin`,
           allOk,
           results.map(r => `${r.name}=${r.gotRole}`).join(', '));
       }

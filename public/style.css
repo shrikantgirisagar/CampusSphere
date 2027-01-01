@@ -14689,6 +14689,29 @@ button:not(.primary-btn):not(.danger-btn) .btn-spinner {
   transform: none !important;
 }
 
+/* Scoped 2x2 role selector for Common Login (Student, Faculty, Admin, Head Admin) */
+#loginPage .role-tabs {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+#loginPage .role-tab {
+  min-height: 44px !important;
+  white-space: nowrap;
+}
+
+#loginPage .auth-switch-bar[hidden] {
+  display: none !important;
+}
+
+@media (max-width: 420px) {
+  #loginPage .role-tab {
+    min-height: 42px !important;
+    padding: 8px 6px !important;
+    font-size: 12px !important;
+    gap: 5px !important;
+  }
+}
+
 /* Visible Labels (not placeholder-only) */
 .form-group {
   margin-bottom: 16px;
@@ -14782,6 +14805,13 @@ button:not(.primary-btn):not(.danger-btn) .btn-spinner {
 
 .password-wrap input {
   padding-right: 42px !important;
+}
+
+@media screen and (max-width: 768px) {
+  #loginPage #username,
+  #loginPage #password {
+    font-size: 16px !important;
+  }
 }
 
 /* Inline Validation States */
@@ -15147,6 +15177,9 @@ cs-icon {
 }
 .role-tab[data-role="admin"].active .role-icon {
   color: #0284C7;
+}
+.role-tab[data-role="head_admin"].active .role-icon {
+  color: #102A56;
 }
 
 /* Form Input Icon Interaction States */

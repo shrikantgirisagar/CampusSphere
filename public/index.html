@@ -698,13 +698,13 @@
           </div>
         </a>
 
-        <!-- Portal 4: Head Admin Portal (dedicated login page at /head-admin/login; server-verified isHeadAdmin) -->
-        <a href="/head-admin/login" class="portal-card portal-accent-navy reveal-item" aria-label="Head Admin Portal: Sign in with your dedicated Head Admin login">
+        <!-- Portal 4: Head Admin Portal (common login #head-admin-login; server-verified isHeadAdmin) -->
+        <a href="#head-admin-login" data-portal-login="head_admin" class="portal-card portal-accent-navy reveal-item" aria-label="Head Admin Portal: Sign in with your authorized Head Admin account">
           <div class="portal-card-top">
             <div class="hp-icon-pod" aria-hidden="true">
               <cs-icon name="shield-check" size="22" stroke-width="1.9"></cs-icon>
             </div>
-            <span class="portal-role-note">Dedicated Login</span>
+            <span class="portal-role-note">Restricted Access</span>
           </div>
           <div class="portal-card-body">
             <h3 class="portal-card-title">Head Admin Portal</h3>
@@ -905,7 +905,7 @@
           <a href="#login" data-portal-login="student">Student Portal</a>
           <a href="#faculty-login" data-portal-login="faculty">Faculty Portal</a>
           <a href="#login" data-portal-login="admin">Admin Portal</a>
-          <a href="/head-admin/login">Head Admin Portal</a>
+          <a href="#head-admin-login" data-portal-login="head_admin">Head Admin Portal</a>
           <a href="courses.html">Academic Resources</a>
         </div>
 
@@ -1045,6 +1045,7 @@
           <button type="button" class="role-tab active" data-role="student" role="tab" aria-selected="true"><span class="role-icon"><cs-icon name="graduation-cap" size="18"></cs-icon></span><span>Student</span></button>
           <button type="button" class="role-tab" data-role="faculty" role="tab" aria-selected="false"><span class="role-icon"><cs-icon name="presentation" size="18"></cs-icon></span><span>Faculty</span></button>
           <button type="button" class="role-tab" data-role="admin" role="tab" aria-selected="false"><span class="role-icon"><cs-icon name="shield" size="18"></cs-icon></span><span>Admin</span></button>
+          <button type="button" class="role-tab" data-role="head_admin" role="tab" aria-selected="false"><span class="role-icon"><cs-icon name="shield-check" size="18"></cs-icon></span><span>Head Admin</span></button>
         </div>
 
         <div id="loginMessage" class="message auth-error-summary" role="alert" aria-live="polite"></div>
