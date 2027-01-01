@@ -203,7 +203,7 @@
         data: {
           labels,
           datasets: [{
-            label: usesPct ? "CIE Score (%)" : "Total Marks",
+            label: usesPct ? "Internal Marks (%)" : "Total Marks",
             data: values,
             backgroundColor: gradient,
             borderColor: PALETTE.navy,
@@ -220,7 +220,7 @@
             legend: { display: false },
             tooltip: getTooltipConfig(ctxItem => {
               const row = rows[ctxItem.dataIndex] || {};
-              if (row.display) return `CIE: ${row.display}${typeof row.pct === "number" ? ` (${row.pct}%)` : ""}`;
+              if (row.display) return `Marks: ${row.display}${typeof row.pct === "number" ? ` (${row.pct}%)` : ""}`;
               return `${ctxItem.dataset.label}: ${ctxItem.raw}${usesPct ? "%" : ""}`;
             })
           },

@@ -10,8 +10,8 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Aclonica&family=Carter+One&family=Cookie&family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&display=swap" rel="stylesheet">
-  <script src="/js/icons.js?v=20261226_s6"></script>
-  <link rel="stylesheet" href="style.css?v=20270101_font4">
+  <script src="/js/icons.js?v=20270101_stu3"></script>
+  <link rel="stylesheet" href="style.css?v=20270101_stu3">
   <script src="bgcode.js?v=20260916_24"></script>
   <script src="/vendor/chart.umd.min.js"></script>
   <link rel="icon" href="/favicon.ico" sizes="any">
@@ -1345,22 +1345,25 @@
   </main>
 
   <div id="app" class="app hidden">
-    <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-    <aside class="sidebar">
+    <div class="sidebar-backdrop" id="sidebarBackdrop" aria-hidden="true"></div>
+    <aside id="portalSidebar" class="sidebar" aria-label="Portal Navigation">
       <div class="side-brand">
         <div class="brand-left">
           <span class="side-logo-wrap"><img src="CampusSphere-logo.png?v=20261027_opt" alt="CampusSphere Logo" class="side-logo-img"></span>
-          <div><b>CampusSphere</b><small>Academic Portal</small></div>
+          <div class="brand-text"><b>CampusSphere</b><small>Academic Portal</small></div>
         </div>
+        <button type="button" id="sidebarCollapseBtn" class="stu-sidebar-collapse-btn" aria-label="Collapse sidebar navigation" aria-expanded="true" aria-controls="portalSidebar" title="Collapse sidebar">
+          <cs-icon name="panel-left-close" size="18"></cs-icon>
+        </button>
       </div>
-      <nav id="sidebarNav"></nav>
-      <button id="logoutBtn" class="logout-btn">↪ Logout</button>
+      <nav id="sidebarNav" aria-label="Primary"></nav>
+      <button id="logoutBtn" class="logout-btn" type="button">↪ Logout</button>
     </aside>
 
     <section class="main-area">
       <header class="topbar">
         <div style="display: flex; align-items: center; gap: 14px; flex-wrap: wrap;">
-          <button id="sidebarMobileToggle" class="sidebar-mobile-toggle" type="button" aria-label="Toggle navigation menu">☰</button>
+          <button id="sidebarMobileToggle" class="sidebar-mobile-toggle" type="button" aria-label="Open navigation menu" aria-expanded="false" aria-controls="portalSidebar">☰</button>
           <div><span id="pageEyebrow">Dashboard</span>
             <h2 id="pageTitle">Dashboard</h2>
           </div>
@@ -1925,9 +1928,9 @@
   <script src="/js/utils.js?v=20270101_pwd6"></script>
   <script src="/js/api.js?v=20261227_persist1"></script>
   <script src="/js/auth.js?v=20261227_persist1"></script>
-  <script src="/js/charts.js?v=20270101_font4"></script>
+  <script src="/js/charts.js?v=20270101_stu3"></script>
   <script src="/js/dashboard.js?v=20261027_init"></script>
-  <script src="/script.js?v=20270101_font4"></script>
+  <script src="/script.js?v=20270101_stu3"></script>
 </body>
 
 </html>

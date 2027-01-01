@@ -3527,7 +3527,7 @@ function generateAiInsights(analytics, mode = "marks") {
     html += `
       </ul>
       <div style="margin-top:14px; font-size:12px; color:#475569; font-weight:600; display:flex; align-items:center; gap:6px;">
-        <span>${renderIcon("lightbulb", 18)} Pro Tip:</span> Scoring above 75% in internal assessments significantly improves overall final semester GPA.
+        <span>${renderIcon("lightbulb", 18)} Pro Tip:</span> Scoring above 75% in internal assessments strengthens your overall internal academic performance.
       </div>
     `;
     return html;
@@ -4253,7 +4253,14 @@ function openPortal() {
     if (currentUser && currentUser.role) {
       $("app").setAttribute("data-portal-role", currentUser.role);
     }
+    const isStudentRole = Boolean(currentUser && currentUser.role === "student");
+    let savedCollapsed = false;
+    try {
+      savedCollapsed = isStudentRole && localStorage.getItem("cs_student_sidebar_collapsed") === "1";
+    } catch (_) {}
+    $("app").classList.toggle("stu-sidebar-collapsed", savedCollapsed);
   }
+  document.body.classList.remove("stu-drawer-open");
   window.scrollTo(0, 0);
   const sidebarEl = document.querySelector(".sidebar");
   if (sidebarEl) sidebarEl.scrollTop = 0;
@@ -4825,29 +4832,114 @@ function checkPromptDesktopNotifications() {
   }
 }
 
-function buildNav() {
-  let items;
-  if (currentUser && currentUser.role === "student") {
-    items = [["dashboard", "home", "Dashboard"], ["profile", "user", "Profile"], ["advancement", "trending-up", "Advancement"], ["attendance", "bar-chart-3", "Attendance"], ["marks", "trending-up", "Marks"], ["assignments", "file-edit", "Assignments"], ["notes", "book-open", "Notes"], ["timetable", "calendar-days", "Timetable"]];
-  } else if (currentUser && currentUser.role === "faculty") {
-    items = [["dashboard", "home", "Dashboard"], ["profile", "user", "Profile"], ["attendance", "bar-chart-3", "Attendance"], ["marks", "trending-up", "Marks"], ["assignments", "file-edit", "Assignments"], ["notes", "book-open", "Notes"], ["timetable", "calendar-days", "Timetable"]];
-  } else {
-    const progLabel = currentUser && currentUser.isHeadAdmin ? "Progression & Graduation" : "Lifecycle & Graduation";
-    items = [["dashboard", "home", "Dashboard"], ["profile", "user", "Admin Profile"], ["divisions", "school", "Divisions"], ["subjects", "book-open", "Semester Subjects"], ["academicYears", "calendar-range", "Academic Years & Cycles"], ["progression", "trending-up", progLabel], ["students", "users", "Students"], ["faculty", "graduation-cap", "Faculty"], ["timetable", "calendar-days", "Timetable"], ["syllabus", "book-open", "Courses & Syllabus"]];
+function setStudentSidebarCollapsedState(collapsed) {
+  const appEl = $("app");
+  const collapseBtn = $("sidebarCollapseBtn");
+  const isStudent = Boolean(currentUser && currentUser.role === "student");
+  const nextCollapsed = Boolean(isStudent && collapsed);
+  if (appEl) {
+    appEl.classList.toggle("stu-sidebar-collapsed", nextCollapsed);
   }
+  if (collapseBtn) {
+    collapseBtn.setAttribute("aria-expanded", nextCollapsed ? "false" : "true");
+    collapseBtn.setAttribute("aria-label", nextCollapsed ? "Expand sidebar navigation" : "Collapse sidebar navigation");
+    collapseBtn.setAttribute("title", nextCollapsed ? "Expand sidebar" : "Collapse sidebar");
+    collapseBtn.innerHTML = renderIcon(nextCollapsed ? "panel-left-open" : "panel-left-close", { size: 18 });
+  }
+  if (isStudent) {
+    try {
+      localStorage.setItem("cs_student_sidebar_collapsed", nextCollapsed ? "1" : "0");
+    } catch (_) {}
+  }
+}
 
+function setMobileSidebarDrawerOpen(open, options = {}) {
+  const sidebar = document.querySelector(".sidebar");
+  const sidebarBackdrop = $("sidebarBackdrop");
+  const mobileToggle = $("sidebarMobileToggle");
+  const nextOpen = Boolean(open);
+  if (sidebar) sidebar.classList.toggle("open", nextOpen);
+  if (sidebarBackdrop) {
+    sidebarBackdrop.classList.toggle("active", nextOpen);
+    sidebarBackdrop.setAttribute("aria-hidden", nextOpen ? "false" : "true");
+  }
+  if (mobileToggle) {
+    mobileToggle.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+    mobileToggle.setAttribute("aria-label", nextOpen ? "Close navigation menu" : "Open navigation menu");
+  }
+  const isStudent = Boolean(currentUser && currentUser.role === "student");
+  document.body.classList.toggle("stu-drawer-open", nextOpen && isStudent);
+  if (!nextOpen && options.restoreFocus && mobileToggle && typeof mobileToggle.focus === "function") {
+    mobileToggle.focus();
+  }
+}
+
+function buildNav() {
+  const isStudentRole = Boolean(currentUser && currentUser.role === "student");
   const unreadNotesCount = getUnreadNotesCount();
-
   const sidebarNav = $("sidebarNav");
   if (!sidebarNav) return;
 
-  sidebarNav.innerHTML = items.map(([id, icon, label]) => {
-    let badgeMarkup = "";
-    if (id === "notes" && unreadNotesCount > 0) {
-      badgeMarkup = `<span class="nav-badge notes-badge">${unreadNotesCount}</span>`;
+  if (isStudentRole) {
+    const studentNavGroups = [
+      {
+        label: "OVERVIEW",
+        items: [["dashboard", "home", "Dashboard"]]
+      },
+      {
+        label: "ACADEMICS",
+        items: [
+          ["attendance", "bar-chart-3", "Attendance"],
+          ["marks", "trending-up", "Marks"],
+          ["assignments", "file-edit", "Assignments"],
+          ["notes", "book-open", "Study Notes"]
+        ]
+      },
+      {
+        label: "SCHEDULE & CURRICULUM",
+        items: [
+          ["timetable", "calendar-days", "Timetable"],
+          ["syllabus", "book", "Course Syllabus"]
+        ]
+      },
+      {
+        label: "ACCOUNT & PROGRESSION",
+        items: [
+          ["advancement", "award", "Advancement"],
+          ["profile", "user", "My Profile"]
+        ]
+      }
+    ];
+
+    sidebarNav.innerHTML = studentNavGroups.map(group => {
+      const groupHtml = group.items.map(([id, icon, label]) => {
+        const safeId = escapeAttr(id);
+        const safeLabel = escapeHtml(label);
+        const safeAttrLabel = escapeAttr(label);
+        const badgeMarkup = (id === "notes" && unreadNotesCount > 0)
+          ? `<span class="nav-badge notes-badge">${unreadNotesCount}</span>`
+          : "";
+        return `<button type="button" class="nav-item" data-page="${safeId}" title="${safeAttrLabel}" aria-label="${safeAttrLabel}" data-tooltip="${safeAttrLabel}"><span class="stu-nav-icon" aria-hidden="true">${renderIcon(icon, { size: 19 })}</span><span class="stu-nav-label">${safeLabel}</span>${badgeMarkup}</button>`;
+      }).join("");
+      return `<div class="stu-nav-group" role="group" aria-label="${escapeAttr(group.label)}"><div class="stu-nav-group-label" aria-hidden="true">${escapeHtml(group.label)}</div>${groupHtml}</div>`;
+    }).join("");
+  } else {
+    let items;
+    if (currentUser && currentUser.role === "faculty") {
+      items = [["dashboard", "home", "Dashboard"], ["profile", "user", "Profile"], ["attendance", "bar-chart-3", "Attendance"], ["marks", "trending-up", "Marks"], ["assignments", "file-edit", "Assignments"], ["notes", "book-open", "Notes"], ["timetable", "calendar-days", "Timetable"]];
+    } else {
+      const progLabel = currentUser && currentUser.isHeadAdmin ? "Progression & Graduation" : "Lifecycle & Graduation";
+      items = [["dashboard", "home", "Dashboard"], ["profile", "user", "Admin Profile"], ["divisions", "school", "Divisions"], ["subjects", "book-open", "Semester Subjects"], ["academicYears", "calendar-range", "Academic Years & Cycles"], ["progression", "trending-up", progLabel], ["students", "users", "Students"], ["faculty", "graduation-cap", "Faculty"], ["timetable", "calendar-days", "Timetable"], ["syllabus", "book-open", "Courses & Syllabus"]];
     }
-    return `<button class="nav-item" data-page="${id}"><span>${renderIcon(icon, { size: 20 })}</span><span>${label}</span>${badgeMarkup}</button>`;
-  }).join("");
+
+    sidebarNav.innerHTML = items.map(([id, icon, label]) => {
+      let badgeMarkup = "";
+      if (id === "notes" && unreadNotesCount > 0) {
+        badgeMarkup = `<span class="nav-badge notes-badge">${unreadNotesCount}</span>`;
+      }
+      return `<button class="nav-item" data-page="${id}"><span>${renderIcon(icon, { size: 20 })}</span><span>${label}</span>${badgeMarkup}</button>`;
+    }).join("");
+  }
 
   document.querySelectorAll(".nav-item").forEach(b => b.addEventListener("click", () => navigate(b.dataset.page)));
 
@@ -4857,11 +4949,9 @@ function buildNav() {
   }
   updateDesktopNotificationUI();
 
-
-
   const topbarAiBtn = $("topbarAiBtn");
   if (topbarAiBtn) {
-    topbarAiBtn.classList.toggle("hidden", !currentUser || currentUser.role !== "student");
+    topbarAiBtn.classList.toggle("hidden", !isStudentRole);
   }
 
   const userChip = document.querySelector(".user-chip");
@@ -4873,7 +4963,34 @@ function buildNav() {
 
   const logoutBtn = $("logoutBtn");
   if (logoutBtn) {
+    if (isStudentRole) {
+      logoutBtn.innerHTML = `<span class="stu-nav-icon" aria-hidden="true">${renderIcon("log-out", { size: 18 })}</span><span class="stu-logout-label">Logout</span>`;
+      logoutBtn.setAttribute("title", "Logout");
+      logoutBtn.setAttribute("aria-label", "Logout");
+      logoutBtn.setAttribute("data-tooltip", "Logout");
+    } else {
+      logoutBtn.textContent = "↪ Logout";
+      logoutBtn.removeAttribute("title");
+      logoutBtn.removeAttribute("aria-label");
+      logoutBtn.removeAttribute("data-tooltip");
+    }
     logoutBtn.onclick = logout;
+  }
+
+  const collapseBtn = $("sidebarCollapseBtn");
+  if (collapseBtn) {
+    if (isStudentRole) {
+      const appEl = $("app");
+      setStudentSidebarCollapsedState(Boolean(appEl && appEl.classList.contains("stu-sidebar-collapsed")));
+    }
+    if (!collapseBtn.dataset.bound) {
+      collapseBtn.dataset.bound = "1";
+      collapseBtn.onclick = () => {
+        const appEl = $("app");
+        const currentlyCollapsed = Boolean(appEl && appEl.classList.contains("stu-sidebar-collapsed"));
+        setStudentSidebarCollapsedState(!currentlyCollapsed);
+      };
+    }
   }
 
   const mobileToggle = $("sidebarMobileToggle");
@@ -4883,17 +5000,33 @@ function buildNav() {
   if (mobileToggle && !mobileToggle.dataset.bound) {
     mobileToggle.dataset.bound = "1";
     mobileToggle.onclick = () => {
-      if (sidebar) sidebar.classList.toggle("open");
-      if (sidebarBackdrop) sidebarBackdrop.classList.toggle("active");
+      const isOpen = Boolean(sidebar && sidebar.classList.contains("open"));
+      setMobileSidebarDrawerOpen(!isOpen);
     };
   }
 
   if (sidebarBackdrop && !sidebarBackdrop.dataset.bound) {
     sidebarBackdrop.dataset.bound = "1";
     sidebarBackdrop.onclick = () => {
-      if (sidebar) sidebar.classList.remove("open");
-      sidebarBackdrop.classList.remove("active");
+      setMobileSidebarDrawerOpen(false);
     };
+  }
+
+  if (typeof window !== "undefined" && !window.__csDrawerEventsBound) {
+    window.__csDrawerEventsBound = true;
+    document.addEventListener("keydown", e => {
+      if (e.key !== "Escape") return;
+      const activeSidebar = document.querySelector(".sidebar.open");
+      if (!activeSidebar) return;
+      const openModal = document.querySelector(".ai-modal:not(.hidden), .modal-backdrop:not(.hidden), #signupModal:not(.hidden), .schedule-modal-backdrop:not(.hidden)");
+      if (openModal) return;
+      setMobileSidebarDrawerOpen(false, { restoreFocus: true });
+    });
+    window.addEventListener("resize", () => {
+      if (window.innerWidth > 900 && document.querySelector(".sidebar.open")) {
+        setMobileSidebarDrawerOpen(false);
+      }
+    });
   }
 
   updateNotesBadges();
@@ -4919,8 +5052,17 @@ function navigate(page, updateHash = true) {
   // Close mobile sidebar if open
   const sidebar = document.querySelector(".sidebar");
   const sidebarBackdrop = $("sidebarBackdrop");
+  const mobileToggle = $("sidebarMobileToggle");
   if (sidebar) sidebar.classList.remove("open");
-  if (sidebarBackdrop) sidebarBackdrop.classList.remove("active");
+  if (sidebarBackdrop) {
+    sidebarBackdrop.classList.remove("active");
+    sidebarBackdrop.setAttribute("aria-hidden", "true");
+  }
+  if (mobileToggle) {
+    mobileToggle.setAttribute("aria-expanded", "false");
+    mobileToggle.setAttribute("aria-label", "Open navigation menu");
+  }
+  document.body.classList.remove("stu-drawer-open");
 
   // Self-healing check: guarantee sidebar buttons exist in all portals
   const sidebarNav = $("sidebarNav");
@@ -4929,12 +5071,23 @@ function navigate(page, updateHash = true) {
   }
 
   document.querySelectorAll(".nav-item").forEach(b => b.classList.toggle("active", b.dataset.page === page));
+  const isStudentNav = Boolean(currentUser && currentUser.role === "student");
   const titles = {
-    dashboard: "Dashboard", profile: (currentUser && currentUser.role === "admin") ? "Admin Profile & Credentials" : "My Profile", advancement: "Semester Advancement & History", attendance: "Attendance", marks: "Marks",
-    assignments: "Assignments", notes: "Subject Notes", timetable: "Timetable",
-    students: "Students", progression: (currentUser && currentUser.isHeadAdmin) ? "Semester Advancement & Graduation" : "Student Lifecycle & Graduation", faculty: "Faculty", subjects: "Semester-wise Subjects", divisions: "Class Divisions Management",
+    dashboard: "Dashboard",
+    profile: (currentUser && currentUser.role === "admin") ? "Admin Profile & Credentials" : "My Profile",
+    advancement: isStudentNav ? "Advancement" : "Semester Advancement & History",
+    attendance: "Attendance",
+    marks: "Marks",
+    assignments: "Assignments",
+    notes: isStudentNav ? "Study Notes" : "Subject Notes",
+    timetable: "Timetable",
+    students: "Students",
+    progression: (currentUser && currentUser.isHeadAdmin) ? "Semester Advancement & Graduation" : "Student Lifecycle & Graduation",
+    faculty: "Faculty",
+    subjects: "Semester-wise Subjects",
+    divisions: "Class Divisions Management",
     academicYears: "Academic Years & Institutional Cycles",
-    syllabus: (currentUser && currentUser.role === "admin") ? "Courses & Syllabus Management" : "Courses & Syllabus"
+    syllabus: isStudentNav ? "Course Syllabus" : ((currentUser && currentUser.role === "admin") ? "Courses & Syllabus Management" : "Courses & Syllabus")
   };
   const contentEl = $("content");
   if (contentEl) contentEl.classList.remove("cs-stable-update");
@@ -9088,39 +9241,129 @@ const pages = {
     if (currentUser.role === "admin") return adminDashboard();
     if (currentUser.role === "faculty") return facultyDashboard();
     const visibleSubjects = getSubjectsForStudent(currentUser);
+    const activeCatalogSubjectCount = ((ACADEMIC && Array.isArray(ACADEMIC.subjects) && ACADEMIC.subjects.length) ? ACADEMIC.subjects : SUBJECTS).length;
     const stuPlacement = getEffectiveStudentDisplayPlacement(currentUser);
     const record = getStudentRecord(currentUser.username);
     const attSummaries = visibleSubjects.map(s => getSubjectClassesSummary(currentUser.username, s.id)).filter(st => st.hasData);
-    const attendance = attSummaries.length
+    const attCommenced = attSummaries.length > 0;
+    const attendancePct = attCommenced
       ? Math.round(attSummaries.reduce((sum, st) => sum + st.overallPct, 0) / attSummaries.length)
-      : Math.round(recordAverage(record.attendance, visibleSubjects.map(s => s.id)));
-    const assignmentCount = getStudentAssignments(currentUser.username).length;
-    const hasStudentAttData = attSummaries.length > 0;
-    const hasStudentMarksData = visibleSubjects.some(s => computeCieMarkSummary(record.marks[s.id], s.id).hasMarks);
+      : null;
+
+    let attValueDisplay = "--";
+    let attStatusLabel = "Not Commenced";
+    let attToneClass = "is-neutral";
+    let attMetaText = "Classes have not begun";
+    if (attCommenced && attendancePct !== null) {
+      attValueDisplay = `${attendancePct}%`;
+      if (attendancePct >= 75) {
+        attStatusLabel = "Eligible";
+        attToneClass = "is-good";
+        attMetaText = "Meets 75% mandatory threshold";
+      } else if (attendancePct >= 65) {
+        attStatusLabel = "Shortage";
+        attToneClass = "is-warn";
+        attMetaText = "65–74% attendance band";
+      } else {
+        attStatusLabel = "Critical";
+        attToneClass = "is-critical";
+        attMetaText = "Below 65% attendance threshold";
+      }
+    }
+
+    const studentAssignmentsList = getStudentAssignments(currentUser.username);
+    const totalAssignmentsCount = studentAssignmentsList.length;
+    const pendingAssignmentsCount = studentAssignmentsList.filter(a => String((a && a.status) || "Pending").trim().toLowerCase() !== "submitted").length;
+    const submittedAssignmentsCount = Math.max(0, totalAssignmentsCount - pendingAssignmentsCount);
+    const assignToneClass = pendingAssignmentsCount > 0 ? "is-warn" : (totalAssignmentsCount > 0 ? "is-good" : "is-neutral");
+    const assignStatusLabel = pendingAssignmentsCount > 0 ? "Pending Action" : (totalAssignmentsCount > 0 ? "All Submitted" : "None Assigned");
+    const assignMetaText = totalAssignmentsCount > 0
+      ? `${submittedAssignmentsCount} of ${totalAssignmentsCount} submitted`
+      : "No assignments posted yet";
+
+    const subjectMarkSummaries = visibleSubjects.map(s => computeCieMarkSummary(record.marks[s.id], s.id));
+    const postedMarksList = subjectMarkSummaries.filter(m => m && m.hasMarks);
+    const postedMarksCount = postedMarksList.length;
+    const totalSubjectsCount = visibleSubjects.length;
+    const pctMarksEntries = postedMarksList.filter(m => typeof m.pct === "number");
+    const avgMarksPct = pctMarksEntries.length
+      ? Math.round(pctMarksEntries.reduce((sum, m) => sum + m.pct, 0) / pctMarksEntries.length)
+      : null;
+    const marksValueDisplay = postedMarksCount > 0
+      ? (avgMarksPct !== null ? `${avgMarksPct}%` : `${postedMarksCount}/${totalSubjectsCount}`)
+      : "--";
+    const marksToneClass = postedMarksCount > 0 ? "is-info" : "is-neutral";
+    const marksStatusLabel = postedMarksCount > 0 ? "Marks Posted" : "Awaiting Marks";
+    const marksMetaText = postedMarksCount > 0
+      ? `${postedMarksCount} of ${totalSubjectsCount} subjects posted`
+      : "Not Posted";
+
+    const hasStudentAttData = attCommenced;
+    const hasStudentMarksData = postedMarksCount > 0;
     const isGraduatedArchive = (String(currentUser.status || "active").trim().toLowerCase() || "active") === "graduated";
-    const statusBadgeText = isGraduatedArchive ? "Alumni Archive (Read-Only)" : "Active Enrollment";
+    const statusBadgeLabel = isGraduatedArchive ? "Alumni Archive (Read-Only)" : "Active Enrollment";
     const statusBadgeTitle = isGraduatedArchive ? "Academic Status: Graduated — Alumni Archive (Read-Only)" : "Academic Status: Active Enrollment";
-    return `${getStudentPlacementPendingBannerMarkup(currentUser)}<div class="welcome student-welcome">
-      <div class="welcome-copy">
-        <p class="eyebrow">Academic Overview • Student Portal</p>
-        <h1>${escapeHtml(currentUser.name)}</h1>
-        <p class="welcome-meta">${escapeHtml(currentUser.course || "Bachelor of Computer Applications (BCA)")} • ${escapeHtml(stuPlacement.semester || "1st Semester")}${stuPlacement.division ? ` • ${escapeHtml(stuPlacement.division)}` : ""} • Academic Year: ${escapeHtml(window.activeInstitutionalAcademicYear || "Not configured")}</p>
+
+    return `${getStudentPlacementPendingBannerMarkup(currentUser)}
+    <section class="stu-hero-card">
+      <div class="stu-hero-main">
+        <p class="stu-hero-tagline">The Digital Academic Campus of Bharatesh BCA</p>
+        <div class="stu-hero-title-row">
+          <div>
+            <span class="stu-hero-eyebrow">Academic Overview • Student Portal</span>
+            <h1>${escapeHtml(currentUser.name)}</h1>
+          </div>
+          <div class="student-status-badge stu-status-pill ${isGraduatedArchive ? "is-archive" : ""}" title="${escapeAttr(statusBadgeTitle)}">
+            <span class="status-indicator-dot" aria-hidden="true"></span>
+            <span class="status-indicator-text">${escapeHtml(statusBadgeLabel)}</span>
+          </div>
+        </div>
+        <div class="stu-hero-placement-row">
+          <span class="stu-meta-pill">${renderIcon("graduation-cap", 15)} ${escapeHtml(currentUser.course || "Bachelor of Computer Applications (BCA)")}</span>
+          <span class="stu-meta-pill">${renderIcon("layers", 15)} ${escapeHtml(stuPlacement.semester || "1st Semester")}</span>
+          ${stuPlacement.division ? `<span class="stu-meta-pill">${renderIcon("users", 15)} ${escapeHtml(stuPlacement.division)}</span>` : ""}
+          <span class="stu-meta-pill">${renderIcon("calendar", 15)} AY ${escapeHtml(window.activeInstitutionalAcademicYear || "Not configured")}</span>
+        </div>
       </div>
-      <div class="student-status-badge" title="${escapeAttr(statusBadgeTitle)}">
-        <span class="status-indicator-dot" aria-hidden="true"></span>
-        <span class="status-indicator-text">${escapeHtml(statusBadgeText)}</span>
-      </div>
+    </section>
+
+    <div class="stu-kpi-grid">
+      <button type="button" class="stu-kpi-card" data-navigate="attendance">
+        <div class="stu-kpi-head">
+          <span class="stu-kpi-icon is-emerald" aria-hidden="true">${renderIcon("bar-chart-3", 19)}</span>
+          <span class="stu-kpi-status ${escapeAttr(attToneClass)}">${escapeHtml(attStatusLabel)}</span>
+        </div>
+        <div class="stu-kpi-value">${escapeHtml(attValueDisplay)}</div>
+        <div class="stu-kpi-label">Attendance</div>
+        <div class="stu-kpi-meta">${escapeHtml(attMetaText)}</div>
+      </button>
+
+      <button type="button" class="stu-kpi-card" data-navigate="assignments">
+        <div class="stu-kpi-head">
+          <span class="stu-kpi-icon is-amber" aria-hidden="true">${renderIcon("file-edit", 19)}</span>
+          <span class="stu-kpi-status ${escapeAttr(assignToneClass)}">${escapeHtml(assignStatusLabel)}</span>
+        </div>
+        <div class="stu-kpi-value">${pendingAssignmentsCount}</div>
+        <div class="stu-kpi-label">Pending Assignments</div>
+        <div class="stu-kpi-meta">${escapeHtml(assignMetaText)}</div>
+      </button>
+
+      <button type="button" class="stu-kpi-card" data-navigate="marks">
+        <div class="stu-kpi-head">
+          <span class="stu-kpi-icon is-blue" aria-hidden="true">${renderIcon("trending-up", 19)}</span>
+          <span class="stu-kpi-status ${escapeAttr(marksToneClass)}">${escapeHtml(marksStatusLabel)}</span>
+        </div>
+        <div class="stu-kpi-value">${escapeHtml(marksValueDisplay)}</div>
+        <div class="stu-kpi-label">Internal Marks</div>
+        <div class="stu-kpi-meta">${escapeHtml(marksMetaText)}</div>
+      </button>
     </div>
-    <div class="stat-grid stat-grid-3">
-      <div class="stat" data-navigate="attendance" style="cursor: pointer;"><span>${renderIcon("book-open", 18)}</span><b>${visibleSubjects.length}</b><small>Enrolled Subjects</small></div>
-      <div class="stat" data-navigate="attendance" style="cursor: pointer;"><span>${renderIcon("bar-chart-3", 18)}</span><b>${attendance}%</b><small>Average Attendance</small></div>
-      <div class="stat" data-navigate="assignments" style="cursor: pointer;"><span>${renderIcon("file-edit", 18)}</span><b>${assignmentCount}</b><small>Active Assignments</small></div>
-    </div>
-    <section class="panel cs-analytics-section" style="margin-top: 18px; margin-bottom: 20px;">
+
+    <section class="panel cs-analytics-section stu-overview-panel">
       <div class="panel-head">
         <div>
-          <h3>Academic Analytics Overview</h3>
-          <span class="panel-subtitle">Live Chart.js insights computed directly from your verified attendance and CIE records</span>
+          <h3>Academic Overview</h3>
+          <span class="panel-subtitle">Visual summary from your verified attendance and internal marks records</span>
         </div>
         <span class="badge">Live Data</span>
       </div>
@@ -9139,7 +9382,7 @@ const pages = {
           ` : `
             <div class="analytics-empty-state">
               <div class="analytics-empty-icon" aria-hidden="true">${renderIcon("bar-chart-3", 22)}</div>
-              <strong>No Attendance Recorded Yet</strong>
+              <strong>Classes Not Commenced</strong>
               <span>Once faculty record daily lectures, your subject-wise attendance overview will appear here automatically.</span>
             </div>
           `}
@@ -9147,36 +9390,37 @@ const pages = {
         <div class="analytics-chart-card">
           <div class="analytics-chart-head">
             <div>
-              <h4>CIE Internal Performance</h4>
-              <p>Continuous internal evaluation scores posted by faculty</p>
+              <h4>Internal Marks Overview</h4>
+              <p>Internal assessment marks posted by faculty</p>
             </div>
           </div>
           ${hasStudentMarksData ? `
             <div class="analytics-canvas-wrap">
-              <canvas id="studentDashboardMarksChart" aria-label="Student subject-wise CIE performance bar chart" role="img"></canvas>
+              <canvas id="studentDashboardMarksChart" aria-label="Student subject-wise internal marks performance bar chart" role="img"></canvas>
             </div>
           ` : `
             <div class="analytics-empty-state">
               <div class="analytics-empty-icon" aria-hidden="true">${renderIcon("trending-up", 22)}</div>
               <strong>Awaiting Marks</strong>
-              <span>Internal assessment charts populate automatically once your faculty post verified CIE marks.</span>
+              <span>Internal assessment charts populate automatically once your faculty post verified internal marks.</span>
             </div>
           `}
         </div>
       </div>
     </section>
-    <section class="panel academic-services-panel" style="margin-top: 18px; margin-bottom: 22px;">
+
+    <section class="panel academic-services-panel stu-services-panel">
       <div class="panel-head">
         <div>
-          <h3>Academic Services &amp; Portal Modules</h3>
-          <span class="panel-subtitle">Direct access to attendance, internal evaluations, and curriculum</span>
+          <h3>Academic Services</h3>
+          <span class="panel-subtitle">Quick access across your courses, assessments, and schedule</span>
         </div>
       </div>
-      <div class="academic-services-grid">
-        <div class="service-card service-card-emerald" data-navigate="attendance" role="button" tabindex="0" aria-label="Attendance Ledger: Monitor lecture logs and 75% margin">
+      <div class="academic-services-grid stu-services-grid">
+        <div class="service-card service-card-emerald" data-navigate="attendance" role="button" tabindex="0" aria-label="Attendance: Monitor lecture logs and 75% threshold">
           <div class="service-card-body">
-            <h4 class="service-card-title">Attendance Ledger</h4>
-            <p class="service-card-desc">Real-time attendance logs, subject tracking, and consecutive class calculations.</p>
+            <h4 class="service-card-title">Attendance</h4>
+            <p class="service-card-desc">Lecture logs, subject percentages, and consecutive class margin tracking.</p>
             <div class="service-card-action">
               <span>View Attendance</span>
               <span class="service-action-arrow" aria-hidden="true">→</span>
@@ -9187,12 +9431,12 @@ const pages = {
           </div>
         </div>
 
-        <div class="service-card service-card-violet" data-navigate="marks" role="button" tabindex="0" aria-label="Internal Evaluation: View continuous assessment and IA tests">
+        <div class="service-card service-card-violet" data-navigate="marks" role="button" tabindex="0" aria-label="Marks: View 1st Internal, 2nd Internal, and Assignment marks">
           <div class="service-card-body">
-            <h4 class="service-card-title">Continuous Evaluation</h4>
-            <p class="service-card-desc">Review 1st Internal, 2nd Internal, and Assignment assessment scores.</p>
+            <h4 class="service-card-title">Marks</h4>
+            <p class="service-card-desc">Review 1st Internal, 2nd Internal, and Assignment marks ledger.</p>
             <div class="service-card-action">
-              <span>View CIE Ledger</span>
+              <span>View Marks Ledger</span>
               <span class="service-action-arrow" aria-hidden="true">→</span>
             </div>
           </div>
@@ -9201,10 +9445,38 @@ const pages = {
           </div>
         </div>
 
-        <div class="service-card service-card-rose" data-navigate="timetable" role="button" tabindex="0" aria-label="Weekly Timetable: Class schedule and daily lecture slots">
+        <div class="service-card service-card-indigo" data-navigate="assignments" role="button" tabindex="0" aria-label="Assignments: Check pending tasks and download instructions">
           <div class="service-card-body">
-            <h4 class="service-card-title">Class Schedule</h4>
-            <p class="service-card-desc">Weekly lecture timetable, lab sessions, and classroom timings.</p>
+            <h4 class="service-card-title">Assignments</h4>
+            <p class="service-card-desc">Track deadlines, submission statuses, and attached course tasks.</p>
+            <div class="service-card-action">
+              <span>Open Assignments</span>
+              <span class="service-action-arrow" aria-hidden="true">→</span>
+            </div>
+          </div>
+          <div class="academic-illust-pod" aria-hidden="true">
+            ${renderAcademicIllustration("assignments", 52)}
+          </div>
+        </div>
+
+        <div class="service-card service-card-teal" data-navigate="notes" role="button" tabindex="0" aria-label="Study Notes: Verified syllabus materials and PDFs">
+          <div class="service-card-body">
+            <h4 class="service-card-title">Study Notes</h4>
+            <p class="service-card-desc">Subject study materials, lab manuals, and faculty notes repository.</p>
+            <div class="service-card-action">
+              <span>Access Study Notes</span>
+              <span class="service-action-arrow" aria-hidden="true">→</span>
+            </div>
+          </div>
+          <div class="academic-illust-pod" aria-hidden="true">
+            ${renderAcademicIllustration("notes", 52)}
+          </div>
+        </div>
+
+        <div class="service-card service-card-rose" data-navigate="timetable" role="button" tabindex="0" aria-label="Timetable: Weekly class schedule and daily lecture slots">
+          <div class="service-card-body">
+            <h4 class="service-card-title">Timetable</h4>
+            <p class="service-card-desc">Weekly lecture timetable, practical lab slots, and classroom timings.</p>
             <div class="service-card-action">
               <span>Open Timetable</span>
               <span class="service-action-arrow" aria-hidden="true">→</span>
@@ -9215,24 +9487,10 @@ const pages = {
           </div>
         </div>
 
-        <div class="service-card service-card-teal" data-navigate="notes" role="button" tabindex="0" aria-label="Study Notes: Verified syllabus materials and PDFs">
+        <div class="service-card service-card-blue" data-navigate="syllabus" role="button" tabindex="0" aria-label="Course Syllabus: ${activeCatalogSubjectCount} active BCA subjects catalog and units">
           <div class="service-card-body">
-            <h4 class="service-card-title">Study Materials &amp; Notes</h4>
-            <p class="service-card-desc">Subject study materials, lab manuals, and faculty notes repository.</p>
-            <div class="service-card-action">
-              <span>Access Notes</span>
-              <span class="service-action-arrow" aria-hidden="true">→</span>
-            </div>
-          </div>
-          <div class="academic-illust-pod" aria-hidden="true">
-            ${renderAcademicIllustration("notes", 52)}
-          </div>
-        </div>
-
-        <div class="service-card service-card-blue" data-navigate="subjects" role="button" tabindex="0" aria-label="Curriculum & Syllabus: 55 BCA subjects catalog and credits">
-          <div class="service-card-body">
-            <h4 class="service-card-title">Course Curriculum</h4>
-            <p class="service-card-desc">Institutional syllabus outlines, subject credit allocations, and course units.</p>
+            <h4 class="service-card-title">Course Syllabus</h4>
+            <p class="service-card-desc">Explore ${activeCatalogSubjectCount} active BCA subjects, institutional syllabus PDFs, and units.</p>
             <div class="service-card-action">
               <span>Explore Syllabus</span>
               <span class="service-action-arrow" aria-hidden="true">→</span>
@@ -9244,17 +9502,21 @@ const pages = {
         </div>
       </div>
     </section>
-    <section class="panel">
+
+    <section class="panel stu-subjects-panel">
       <div class="panel-head">
         <div>
           <h3>Subject Overview</h3>
-          <span class="panel-subtitle">Continuous internal evaluation &amp; verified course list</span>
+          <span class="panel-subtitle">Internal marks &amp; attendance standing across ${totalSubjectsCount} semester subjects</span>
         </div>
       </div>
-      <div class="subject-grid">${visibleSubjects.map(s => {
+      <div class="subject-grid stu-subject-grid">${visibleSubjects.map(s => {
       const cie = computeCieMarkSummary(record.marks[s.id], s.id);
-      const markValue = cie.hasMarks ? escapeHtml(cie.display) : "Awaiting Marks";
-      return `<div class="subject-card">
+      const att = getSubjectClassesSummary(currentUser.username, s.id);
+      const markValue = cie.hasMarks ? cie.display : "Awaiting Marks";
+      const attSubDisplay = att.hasData ? `${att.overallPct}%` : "Not Commenced";
+      const attTone = !att.hasData ? "is-neutral" : (att.overallPct >= 75 ? "is-good" : (att.overallPct >= 65 ? "is-warn" : "is-critical"));
+      return `<div class="subject-card stu-subject-card">
         <div class="subject-card-lead">
           <span class="subject-code-badge">${escapeHtml(s.short)}</span>
           <div class="subject-meta">
@@ -9262,9 +9524,15 @@ const pages = {
             <small>${escapeHtml(s.name)}</small>
           </div>
         </div>
-        <div class="subject-card-tail">
-          <span class="subject-eval-label">CIE Score</span>
-          <strong class="subject-score-pill">${markValue}</strong>
+        <div class="stu-subject-metrics">
+          <div class="subject-card-tail">
+            <span class="subject-eval-label">Attendance</span>
+            <strong class="stu-subject-pill ${escapeAttr(attTone)}">${escapeHtml(attSubDisplay)}</strong>
+          </div>
+          <div class="subject-card-tail">
+            <span class="subject-eval-label">Internal Marks</span>
+            <strong class="subject-score-pill">${escapeHtml(markValue)}</strong>
+          </div>
         </div>
       </div>`;
     }).join("")}</div>
@@ -9322,11 +9590,11 @@ const pages = {
         `</div>`
         : `<b style="color: #64748b; font-size: 14px; display: block;">${isConfigured ? "No practical lab subjects for this semester" : "Please select your semester in Edit Profile to view enrolled labs"}</b>`;
 
-      return `<section class="panel profile">
+      return `<section class="panel profile stu-profile-panel">
         ${archiveBanner}
         ${getStudentPlacementPendingBannerMarkup(currentUser)}
         ${setupBanner}
-        <div class="profile-head">
+        <div class="profile-head stu-profile-head">
           <div class="profile-avatar-container">
             <img src="${escapeHtml(getProfilePicUrl(currentUser))}" alt="${escapeHtml(currentUser.name)}" class="profile-picture-img">
           </div>
@@ -9334,7 +9602,7 @@ const pages = {
             <h2>${escapeHtml(currentUser.name)} <span class="role-badge-chip">${renderIcon("graduation-cap", 18)} Student</span></h2>
             <p>${escapeHtml(subtitleText)}</p>
           </div>
-          ${isGraduatedArchive ? `<span class="status warn" style="padding:6px 12px;">Read-Only Archive</span>` : `<div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+          ${isGraduatedArchive ? `<span class="status warn" style="padding:6px 12px;">Read-Only Archive</span>` : `<div class="stu-profile-actions">
             <button id="openStudentCredentialsBtn" class="primary-btn profile-edit-btn" type="button" style="width: auto !important; margin: 0; padding: 10px 18px;">
               <span>${renderIcon("pen-square", 18)} Edit Details</span>
             </button>
@@ -9345,9 +9613,9 @@ const pages = {
         </div>
         ${statusMarkup}
         <div class="profile-subhead">
-          <h3>Personal & Academic Information</h3>
+          <h3>Personal &amp; Academic Information</h3>
         </div>
-        <div class="info-grid profile-info-grid">
+        <div class="info-grid profile-info-grid stu-profile-info-grid">
           <div><small>Full Name</small><b>${escapeHtml(currentUser.name)}</b></div>
           <div><small>Username</small><b>${escapeHtml(currentUser.username)}</b></div>
           <div><small>Division</small><b>${escapeHtml(div)}</b></div>
@@ -10310,32 +10578,33 @@ const pages = {
 
     return `
       ${getStudentPlacementPendingBannerMarkup(currentUser)}
-      <section class="panel">
-        <div class="panel-head">
+      <section class="panel stu-page-panel">
+        <div class="panel-head stu-page-header">
           <div>
             <h3>Subject Attendance Summary</h3>
-            <small style="color:#64748b;">Institutional course-wise attendance tracking & examination eligibility criteria (75% minimum)</small>
+            <small class="stu-page-subtitle">Course-wise attendance tracking &amp; 75% mandatory eligibility criteria • ${escapeHtml(stuPlacement.semester || "1st Semester")}</small>
           </div>
-          <div style="display:flex; gap:10px; align-items:center;">
+          <div class="stu-header-actions">
             <button type="button" class="ai-analysis-btn ai-analysis-btn-sm" data-action="open-ai-analysis" data-username="${encodeURIComponent(currentUser.username)}" data-analysis-type="attendance">
               <span>${renderIcon("bar-chart-3", 18)} AI Attendance Analysis</span>
             </button>
           </div>
         </div>
 
-        <div class="attendance-criteria-card" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; padding:14px 18px; margin-bottom:18px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+        <div class="attendance-criteria-card stu-info-callout">
           <div>
-            <h4 style="margin:0 0 4px 0; font-size:13.5px; font-weight:700; color:#1e293b; display:flex; align-items:center; gap:6px;">
+            <h4 class="stu-callout-title">
               <span>${renderIcon("shield-alert", 17)}</span> Institutional Eligibility Standard: Minimum 75% Attendance
             </h4>
-            <p style="margin:0; font-size:12px; color:#64748b;">
-              Continuous tracking per course. Minimum 75% aggregate attendance is mandatory for university examination hall ticket eligibility.
+            <p class="stu-callout-desc">
+              Continuous tracking per subject. Minimum 75% aggregate attendance is required for university examination hall ticket eligibility.
             </p>
           </div>
-          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+          <div class="stu-att-legend">
             <span class="attendance-status-chip status-eligible">✓ &gt;= 75% Eligible</span>
-            <span class="attendance-status-chip status-warning">⚠ 65–74% Warning</span>
-            <span class="attendance-status-chip status-critical">✕ &lt; 65% Shortage</span>
+            <span class="attendance-status-chip status-warning">⚠ 65–74% Shortage</span>
+            <span class="attendance-status-chip status-critical">✕ &lt; 65% Critical</span>
+            <span class="attendance-status-chip status-neutral">-- Not Commenced</span>
           </div>
         </div>
 
@@ -10343,7 +10612,7 @@ const pages = {
           <table>
             <thead>
               <tr>
-                <th>Subject Name & Code</th>
+                <th>Subject Name &amp; Code</th>
                 <th style="text-align:center;">Conducted</th>
                 <th style="text-align:center;">Attended</th>
                 <th style="text-align:center;">Attendance %</th>
@@ -10355,7 +10624,6 @@ const pages = {
               ${ids.map(id => {
                 const s = subjectById(id);
                 const stats = getSubjectClassesSummary(currentUser.username, id);
-                const hasConducted = stats.hasData && stats.hasSessionCount && stats.classesTaken > 0;
                 const isLegacyPctOnly = stats.hasData && !stats.hasSessionCount;
 
                 let statusBadge = "";
@@ -10363,12 +10631,15 @@ const pages = {
                 let pctBadge = "";
 
                 if (!stats.hasData) {
-                  pctBadge = `<span class="chip-sm" style="background:#f1f5f9; color:#94a3b8; font-weight:600;">—</span>`;
-                  statusBadge = `<span class="attendance-status-chip status-neutral">Classes not commenced</span>`;
-                  marginText = `<span style="color:#94a3b8; font-size:12px;">No sessions logged</span>`;
+                  pctBadge = `<span class="chip-sm" style="background:#f1f5f9; color:#64748b; font-weight:700;">--</span>`;
+                  statusBadge = `<span class="attendance-status-chip status-neutral">Not Commenced</span>`;
+                  marginText = `<span style="color:#64748b; font-size:12px;">Classes have not begun</span>`;
                 } else if (isLegacyPctOnly) {
-                  pctBadge = `<div class="att-circle-badge ${stats.overallPct >= 75 ? 'good' : 'warn'}">${stats.overallPct}%</div>`;
-                  statusBadge = `<span class="attendance-status-chip ${stats.overallPct >= 75 ? 'status-eligible' : 'status-warning'}">${stats.overallPct >= 75 ? '✓ Eligible' : '⚠ Below 75%'}</span>`;
+                  const legTone = stats.overallPct >= 75 ? "good" : (stats.overallPct >= 65 ? "warn" : "bad");
+                  const legChip = stats.overallPct >= 75 ? "status-eligible" : (stats.overallPct >= 65 ? "status-warning" : "status-critical");
+                  const legLabel = stats.overallPct >= 75 ? "✓ Eligible" : (stats.overallPct >= 65 ? "⚠ Shortage" : "✕ Critical");
+                  pctBadge = `<div class="att-circle-badge ${legTone}">${stats.overallPct}%</div>`;
+                  statusBadge = `<span class="attendance-status-chip ${legChip}">${legLabel}</span>`;
                   marginText = `<span style="color:#64748b; font-size:12px;">Session count unavailable</span>`;
                 } else if (stats.overallPct >= 75) {
                   pctBadge = `<div class="att-circle-badge good">${stats.overallPct}%</div>`;
@@ -10376,12 +10647,12 @@ const pages = {
                   marginText = `<span style="color:#15803d; font-size:12px; font-weight:600;">+${stats.canMiss} ${stats.canMiss === 1 ? 'class' : 'classes'} buffer</span>`;
                 } else if (stats.overallPct >= 65) {
                   pctBadge = `<div class="att-circle-badge warn">${stats.overallPct}%</div>`;
-                  statusBadge = `<span class="attendance-status-chip status-warning">⚠ Shortage Warning</span>`;
-                  marginText = `<span style="color:#b45309; font-size:12px; font-weight:600;">Needs ${stats.neededFor75} ${stats.neededFor75 === 1 ? 'class' : 'classes'} to reach 75%</span>`;
+                  statusBadge = `<span class="attendance-status-chip status-warning">⚠ Shortage</span>`;
+                  marginText = `<span style="color:#b45309; font-size:12px; font-weight:600;">Needs ${stats.neededFor75} ${stats.neededFor75 === 1 ? 'class' : 'classes'} for 75%</span>`;
                 } else {
                   pctBadge = `<div class="att-circle-badge warn" style="background:#fee2e2; color:#b91c1c; border-color:#fecaca;">${stats.overallPct}%</div>`;
-                  statusBadge = `<span class="attendance-status-chip status-critical">✕ Critical Shortage</span>`;
-                  marginText = `<span style="color:#b91c1c; font-size:12px; font-weight:600;">Needs ${stats.neededFor75} ${stats.neededFor75 === 1 ? 'class' : 'classes'} to reach 75%</span>`;
+                  statusBadge = `<span class="attendance-status-chip status-critical">✕ Critical</span>`;
+                  marginText = `<span style="color:#b91c1c; font-size:12px; font-weight:600;">Needs ${stats.neededFor75} ${stats.neededFor75 === 1 ? 'class' : 'classes'} for 75%</span>`;
                 }
 
                 return `
@@ -10392,8 +10663,8 @@ const pages = {
                         <small style="color:#64748b; font-size:11.5px;">${escapeHtml(s.short)} • ${escapeHtml(s.credits || 3)} Credits</small>
                       </div>
                     </td>
-                    <td style="text-align:center; font-weight:700; color:#334155; font-size:14px;">${stats.classesTaken !== null ? stats.classesTaken : '<span style="color:#64748b; font-size:12px; font-weight:600;">Unavailable</span>'}</td>
-                    <td style="text-align:center; font-weight:700; color:#334155; font-size:14px;">${stats.classesAttended !== null ? stats.classesAttended : '<span style="color:#64748b; font-size:12px; font-weight:600;">Unavailable</span>'}</td>
+                    <td style="text-align:center; font-weight:700; color:#334155; font-size:14px;">${stats.classesTaken !== null ? stats.classesTaken : '<span style="color:#64748b; font-size:12px; font-weight:600;">--</span>'}</td>
+                    <td style="text-align:center; font-weight:700; color:#334155; font-size:14px;">${stats.classesAttended !== null ? stats.classesAttended : '<span style="color:#64748b; font-size:12px; font-weight:600;">--</span>'}</td>
                     <td style="text-align:center; vertical-align:middle;">${pctBadge}</td>
                     <td style="text-align:center; vertical-align:middle;">${statusBadge}</td>
                     <td style="text-align:center; vertical-align:middle;">${marginText}</td>
@@ -10405,9 +10676,13 @@ const pages = {
         </div>
       </section>
 
-      <section class="panel" style="margin-top:24px;">
+      <section class="panel stu-page-panel" style="margin-top:20px;">
         <div class="panel-head">
-          <h3>My Daily Attendance Log</h3>
+          <div>
+            <h3>My Daily Attendance Log</h3>
+            <span class="panel-subtitle">Tap any date row to inspect subject-wise lecture records</span>
+          </div>
+          <span class="badge">${sortedDateKeys.length} ${sortedDateKeys.length === 1 ? "Date" : "Dates"}</span>
         </div>
         ${myLogRows ? `
           <div class="table-wrap">
@@ -10425,7 +10700,7 @@ const pages = {
             </table>
           </div>
         ` : `
-          <p style="color:#64748b; font-size:14px; padding:12px 0;">No daily attendance records logged yet.</p>
+          <div class="empty-state">No daily attendance records logged yet.</div>
         `}
       </section>
     `;
@@ -10680,13 +10955,13 @@ const pages = {
 
     return `
       ${getStudentPlacementPendingBannerMarkup(currentUser)}
-      <section class="panel">
-        <div class="panel-head">
+      <section class="panel stu-page-panel">
+        <div class="panel-head stu-page-header">
           <div>
             <h3>Academic Marks Statement</h3>
-            <small style="color:#64748b;">Continuous Internal Evaluation (CIE) Ledger • ${escapeHtml(stuPlacement.semester || '1st Semester')} (${escapeHtml(stuPlacement.division || 'Div A')})</small>
+            <small class="stu-page-subtitle">Internal Marks Ledger • ${escapeHtml(stuPlacement.semester || '1st Semester')} (${escapeHtml(stuPlacement.division || 'Div A')})</small>
           </div>
-          <div style="display:flex; gap:10px; align-items:center;">
+          <div class="stu-header-actions">
             <button type="button" class="ai-analysis-btn ai-analysis-btn-sm" data-action="open-ai-analysis" data-username="${encodeURIComponent(currentUser.username)}" data-analysis-type="marks">
               <span>${renderIcon("trending-up", 18)} AI Marks Analysis</span>
             </button>
@@ -10694,10 +10969,10 @@ const pages = {
           </div>
         </div>
 
-        <div class="marks-info-banner" style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:12px; padding:12px 18px; margin-bottom:18px; display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+        <div class="marks-info-banner stu-info-callout">
           <p style="margin:0; font-size:12.5px; color:#475569; display:flex; align-items:flex-start; gap:8px;">
             <span style="flex-shrink:0; margin-top:2px;">${renderIcon("info", 16)}</span>
-            <span><strong>Continuous Internal Evaluation (CIE):</strong> Reflects verified classroom assessments and assignments. Semester-end university examinations are conducted separately as per Rani Channamma University schedules.</span>
+            <span><strong>Internal Marks Assessment:</strong> Reflects verified classroom assessments and assignments. Unposted components display <strong>Not Posted</strong> / <strong>--</strong> / <strong>Awaiting Marks</strong>.</span>
           </p>
           <span class="badge" style="background:#e0e7ff; color:#3730a3; font-weight:700;">Internal Assessment Only</span>
         </div>
@@ -10711,7 +10986,7 @@ const pages = {
                 <th>1st Internal</th>
                 <th>2nd Internal</th>
                 <th>Assignment</th>
-                <th>Total CIE Marks</th>
+                <th>Total Marks</th>
                 <th>Evaluation Status</th>
               </tr>
             </thead>
@@ -10902,14 +11177,20 @@ const pages = {
       </section>`;
     }
     const list = getStudentAssignments(currentUser.username);
+    const pendingCount = list.filter(a => String((a && a.status) || "Pending").trim().toLowerCase() !== "submitted").length;
+    const submittedCount = Math.max(0, list.length - pendingCount);
     const isGraduatedArchive = (String(currentUser.status || "active").trim().toLowerCase() || "active") === "graduated";
-    return `${getStudentPlacementPendingBannerMarkup(currentUser)}<section class="panel">
-      <div class="panel-head">
+    return `${getStudentPlacementPendingBannerMarkup(currentUser)}<section class="panel stu-page-panel">
+      <div class="panel-head stu-page-header">
         <div>
           <h3>My Assignments</h3>
-          <small style="color:#64748b;">View assignment details and submission status</small>
+          <small class="stu-page-subtitle">View assignment instructions, downloads, and submission status</small>
         </div>
-        <span class="badge">${isGraduatedArchive ? "Archive Read-Only" : "Student View"}</span>
+        <div class="stu-header-actions">
+          <span class="chip-sm stu-pill-warn">${pendingCount} Pending</span>
+          <span class="chip-sm stu-pill-good">${submittedCount} Submitted</span>
+          <span class="badge">${isGraduatedArchive ? "Archive Read-Only" : "Student View"}</span>
+        </div>
       </div>
       <div class="assignment-list">${list.length ? list.map(a => {
       const s = subjectById(a.subject);
@@ -11030,22 +11311,25 @@ const pages = {
     const studentSubjects = getSubjectsForStudent(studentUser);
     const allNotes = getRelevantNotesForUser(studentUser);
 
-    return `${getStudentPlacementPendingBannerMarkup(studentUser)}<section class="panel">
-      <div class="panel-head" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+    return `${getStudentPlacementPendingBannerMarkup(studentUser)}<section class="panel stu-page-panel">
+      <div class="panel-head stu-page-header">
         <div>
-          <h3 style="margin:0;">Subject Notes & Study Materials</h3>
-          <small style="color:#64748b;">View and download study materials uploaded by your subject faculty</small>
+          <h3 style="margin:0;">Study Notes &amp; Course Materials</h3>
+          <small class="stu-page-subtitle">View and download verified study materials uploaded by your subject faculty</small>
         </div>
-        <span class="badge" style="background:#f0fdf4; color:#166534; padding:6px 12px; font-weight:700;">Student Portal</span>
+        <div class="stu-header-actions">
+          <span class="chip-sm">${allNotes.length} ${allNotes.length === 1 ? "Material" : "Materials"}</span>
+          <span class="badge" style="background:#eff6ff; color:#1d4ed8; font-weight:700;">Student Portal</span>
+        </div>
       </div>
 
-      <div class="assignment-controls-wrap" style="display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:18px; flex-wrap:wrap;">
-        <div style="display:flex; align-items:center; gap:8px; flex:1; min-width:240px;">
-          <input id="notesSearchInput" type="text" placeholder="Search notes by topic, module or title..." style="width:100%; padding:8px 12px; border-radius:8px; border:1px solid #cbd5e1; font-size:13px; font-weight:600;">
+      <div class="assignment-controls-wrap stu-notes-toolbar">
+        <div class="stu-search-box">
+          <input id="notesSearchInput" type="text" placeholder="Search notes by topic, module or title..." aria-label="Search study notes">
         </div>
-        <div style="display:flex; align-items:center; gap:6px;">
-          <label style="font-size:13px; font-weight:700; color:#475569;">Filter Subject:</label>
-          <select id="notesSubjectFilter" class="filter-select" style="padding:6px 12px; font-size:13px; font-weight:700; border-radius:8px;">
+        <div class="stu-filter-box">
+          <label for="notesSubjectFilter">Subject:</label>
+          <select id="notesSubjectFilter" class="filter-select">
             <option value="All Subjects">All Subjects</option>
             ${studentSubjects.map(s => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.short)} (${escapeHtml(s.name)})</option>`).join("")}
           </select>
@@ -11241,11 +11525,11 @@ const pages = {
       if (!visibleDays.length) visibleDays = doc.days || [];
     }
 
-    return `<section class="panel">
-      <div class="panel-head" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
+    return `<section class="panel ${isStudent ? "stu-page-panel" : ""}">
+      <div class="panel-head ${isStudent ? "stu-page-header" : ""}" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px;">
         <div style="display:flex; align-items:center; gap:8px; min-width:0; max-width:100%;">
           <h3 style="margin:0; display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
-            Daily Timetable
+            ${isStudent ? "Class Timetable" : "Daily Timetable"}
           </h3>
         </div>
         <div class="timetable-panel-header-controls" style="display:flex; align-items:center; gap:10px; flex-wrap:wrap; white-space:nowrap;">
@@ -12622,8 +12906,10 @@ async function logout() {
   const homeEl = $("publicHome");
   if (appEl) {
     appEl.classList.add("hidden");
+    appEl.classList.remove("stu-sidebar-collapsed");
     appEl.removeAttribute("data-portal-role");
   }
+  document.body.classList.remove("stu-drawer-open");
   if (loginEl) {
     loginEl.classList.add("hidden");
     loginEl.style.setProperty("display", "none", "important");
@@ -14745,7 +15031,7 @@ async function executeUniversalAutoSync(force = false) {
   try {
     let academicChanged = false;
     let divisionsChanged = false;
-    if (getStoredAuthToken() && currentUser) {
+    if (currentUser && (currentUser.role || currentUser.username || getStoredAuthToken())) {
       const [acadRes] = await Promise.allSettled([
         hydrateAcademicDataFromServer({ force }),
         hydrateUsersFromServer({ force })
@@ -16526,12 +16812,13 @@ function formatSyllabusFileSize(bytes) {
 
 function renderSyllabusPageHtml() {
   const isAdmin = currentUser && currentUser.role === "admin";
+  const isStudent = currentUser && currentUser.role === "student";
   return `
-    <div class="syllabus-mgmt-page">
-      <div class="welcome" style="margin-bottom: 24px;">
+    <div class="syllabus-mgmt-page ${isStudent ? "stu-syllabus-page" : ""}">
+      <div class="welcome ${isStudent ? "stu-page-hero" : ""}" style="margin-bottom: 24px;">
         <div>
           <p class="eyebrow">${isAdmin ? "Curriculum Administration" : "Academic Curriculum"}</p>
-          <h1>Courses &amp; Syllabus Management</h1>
+          <h1>${isStudent ? "Course Syllabus" : "Courses &amp; Syllabus Management"}</h1>
           <p>${isAdmin
             ? "Manage BCA syllabus PDFs for all six semesters."
             : "Access official BCA curriculum guidelines and download semester-wise syllabus PDFs."}</p>
@@ -18896,8 +19183,8 @@ function renderStudentAdvancementPageHtml() {
   if (!currentUser || currentUser.role !== "student") {
     return `<section class="panel"><div class="empty-state">Student portal access required.</div></section>`;
   }
-  return `<section class="panel" id="studentAdvancementRoot">
-    <div class="panel-head" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
+  return `<section class="panel stu-page-panel stu-advancement-panel" id="studentAdvancementRoot">
+    <div class="panel-head stu-page-header" style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:10px;">
       <div>
         <h3>Semester Advancement &amp; Official Placement</h3>
         <span class="badge">${escapeHtml(currentUser.admissionYear ? `Cohort ${currentUser.admissionYear}` : "BCA Lifecycle")}</span>
