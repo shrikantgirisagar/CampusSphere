@@ -48,3 +48,6 @@ data/backups/
 diagnostic*.json
 *.tmp
 *.tmp.*
+
+/data/sanitized/database.json
+/data/sanitized/users.json
