@@ -12,6 +12,8 @@ data/*.tmp*
 /data/database.json
 /data/academic.json
 /data/divisions.json
+/data/sanitized/database.json
+/data/sanitized/users.json
 /data/timetables.json
 data/*.json
 !data/sanitized/
